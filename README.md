@@ -175,7 +175,7 @@ steps for Writ Points, and invite friends with `writ.fi/r/<code>` links.
 | Join Early Access | 100 | First sign-in |
 | Follow @Writ_Fi on X | 100 | The linked X account must be in @Writ_Fi's follower list, read with the X API as @Writ_Fi. Checked when the account is linked and again on request |
 | Post about Writ on X | 100 | Looked up once with the X API: the post's author must be the linked X account (by user id) and the post must carry the person's invite link. A post counts for one wallet |
-| Like our post on X | 100 | Read from the person's own likes: one more Sign in with X, with `like.read`, on the linked account. The token is revoked straight after |
+| Like our post on X | 100 | Read from the person's 5 newest likes: one more Sign in with X, with `like.read`, on the linked account. The token is revoked straight after |
 | Repost our post on X | 100 | X's recent search finds the repost from the linked X account (by user id). It reaches back seven days |
 | Write your first option | 200 | `getWriterPositionIds` on the market; closed until `EARLY_TESTNET_QUEST=on` |
 | Bring the Signal | see below | Per qualified referral, scored once from the friend's X profile snapshot |
@@ -206,12 +206,13 @@ first 10. An account under 30 days old is recorded as `account_too_new` and pays
 nothing; the friend can still use early access. A follower count that changes
 later does not rescore the referral.
 
-X bills per resource: the profile read at sign-in is about $0.01 per person, a
-post lookup about $0.005, and follower reads $0.001 each (owned reads). A like
-check is about $0.035 ($0.01 for the account, $0.001 per like read) and a repost
-check about $0.005, or nothing when no repost is found. For 5,000 connected
-people that is roughly $275 with one check of each; set spending alerts on the X
-developer account.
+X bills per resource and stops answering (402) when the credit runs out, which
+stops every X step. A post lookup is about $0.005 and follower reads $0.001 each
+(owned reads). A like check is about $0.025, five posts at $0.005, because X bills
+each post a likes page returns, and a repost check about $0.005, or nothing when
+no repost is found. Sign-in profile reads have not appeared on the bill so far.
+For 5,000 connected people that is roughly $180 with one check of each; keep the
+credit topped up and set spending alerts on the X developer account.
 
 The like and repost steps ask for the post in `X_POST_ID` (`web/lib/site.ts`).
 X's own list of who liked a post stops at 100 people and is not billed as an
