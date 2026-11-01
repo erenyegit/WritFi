@@ -330,7 +330,8 @@ function LikeStep({ account }: { account: Account }) {
         </a>
       </div>
       <p className="mt-2 text-[13px] text-ink-400">
-        Likes are private on X, so X asks you to allow one read of your latest likes on @{account.x}.
+        Likes are private on X, so X asks you to allow one read of your 5 latest likes on @{account.x}. Check right
+        after you like.
       </p>
     </div>
   );

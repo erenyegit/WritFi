@@ -8,9 +8,9 @@ import { createHash, randomBytes } from "node:crypto";
  * X. One profile read, about $0.01 at X's rates.
  *
  * The like step signs in once more, asking to read likes as well: likes are
- * private on X, and X's list of who liked a post stops at 100 people. That read
- * is about $0.01 for the account and $0.001 per like, and its token goes straight
- * back too.
+ * private on X, and X's list of who liked a post stops at 100 people. X bills
+ * that read per post it returns, $0.005 each, and its token goes straight back
+ * too.
  *
  * Needs the developer app's OAuth 2.0 client (X_CLIENT_ID, X_CLIENT_SECRET),
  * with this site's /api/early/x/callback registered as a callback URL.
@@ -21,8 +21,12 @@ const AUTHORIZE = process.env.X_AUTHORIZE_URL || "https://x.com/i/oauth2/authori
 /** X requires tweet.read alongside users.read to read the signed-in account. */
 const SCOPES = "users.read tweet.read";
 const LIKE_SCOPES = `${SCOPES} like.read`;
-/** A like just made is at the top; the larger second page finds one made a while ago. */
-const LIKE_PAGES = [25, 100];
+/**
+ * X's smallest page. Every post it returns is billed, even someone else's, and a
+ * like just made is at the top, so a check reads no further. Reading 25 and then
+ * 100 likes spent about $18 of the first $20 on this one check.
+ */
+const LIKE_PAGE = 5;
 
 function client() {
   const id = process.env.X_CLIENT_ID;
@@ -139,7 +143,7 @@ export function profileFromCode(code: string, verifier: string, redirect: string
 /** "other": the person signed in to an X account that is not the expected one. */
 export type LikeRead = "yes" | "no" | "other";
 
-/** Whether the account `xId` has liked a post, read from its own latest likes. */
+/** Whether the account `xId` has liked a post, read from its own newest likes. */
 export function likeFromCode(
   code: string,
   verifier: string,
@@ -152,18 +156,10 @@ export function likeFromCode(
     if (!data?.id) throw new Error("X did not return the account");
     if (data.id !== xId) return "other";
 
-    let next: string | undefined;
-    for (const size of LIKE_PAGES) {
-      const query = new URLSearchParams({ max_results: String(size) });
-      if (next) query.set("pagination_token", next);
-      const page = await readAs<{ data?: { id?: string }[]; meta?: { next_token?: string } }>(
-        token,
-        `/2/users/${xId}/liked_tweets?${query}`,
-      );
-      if (page.data?.some((post) => post.id === postId)) return "yes";
-      next = page.meta?.next_token;
-      if (!next) break;
-    }
-    return "no";
+    const page = await readAs<{ data?: { id?: string }[] }>(
+      token,
+      `/2/users/${xId}/liked_tweets?max_results=${LIKE_PAGE}`,
+    );
+    return page.data?.some((post) => post.id === postId) ? "yes" : "no";
   });
 }

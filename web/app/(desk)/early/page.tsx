@@ -35,7 +35,7 @@ const X_NOTICES: Record<string, XNotice> = {
   off: { text: "Connecting X is not open yet.", tone: "error" },
   liked: { text: "We found your like. It's on your pass.", tone: "info" },
   notliked: {
-    text: "We do not see the like among your latest likes. Like the post, then check again.",
+    text: "We do not see the like among your 5 latest likes. Like the post, or unlike it and like it again if you liked it a while ago, then check right away.",
     tone: "error",
   },
   likeother: { text: "That is a different X account. Sign in to X with the account linked here.", tone: "error" },
