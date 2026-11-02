@@ -10,6 +10,7 @@ import { QuestBoard } from "@/components/early/QuestBoard";
 import type { XNotice } from "@/components/early/QuestRow";
 import { Reveal } from "@/components/motion/Reveal";
 import { useEarly, useInviteRef, useSignIn } from "@/lib/early/client";
+import { questById } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
 /** What Sign in with X can come back with (?x=), as the page says it. */
@@ -42,6 +43,17 @@ const X_NOTICES: Record<string, XNotice> = {
   likenox: { text: "Connect your X account first, then check the like.", tone: "error" },
   likelimit: { text: "That is the daily limit of checks on X. Try again tomorrow.", tone: "error" },
   likefailed: { text: "We could not check X just now. Try again in a minute.", tone: "error" },
+  articledone: {
+    text: `Article mission completed. +${questById("read_options_rewritten")?.points ?? 0} WP added to your pass.`,
+    tone: "info",
+  },
+  articlenolike: {
+    text: "We couldn't verify your like yet. Like the article on X, then verify right away. If you liked it a while ago, unlike it and like it again.",
+    tone: "error",
+  },
+  articlenox: { text: "Connect your X account to complete this mission.", tone: "error" },
+  articleopen: { text: "Open the article first, then answer.", tone: "error" },
+  articlewrong: { text: "That is not the answer. Have another look at the article and try again.", tone: "error" },
 };
 
 const RULES = [

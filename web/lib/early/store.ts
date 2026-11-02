@@ -5,7 +5,7 @@ import { getAddress } from "viem";
 import { coreAbi } from "@/lib/abi";
 import { deployment } from "@/lib/deployments";
 import { publicClient } from "@/lib/desk/client";
-import { X_HANDLE, X_POST_ID } from "@/lib/site";
+import { ARTICLE_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
 
 import { getDb, type Query } from "./db";
 import { EarlyError } from "./errors";
@@ -133,9 +133,12 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     x_id: string | null;
     referred_by: string | null;
     hidden: boolean;
-  }>(`select code, points, referrals, x_handle, x_id, referred_by, hidden from early_users where address = $1`, [
-    address,
-  ]);
+    article_opened_at: Date | string | null;
+  }>(
+    `select code, points, referrals, x_handle, x_id, referred_by, hidden, article_opened_at
+       from early_users where address = $1`,
+    [address],
+  );
   if (!user) return null;
 
   const [quests, [standing], [invites], [earned], recent] = await Promise.all([
@@ -173,10 +176,11 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     x: user.x_id ? user.x_handle : null,
     done: quests.map((r) => r.quest),
     invited: user.referred_by !== null,
+    articleOpened: user.article_opened_at !== null,
   };
 }
 
-export async function completeQuest(wallet: string, quest: string, input: { url?: unknown }) {
+export async function completeQuest(wallet: string, quest: string, input: { url?: unknown; answer?: unknown }) {
   const address = wallet.toLowerCase();
   const db = await getDb();
   if (!(await db.query(`select 1 from early_users where address = $1`, [address])).length) {
@@ -189,6 +193,8 @@ export async function completeQuest(wallet: string, quest: string, input: { url?
       return confirmPost(address, typeof input.url === "string" ? input.url : "");
     case "repost_x":
       return confirmRepost(address);
+    case "read_options_rewritten":
+      return checkArticleAnswer(address, input.answer);
     case "testnet":
       return confirmTestnet(address);
     default:
@@ -317,7 +323,40 @@ async function confirmRepost(address: string) {
 /** How a like check came out; the page shows it from ?x=. */
 export type LikeOutcome = "liked" | "notliked" | "likeother" | "likenox" | "likelimit" | "likefailed";
 
-const LIKE_OUTCOMES: Record<Exclude<LikeRead, "yes">, LikeOutcome> = { no: "notliked", other: "likeother" };
+/** A like read from X, or why there is none: the day's checks are spent, or X did not answer. */
+type LikeCheck = LikeRead | "limit" | "failed";
+
+const LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, LikeOutcome> = {
+  no: "notliked",
+  other: "likeother",
+  limit: "likelimit",
+  failed: "likefailed",
+};
+
+/** One like read on X, as one of the day's checks; a try X did not answer is given back. */
+async function checkLike(
+  query: Query,
+  address: string,
+  xId: string,
+  postId: string,
+  code: string,
+  verifier: string,
+  redirect: string,
+): Promise<LikeCheck> {
+  try {
+    await spendXCheck(query, address);
+  } catch (err) {
+    if (err instanceof EarlyError) return "limit";
+    throw err;
+  }
+  try {
+    return await likeFromCode(code, verifier, redirect, xId, postId);
+  } catch (err) {
+    console.error("[early] like check failed:", err instanceof Error ? err.message : err);
+    await refundXCheck(query, address);
+    return "failed";
+  }
+}
 
 /**
  * X keeps likes private and its list of who liked a post stops at 100 people,
@@ -339,23 +378,91 @@ export async function confirmLike(
   );
   if (!me?.x_id) return "likenox";
 
-  try {
-    await spendXCheck(db.query, address);
-  } catch (err) {
-    if (err instanceof EarlyError) return "likelimit";
-    throw err;
-  }
-  let read: LikeRead;
-  try {
-    read = await likeFromCode(code, verifier, redirect, me.x_id, X_POST_ID);
-  } catch (err) {
-    console.error("[early] like check failed:", err instanceof Error ? err.message : err);
-    await refundXCheck(db.query, address);
-    return "likefailed";
-  }
+  const read = await checkLike(db.query, address, me.x_id, X_POST_ID, code, verifier, redirect);
   if (read !== "yes") return LIKE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "like_x", `@${me.x_handle ?? ""}`));
   return "liked";
+}
+
+/** The article step's answer. Kept here, on the server, so the page never carries it. */
+const ARTICLE_ANSWER = "b";
+
+export const articleAnswerRight = (answer: unknown) => answer === ARTICLE_ANSWER;
+
+/** Notes that the account opened the article from the page; the first time is kept. */
+export async function openArticle(wallet: string) {
+  const db = await getDb();
+  await db.query(`update early_users set article_opened_at = coalesce(article_opened_at, now()) where address = $1`, [
+    wallet.toLowerCase(),
+  ]);
+}
+
+/**
+ * Checks the article step's answer before anything is read from X, so a
+ * wrong one is told on the page and costs no X check. A right one goes on to
+ * Sign in with X, where confirmArticle reads the like.
+ */
+async function checkArticleAnswer(address: string, answer: unknown) {
+  if (!xConnectOpen()) throw new EarlyError("This step opens soon.", 409);
+  const db = await getDb();
+  if (await credited(db.query, address, "read_options_rewritten")) return;
+  const [me] = await db.query<{ x_id: string | null; article_opened_at: Date | string | null }>(
+    `select x_id, article_opened_at from early_users where address = $1`,
+    [address],
+  );
+  if (!me.x_id) throw new EarlyError("Connect your X account to complete this mission.", 409);
+  if (!me.article_opened_at) throw new EarlyError("Open the article first, then answer.", 409);
+  if (!articleAnswerRight(answer)) {
+    throw new EarlyError("That is not the answer. Have another look at the article and try again.", 422);
+  }
+}
+
+/** How the article step came out; the page shows it from ?x=. */
+export type ArticleOutcome =
+  | "articledone"
+  | "articlenolike"
+  | "articlenox"
+  | "articleopen"
+  | "articlewrong"
+  | "likeother"
+  | "likelimit"
+  | "likefailed";
+
+const ARTICLE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ArticleOutcome> = {
+  no: "articlenolike",
+  other: "likeother",
+  limit: "likelimit",
+  failed: "likefailed",
+};
+
+/**
+ * The article step, back from Sign in with X: the article was opened from the
+ * page, the answer is right, and the linked X account has liked the post
+ * carrying the article, read from its own newest likes like the like step.
+ * Everything that costs nothing is checked before X is read.
+ */
+export async function confirmArticle(
+  wallet: string,
+  answer: unknown,
+  code: string,
+  verifier: string,
+  redirect: string,
+): Promise<ArticleOutcome> {
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  if (await credited(db.query, address, "read_options_rewritten")) return "articledone";
+  const [me] = await db.query<{ x_handle: string | null; x_id: string | null; article_opened_at: Date | string | null }>(
+    `select x_handle, x_id, article_opened_at from early_users where address = $1`,
+    [address],
+  );
+  if (!me?.x_id) return "articlenox";
+  if (!me.article_opened_at) return "articleopen";
+  if (!articleAnswerRight(answer)) return "articlewrong";
+
+  const read = await checkLike(db.query, address, me.x_id, ARTICLE_POST_ID, code, verifier, redirect);
+  if (read !== "yes") return ARTICLE_OUTCOMES[read];
+  await db.tx((q) => award(q, address, "read_options_rewritten", `@${me.x_handle ?? ""}`));
+  return "articledone";
 }
 
 /**

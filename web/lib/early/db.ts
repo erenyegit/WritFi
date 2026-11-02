@@ -107,6 +107,8 @@ const SCHEMA = [
   // Posts read from X for this wallet today: each read is paid, so it has a daily limit.
   `alter table early_users add column if not exists post_checks integer not null default 0`,
   `alter table early_users add column if not exists post_checks_day date`,
+  // When the account first opened the article step's article from the page.
+  `alter table early_users add column if not exists article_opened_at timestamptz`,
   `create index if not exists early_users_board on early_users (points desc, joined_at) where not hidden`,
   `create index if not exists early_users_referred_by on early_users (referred_by)`,
   `create table if not exists early_quests (

@@ -177,6 +177,7 @@ steps for Writ Points, and invite friends with `writ.fi/r/<code>` links.
 | Post about Writ on X | 100 | Looked up once with the X API: the post's author must be the linked X account (by user id) and the post must carry the person's invite link. A post counts for one wallet |
 | Like our post on X | 100 | Read from the person's 5 newest likes: one more Sign in with X, with `like.read`, on the linked account. The token is revoked straight after |
 | Repost our post on X | 100 | X's recent search finds the repost from the linked X account (by user id). It reaches back seven days |
+| Read Options, Rewritten | 200 | The article is opened from the page (noted on the account), one question is answered right on the server, and the like on the post carrying the article is read like the like step |
 | Write your first option | 200 | `getWriterPositionIds` on the market; closed until `EARLY_TESTNET_QUEST=on` |
 | Bring the Signal | see below | Per qualified referral, scored once from the friend's X profile snapshot |
 

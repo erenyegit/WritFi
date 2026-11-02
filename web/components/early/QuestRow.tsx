@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { CheckIcon, XIcon } from "@/components/Icons";
 import { completeQuest, type SignIn } from "@/lib/early/client";
-import { postText, X_STEPS, type Quest } from "@/lib/early/quests";
+import { ARTICLE_QUESTION, postText, X_STEPS, type Quest } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 import { X_HANDLE, X_POST_URL } from "@/lib/site";
 
@@ -70,6 +70,7 @@ export function QuestRow({ quest, step, state, last, loading, account, inviteUrl
             {quest.title}
           </h3>
           {done && <Tag tone="good">Done</Tag>}
+          {quest.isNew && !done && <Tag tone="brand">New</Tag>}
           {state === "current" && account && <Tag tone="brand">Next</Tag>}
           {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
           {closed && !loading && <Tag tone="muted">Soon</Tag>}
@@ -120,6 +121,8 @@ export function QuestRow({ quest, step, state, last, loading, account, inviteUrl
           <LikeStep account={account} />
         ) : quest.id === "repost_x" ? (
           <RepostStep account={account} onAccount={onAccount} />
+        ) : quest.id === "read_options_rewritten" ? (
+          <ArticleStep account={account} onAccount={onAccount} />
         ) : quest.id === "testnet" ? (
           <TestnetStep onAccount={onAccount} />
         ) : null}
@@ -349,6 +352,94 @@ function RepostStep({ account, onAccount }: { account: Account; onAccount: (a: A
         </button>
       </div>
       <p className="mt-2 text-[13px] text-ink-400">We check that @{account.x} reposted it.</p>
+      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+    </div>
+  );
+}
+
+/** Goes through the site, which notes the open, and on to the article on X. */
+const ARTICLE_LINK = "/api/early/article";
+
+/**
+ * Read the article, then answer its question and verify the like in one go.
+ * A wrong answer is told here and costs no X check; a right one goes on to X,
+ * which asks to allow one read of the latest likes, as in the like step, and
+ * comes back with the result.
+ */
+function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: Account) => void }) {
+  // Shown at once on the click; the server notes the open as the new tab loads.
+  const [opened, setOpened] = useState(account.articleOpened);
+  const [answer, setAnswer] = useState<string | null>(null);
+  const step = useStep(onAccount);
+
+  const verify = (choice: string) =>
+    step.run(async () => {
+      const next = await completeQuest("read_options_rewritten", { answer: choice });
+      window.location.assign(`${CONNECT_URL}?check=article&answer=${encodeURIComponent(choice)}`);
+      return next;
+    });
+
+  return (
+    <div className="max-w-md">
+      <a
+        href={ARTICLE_LINK}
+        target="_blank"
+        rel="noopener"
+        onClick={() => setOpened(true)}
+        className={opened ? "btn-quiet btn-sm" : "btn-primary btn-sm"}
+      >
+        <XIcon className="h-3.5 w-3.5" />
+        {opened ? "Open the article again" : "Read article"}
+      </a>
+
+      {!opened ? (
+        <p className="mt-2 text-[13px] text-ink-400">It opens on X in a new tab. The question shows here after.</p>
+      ) : !account.x ? (
+        <div className="mt-4">
+          <ConnectFirst action="like the article" />
+        </div>
+      ) : (
+        <form
+          className="mt-4"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (answer) verify(answer);
+          }}
+        >
+          <fieldset>
+            <legend className="text-[14.5px] font-medium text-ink">{ARTICLE_QUESTION.text}</legend>
+            <div className="mt-2.5 space-y-1.5">
+              {ARTICLE_QUESTION.options.map((option) => (
+                <label
+                  key={option.id}
+                  className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-[14px] transition ${
+                    answer === option.id
+                      ? "border-ink-400 bg-paper-sunk text-ink"
+                      : "border-paper-rule text-ink-700 hover:border-ink-300"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="article-answer"
+                    value={option.id}
+                    checked={answer === option.id}
+                    onChange={() => setAnswer(option.id)}
+                    className="accent-brand-600"
+                  />
+                  {option.text}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <button type="submit" className="btn-ink btn-sm mt-3" disabled={step.busy || !answer}>
+            {step.busy ? "Checking…" : "Answer & verify"}
+          </button>
+          <p className="mt-2 text-[13px] text-ink-400">
+            Like the article on X first. X asks you to allow one read of your 5 latest likes on @{account.x}, so verify
+            right after you like.
+          </p>
+        </form>
+      )}
       {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
     </div>
   );
