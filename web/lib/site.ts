@@ -5,3 +5,6 @@ export const X_URL = `https://x.com/${X_HANDLE}`;
 /** The early access announcement, the post the like and repost steps ask for. */
 export const X_POST_ID = "2116172950508327194";
 export const X_POST_URL = `${X_URL}/status/${X_POST_ID}`;
+/** "Options, Rewritten": the post carrying the article, which the article step asks people to read and like. */
+export const ARTICLE_POST_ID = "2117266416286007772";
+export const ARTICLE_URL = `${X_URL}/status/${ARTICLE_POST_ID}`;

@@ -54,14 +54,14 @@ export const newState = () => randomBytes(16).toString("base64url");
 export const newVerifier = () => randomBytes(32).toString("base64url");
 const challengeOf = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 
-export function authorizeUrl(state: string, verifier: string, redirect: string, check?: "like") {
+export function authorizeUrl(state: string, verifier: string, redirect: string, check?: "like" | "article") {
   const c = client();
   if (!c) throw new Error("X OAuth is not configured");
   const query = new URLSearchParams({
     response_type: "code",
     client_id: c.id,
     redirect_uri: redirect,
-    scope: check === "like" ? LIKE_SCOPES : SCOPES,
+    scope: check ? LIKE_SCOPES : SCOPES,
     state,
     code_challenge: challengeOf(verifier),
     code_challenge_method: "S256",

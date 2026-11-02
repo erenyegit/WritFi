@@ -26,6 +26,8 @@ export interface Account {
   done: QuestId[];
   /** Joined through someone's invite link. */
   invited: boolean;
+  /** Opened the article step's article from the page, which shows the step's question. */
+  articleOpened: boolean;
 }
 
 /** One qualified referral as its inviter sees it. */

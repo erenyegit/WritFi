@@ -206,7 +206,7 @@ export function useSignIn(onAccount: (a: Account | null) => void) {
 
 export type SignIn = ReturnType<typeof useSignIn>;
 
-export function completeQuest(id: QuestId, body?: { url: string }) {
+export function completeQuest(id: QuestId, body?: { url?: string; answer?: string }) {
   return api<{ account: Account }>(`/api/early/quests/${id}`, {
     method: "POST",
     body: JSON.stringify(body ?? {}),

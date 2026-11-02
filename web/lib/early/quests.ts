@@ -4,13 +4,22 @@ import { X_HANDLE } from "@/lib/site";
  * Early access: the steps that earn Writ Points. Shared by the page and the
  * API, so the number on a card is always the number that gets credited.
  */
-export type QuestId = "waitlist" | "follow_x" | "post_x" | "like_x" | "repost_x" | "testnet";
+export type QuestId =
+  | "waitlist"
+  | "follow_x"
+  | "post_x"
+  | "like_x"
+  | "repost_x"
+  | "read_options_rewritten"
+  | "testnet";
 
 export interface Quest {
   id: QuestId;
   title: string;
   body: string;
   points: number;
+  /** Marked New on its card until it is done. */
+  isNew?: boolean;
 }
 
 export const QUESTS: readonly Quest[] = [
@@ -43,6 +52,13 @@ export const QUESTS: readonly Quest[] = [
     title: "Repost our post on X",
     body: "Repost our early access announcement to your followers.",
     points: 100,
+  },
+  {
+    id: "read_options_rewritten",
+    title: "Read Options, Rewritten",
+    body: "Read our new article, like it on X, and answer one question.",
+    points: 200,
+    isNew: true,
   },
   {
     id: "testnet",
@@ -84,7 +100,21 @@ export const MAX_SIGNAL_WP = AUDIENCE_TIERS[0].wp + VERIFIED_BONUS_WP;
 export const questById = (id: string) => QUESTS.find((q) => q.id === id);
 
 /** The steps checked against the linked X account: once one is credited, that link is fixed. */
-export const X_STEPS: readonly QuestId[] = ["follow_x", "post_x", "like_x", "repost_x"];
+export const X_STEPS: readonly QuestId[] = ["follow_x", "post_x", "like_x", "repost_x", "read_options_rewritten"];
+
+/**
+ * The article step's question. Its answer is checked on the server and kept
+ * there, out of the page.
+ */
+export const ARTICLE_QUESTION = {
+  text: "What is Writ designed around?",
+  options: [
+    { id: "a", text: "Leveraged perpetual trading" },
+    { id: "b", text: "Fully collateralized on-chain options" },
+    { id: "c", text: "Passive lending pools" },
+    { id: "d", text: "Spot token swaps" },
+  ],
+} as const;
 
 /** Which of the gated steps can be done right now; the others are listed but closed. */
 export interface OpenSteps {
@@ -102,7 +132,7 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   if (id === "testnet") return open.testnet;
   if (id === "follow_x") return open.follow;
   if (id === "post_x" || id === "repost_x") return open.post;
-  if (id === "like_x") return open.connect;
+  if (id === "like_x" || id === "read_options_rewritten") return open.connect;
   return true;
 }
 

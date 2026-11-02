@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { publicOrigin, rememberXAuth, sessionAddress } from "@/lib/early/session";
+import { articleAnswerRight } from "@/lib/early/store";
 import { authorizeUrl, newState, newVerifier, redirectUri, xConnectReady } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
@@ -9,7 +10,8 @@ export const dynamic = "force-dynamic";
 /**
  * Starts Sign in with X for the signed-in wallet: remembers who asked, then
  * sends the browser to X. X sends it back to /api/early/x/callback. With
- * ?check=like it checks the like step instead of linking an account.
+ * ?check=like it checks the like step instead of linking an account, and with
+ * ?check=article&answer= the article step, whose answer goes along with it.
  */
 export async function GET(req: NextRequest) {
   const origin = publicOrigin(req);
@@ -19,10 +21,16 @@ export async function GET(req: NextRequest) {
   const address = sessionAddress(req);
   if (!address) return back("signin");
 
+  const params = req.nextUrl.searchParams;
+  const kind = params.get("check");
+  const check = kind === "like" || kind === "article" ? kind : undefined;
+  const answer = check === "article" ? (params.get("answer") ?? "").slice(0, 8) : undefined;
+  // The page checks the answer first; a wrong one here does not send anyone to X.
+  if (check === "article" && !articleAnswerRight(answer)) return back("articlewrong");
+
   const state = newState();
   const verifier = newVerifier();
-  const check = req.nextUrl.searchParams.get("check") === "like" ? "like" : undefined;
   const res = NextResponse.redirect(authorizeUrl(state, verifier, redirectUri(origin), check), 303);
-  rememberXAuth(res, { state, verifier, address, check });
+  rememberXAuth(res, { state, verifier, address, check, answer });
   return res;
 }

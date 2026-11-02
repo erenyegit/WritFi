@@ -9,7 +9,9 @@ export const dynamic = "force-dynamic";
 
 /**
  * Complete a step: follow_x, post_x ({ url }), repost_x or testnet. Answers with
- * the updated account. The like step goes through Sign in with X instead.
+ * the updated account. The like step goes through Sign in with X instead, and
+ * so does the article step once read_options_rewritten ({ answer }) has
+ * checked its answer here.
  */
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   if (!sameOrigin(req)) return forbidden();
@@ -17,7 +19,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   try {
     const address = sessionAddress(req);
     if (!address) throw new EarlyError("Sign in first.", 401);
-    const body = ((await req.json().catch(() => null)) ?? {}) as { url?: unknown };
+    const body = ((await req.json().catch(() => null)) ?? {}) as { url?: unknown; answer?: unknown };
     await completeQuest(address, params.id, body);
     return NextResponse.json({ account: await getAccount(address) }, { headers: noStore });
   } catch (err) {
