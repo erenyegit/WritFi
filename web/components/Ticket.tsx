@@ -172,13 +172,26 @@ export function Ticket({
   const needsApproval = allowance !== undefined && qtyValid && allowance < collateral;
   const noGas = wallet.eth !== undefined && wallet.eth === 0n;
 
+  // After a claim or an approval, the wallet reads have to come from its block
+  // or a later one before this ticket trusts them. useTx waits for that, but a
+  // slow or failing RPC can leave them older, and an older read would offer the
+  // same transaction again. Until then the button says what it is waiting for.
+  const [heldFor, setHeldFor] = useState<{ block: bigint; label: string } | null>(null);
+  const holding = heldFor && !(wallet.readAt !== undefined && wallet.readAt >= heldFor.block) ? heldFor.label : null;
+  useEffect(() => {
+    if (!holding) return;
+    const t = setInterval(wallet.refetch, 2_000);
+    return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [holding]);
+
   const claim = async () => {
-    const ok = await tx.send(`Claim test ${token}`, { abi: faucetAbi, address: tokenAddress, functionName: "faucet" });
-    if (ok) wallet.refetch();
+    const receipt = await tx.send(`Claim test ${token}`, { abi: faucetAbi, address: tokenAddress, functionName: "faucet" });
+    if (receipt) setHeldFor({ block: receipt.blockNumber, label: `Updating your ${token} balance…` });
   };
 
   const approve = async () => {
-    const ok = await tx.send(`Approve ${token}`, {
+    const receipt = await tx.send(`Approve ${token}`, {
       abi: erc20Abi,
       address: tokenAddress,
       functionName: "approve",
@@ -186,7 +199,7 @@ export function Ticket({
       // contract is a risk nobody needs to take for one position.
       args: [CORE_ADDRESS, collateral],
     });
-    if (ok) wallet.refetch();
+    if (receipt) setHeldFor({ block: receipt.blockNumber, label: "Updating your approval…" });
   };
 
   const sign = async () => {
@@ -255,6 +268,7 @@ export function Ticket({
     if (wallet.wrongChain) return { label: "Switch to GIWA Sepolia", onClick: () => switchChain({ chainId: giwaSepolia.id }) };
     if (sizeProblem) return { label: "Adjust the size", disabled: true };
     if (noGas) return { label: "Get test ETH for gas ↗", href: GAS_FAUCET_URL };
+    if (holding) return { label: holding, disabled: true };
     if (short) return { label: `Claim test ${token}`, onClick: claim };
     if (needsApproval) return { label: `Approve ${isPut ? fmtUsdcAmount(collateral) : fmtBtc(qty)} ${token}`, onClick: approve };
     if (quoting && !quote) return { label: "Asking makers…", disabled: true };
@@ -508,7 +522,7 @@ export function Ticket({
         {tx.state.status === "done" && tx.state.label !== "Write option" && (
           <p className="mt-3 text-[13.5px] text-good">{tx.state.label}: done.</p>
         )}
-        {short && wallet.isConnected && !tx.busy && (
+        {short && wallet.isConnected && !tx.busy && !holding && (
           <p className="mt-3 text-[12.5px] text-ink-500">
             This needs {isPut ? `${fmtUsdcAmount(collateral)} USDC` : `${fmtBtc(qty)} BTC`}. The test faucet gives{" "}
             {isPut ? "2,000 USDC" : "1 BTC"} every 8 hours.
