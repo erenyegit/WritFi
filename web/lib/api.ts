@@ -89,6 +89,21 @@ export function getQuote(p: { writer: `0x${string}`; isPut: boolean; strike: num
   return fetch(`/api/rfq?${q}`, { cache: "no-store" }).then((r) => json<SignedQuote>(r));
 }
 
-/** The signed Pyth update for a past fixing, ready for settle()'s oracleData. */
-export const getSettlementUpdate = (expiry: number) =>
-  fetch(`/api/settlement?expiry=${expiry}`).then((r) => json<{ updates: `0x${string}`[] }>(r)).then((b) => b.updates);
+/**
+ * The signed Pyth update for a past fixing, ready for settle()'s oracleData.
+ * The position id lets a short test expiry, off the Friday grid, be served.
+ */
+export const getSettlementUpdate = (expiry: number, id: bigint) =>
+  fetch(`/api/settlement?expiry=${expiry}&id=${id}`)
+    .then((r) => json<{ updates: `0x${string}`[] }>(r))
+    .then((b) => b.updates);
+
+/** Short test positions: whether this wallet may open one, and on what expiry. */
+export interface TestMode {
+  enabled: boolean;
+  expiry?: number;
+  maxQtyBtc?: number;
+}
+
+export const getTestMode = (writer: `0x${string}`) =>
+  fetch(`/api/test-mode?writer=${writer}`, { cache: "no-store" }).then((r) => json<TestMode>(r));

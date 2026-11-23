@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { coreAbi } from "@/lib/abi";
+import { CORE_ADDRESS } from "@/lib/addresses";
 import { isGridExpiry } from "@/lib/expiry";
+import { publicClient } from "@/lib/desk/client";
 import { fetchSettlementUpdate, SettlementDataError } from "@/lib/desk/hermes";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 
@@ -36,10 +39,11 @@ function settlementUpdate(expiry: number): Promise<`0x${string}`[]> {
  * are also marked immutable for any cache in front.
  *
  * GET /api/settlement?expiry=1790236800
+ * GET /api/settlement?expiry=1790238300&id=12 (a short test position's own expiry)
  */
 export async function GET(req: NextRequest) {
   const expiry = Number(req.nextUrl.searchParams.get("expiry"));
-  if (!Number.isInteger(expiry) || !isGridExpiry(expiry)) {
+  if (!Number.isInteger(expiry) || expiry <= 0) {
     return NextResponse.json({ error: "expiry must be a listed 08:00 UTC fixing" }, { status: 400 });
   }
   if (expiry > Math.floor(Date.now() / 1000) - 5) {
@@ -47,6 +51,14 @@ export async function GET(req: NextRequest) {
   }
   if (!allow(clientKey(req, "settlement"), 30)) {
     return NextResponse.json({ error: "Too many requests. Wait a moment." }, { status: 429 });
+  }
+  // Off the grid only for a position that really expires then (a short test
+  // position), so Pyth is never asked for an arbitrary second.
+  if (!isGridExpiry(expiry) && !(await isPositionExpiry(req.nextUrl.searchParams.get("id"), expiry))) {
+    return NextResponse.json(
+      { error: "expiry must be a listed 08:00 UTC fixing, or the expiry of the position given as id" },
+      { status: 400 },
+    );
   }
   try {
     const updates = await settlementUpdate(expiry);
@@ -60,5 +72,21 @@ export async function GET(req: NextRequest) {
     }
     console.error("[settlement]", err);
     return NextResponse.json({ error: "Settlement data is unavailable right now." }, { status: 502 });
+  }
+}
+
+/** Whether position `id` is on the contract and expires at `expiry`. */
+async function isPositionExpiry(id: string | null, expiry: number) {
+  if (!id || !/^\d{1,20}$/.test(id)) return false;
+  try {
+    const position = await publicClient.readContract({
+      abi: coreAbi,
+      address: CORE_ADDRESS,
+      functionName: "getPosition",
+      args: [BigInt(id)],
+    });
+    return Number(position.expiry) === expiry;
+  } catch {
+    return false;
   }
 }

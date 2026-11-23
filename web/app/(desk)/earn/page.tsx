@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { RateBoard, type Side } from "@/components/RateBoard";
+import { TestPosition } from "@/components/TestPosition";
 import { Ticket } from "@/components/Ticket";
 import type { Market } from "@/lib/api";
 import { fmtBtc, fmtDay, fmtPct, fmtRelative, fmtUsd, fmtUsdcAmount } from "@/lib/format";
@@ -155,6 +156,8 @@ export default function EarnPage() {
           )}
         </aside>
       </div>
+
+      {market && <TestPosition market={market} now={now} />}
     </div>
   );
 }

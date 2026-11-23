@@ -15,7 +15,16 @@
 import { recoverTypedDataAddress } from "viem";
 
 import { readBook } from "./book";
-import { buildSignedQuote, notionalUsdc, QuoteError, quoteDomain, quoteTypes, type QuoteRequest, type SignedQuote } from "./quote";
+import {
+  assertListed,
+  buildSignedQuote,
+  notionalUsdc,
+  QuoteError,
+  quoteDomain,
+  quoteTypes,
+  type QuoteRequest,
+  type SignedQuote,
+} from "./quote";
 
 /** Long enough to cross the network, short enough that the winning quote is
  *  still fresh when the writer signs. */
@@ -107,6 +116,8 @@ async function checkExternal(bid: SignedQuote, req: QuoteRequest) {
  * that explains what the writer can change (size, strike, expiry).
  */
 export async function requestForQuote(req: QuoteRequest, spot: number): Promise<RfqResult> {
+  // What this desk does not list is not put to any maker, outside ones included.
+  assertListed(req, spot, Math.floor(Date.now() / 1000));
   const results = await Promise.allSettled([
     buildSignedQuote(req, spot),
     ...externalMakers.map((url) => askExternal(url, req)),
