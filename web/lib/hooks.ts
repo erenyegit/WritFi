@@ -1,7 +1,8 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { erc20Abi, type Abi } from "viem";
+import { erc20Abi, parseAbi, type Abi } from "viem";
 import {
   useAccount,
   useBalance,
@@ -56,6 +57,9 @@ export function useMarket(intervalMs = 15_000) {
   return { market, error, refresh: load };
 }
 
+/** Multicall3 reports the block it runs in, so a batch of reads can say which block it is from. */
+const blockNumberAbi = parseAbi(["function getBlockNumber() view returns (uint256)"]);
+
 /** Wallet balances and allowances for both collateral tokens, plus gas. */
 export function useWallet() {
   const { address, isConnected, chainId } = useAccount();
@@ -68,6 +72,7 @@ export function useWallet() {
           { abi: erc20Abi, address: BTC_ADDRESS, functionName: "balanceOf", args: [address] },
           { abi: erc20Abi, address: USDC_ADDRESS, functionName: "allowance", args: [address, CORE_ADDRESS] },
           { abi: erc20Abi, address: BTC_ADDRESS, functionName: "allowance", args: [address, CORE_ADDRESS] },
+          { abi: blockNumberAbi, address: giwaSepolia.contracts.multicall3.address, functionName: "getBlockNumber" },
         ]
       : [],
     query: { enabled, refetchInterval: 12_000 },
@@ -87,16 +92,59 @@ export function useWallet() {
     btc: pick(1),
     usdcAllowance: pick(2),
     btcAllowance: pick(3),
+    /** The block the balances and allowances were read at. */
+    readAt: pick(4),
     eth: eth?.value,
+    // A read already in flight is left to finish. TanStack's refetch cancels it
+    // by default, and when reads take longer than a caller's polling interval,
+    // no read would ever land.
     refetch: () => {
-      refetch();
-      refetchEth();
+      refetch({ cancelRefetch: false });
+      refetchEth({ cancelRefetch: false });
     },
   };
 }
 
 /** Every revert a write can produce, so failures decode to a named reason. */
 const writeErrors = [...coreAbi, ...oracleErrorsAbi, ...erc20ErrorsAbi].filter((i) => i.type === "error");
+
+/** At most this long, a confirmed transaction waits for the reads to catch up. */
+const SYNC_MS = 6_000;
+
+/** `p`'s value, or null if it fails or takes longer than `ms`. */
+function within<T>(p: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), Math.max(0, ms));
+    p.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
+}
+
+/**
+ * Whether the RPC's latest block reaches `block` before `deadline` (ms since
+ * the epoch). A slow or failing call counts against the same deadline, and
+ * this never throws: a slow read is not a failed transaction.
+ */
+async function untilLatest(
+  client: { getBlockNumber: (args: { cacheTime: number }) => Promise<bigint> },
+  block: bigint,
+  deadline: number,
+): Promise<boolean> {
+  for (;;) {
+    const latest = await within(client.getBlockNumber({ cacheTime: 0 }), deadline - Date.now());
+    if (latest !== null && latest >= block) return true;
+    if (Date.now() + 250 >= deadline) return false;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+}
 
 export type TxStatus = "idle" | "switching" | "checking" | "wallet" | "pending" | "done" | "error";
 
@@ -117,6 +165,7 @@ export function useTx() {
   const { switchChainAsync } = useSwitchChain();
   const { writeContractAsync } = useWriteContract();
   const client = usePublicClient({ chainId: giwaSepolia.id });
+  const queryClient = useQueryClient();
   const [state, setState] = useState<TxState>({ status: "idle" });
 
   const send = useCallback(
@@ -144,6 +193,18 @@ export function useTx() {
         const receipt = await client.waitForTransactionReceipt({ hash });
         if (receipt.status !== "success") throw new Error("The transaction was mined but reverted.");
 
+        // GIWA's Flashblocks RPC returns a receipt a block or two before that
+        // block is "latest", and every read and simulation runs at latest. Wait
+        // for it, then refresh the reads while still busy, all within SYNC_MS.
+        // If the RPC has not caught up by then, the transaction has still
+        // succeeded; the reads keep the block they are from (useWallet's
+        // readAt), so a caller can tell they predate it and hold back from
+        // offering the same transaction again.
+        const deadline = Date.now() + SYNC_MS;
+        if (await untilLatest(client, receipt.blockNumber, deadline)) {
+          await within(queryClient.refetchQueries({ type: "active" }), deadline - Date.now());
+        }
+
         setState({ status: "done", label, hash });
         return receipt;
       } catch (err) {
@@ -151,7 +212,7 @@ export function useTx() {
         return null;
       }
     },
-    [address, chainId, client, switchChainAsync, writeContractAsync],
+    [address, chainId, client, queryClient, switchChainAsync, writeContractAsync],
   );
 
   const reset = useCallback(() => setState({ status: "idle" }), []);
