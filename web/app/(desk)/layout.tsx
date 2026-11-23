@@ -4,15 +4,17 @@ import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
 import { Backdrop } from "@/components/motion/Backdrop";
 import { PhaseBand } from "@/components/PhaseBand";
+import { deskLocked } from "@/lib/beta";
 
 import { Providers } from "./providers";
 
 /** While the public site shows the splash, keep the working desk out of search. */
-const comingSoon = process.env.COMING_SOON === "true";
-
-export const metadata: Metadata = comingSoon ? { robots: { index: false, follow: false } } : {};
+export const metadata: Metadata =
+  process.env.COMING_SOON === "true" ? { robots: { index: false, follow: false } } : {};
 
 export default function DeskLayout({ children }: { children: React.ReactNode }) {
+  // A beta tester's browser gets the desk's own header and footer.
+  const comingSoon = deskLocked();
   return (
     <Providers>
       {/* isolate: the backdrop's negative z-index stays inside this layer, above the body. */}

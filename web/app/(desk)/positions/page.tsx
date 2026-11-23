@@ -273,7 +273,7 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
   const settle = async () => {
     setDataError(null);
     try {
-      const updates = await getSettlementUpdate(expiry);
+      const updates = await getSettlementUpdate(expiry, id);
       const ok = await tx.send("Settle", {
         abi: coreAbi,
         address: CORE_ADDRESS,
@@ -404,7 +404,8 @@ function SettlementQueue({ now }: { now: number }) {
     setBusyExpiry(g.expiry);
     setDataError(null);
     try {
-      const updates = await getSettlementUpdate(g.expiry);
+      // Any one position of the expiry vouches for it, which a test expiry needs.
+      const updates = await getSettlementUpdate(g.expiry, g.ids[0]);
       const ok = await tx.send("Settle expiry", {
         abi: coreAbi,
         address: CORE_ADDRESS,

@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 const nextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  // COMING_SOON is a build setting. Fixed into the build here, the desk pages
+  // that now render per request (for the beta link) read the value they were
+  // built with, whether or not it is also set at runtime.
+  env: { COMING_SOON: process.env.COMING_SOON ?? "" },
   eslint: { ignoreDuringBuilds: true },
   // A self-contained server in .next/standalone, for running the site in a
   // container (see /Dockerfile). Tracing starts at the workspace root, where

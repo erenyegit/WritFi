@@ -9,6 +9,7 @@ import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
 import { getQuote, type Market, type SignedQuote } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
+import { isGridExpiry } from "@/lib/expiry";
 import {
   fmtBtc,
   fmtDay,
@@ -39,12 +40,18 @@ export function Ticket({
   expiry,
   strike,
   now,
+  initialSize = "0.01",
+  maxSize = Infinity,
 }: {
   market: Market;
   side: Side;
   expiry: number;
   strike: number;
   now: number;
+  /** The size the ticket opens with, in BTC. */
+  initialSize?: string;
+  /** The most this ticket takes, in BTC, below the maker's and the wallet's limits. */
+  maxSize?: number;
 }) {
   const isPut = side === "put";
   const token = isPut ? "USDC" : "BTC";
@@ -54,7 +61,7 @@ export function Ticket({
   const { switchChain } = useSwitchChain();
 
   // ---------------------------------------------------------------- size
-  const [size, setSize] = useState("0.01");
+  const [size, setSize] = useState(initialSize);
   const qty = Number(size);
   const qtyValid = Number.isFinite(qty) && qty > 0 && Math.abs(qty / LOT - Math.round(qty / LOT)) < 1e-6;
 
@@ -74,7 +81,7 @@ export function Ticket({
       ? Number(wallet.btc) / 1e8
       : Infinity;
   const notionalMax = limits ? limits.maxNotionalUsdc / strike : Infinity;
-  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax));
+  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize));
 
   const makerRoom = floorLot(Math.min(makerMax, notionalMax));
   const sizeProblem = makerRoom < minQty
@@ -85,9 +92,11 @@ export function Ticket({
       : "Sizes go in steps of 0.0001 BTC."
     : qty < minQty - 1e-12
       ? `The smallest size at this strike is ${fmtBtc(minQty)} BTC.`
-      : qty > makerRoom + 1e-12
-        ? `The maker can take up to ${fmtBtc(makerRoom)} BTC here right now.`
-        : null;
+      : qty > maxSize + 1e-12
+        ? `This ticket takes up to ${fmtBtc(maxSize)} BTC.`
+        : qty > makerRoom + 1e-12
+          ? `The maker can take up to ${fmtBtc(makerRoom)} BTC here right now.`
+          : null;
 
   // ---------------------------------------------------------------- amounts
   const qtySats = qtyValid ? toSats(qty) : 0n;
@@ -276,7 +285,9 @@ export function Ticket({
           {isPut
             ? `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is below ${fmtUsd0(strike)} you buy ${fmtBtc(qty)} BTC at that price; otherwise your ${fmtUsdcAmount(collateral)} USDC comes back.`
             : `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is above ${fmtUsd0(strike)} you sell ${fmtBtc(qty)} BTC at that price; otherwise your BTC comes back.`}{" "}
-          Settlement happens by itself shortly after the fixing.
+          {isGridExpiry(expiry)
+            ? "Settlement happens by itself shortly after the fixing."
+            : "After the fixing, settle it from Portfolio."}
         </p>
         <div className="mt-6 flex flex-wrap gap-2">
           <Link href="/positions" className="btn-ink btn-sm">
@@ -341,7 +352,7 @@ export function Ticket({
           </span>
         </div>
         <div className="mt-2 flex flex-wrap gap-1.5">
-          {SIZES.map((s) => (
+          {SIZES.filter((s) => Number(s) <= maxSize + 1e-12).map((s) => (
             <button
               key={s}
               className="chip"

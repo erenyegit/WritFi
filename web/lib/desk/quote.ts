@@ -6,6 +6,7 @@ import { readBook, type Book } from "./book";
 import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
 import { priceOption, YEAR_SEC } from "./pricing";
+import { isTestExpiry, isTestWriter, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
 
 /** A request the maker will not quote, with the reason in plain words. */
 export class QuoteError extends Error {
@@ -49,7 +50,7 @@ export interface QuoteRequest {
   isPut: boolean;
   strikeUsd: number;
   qtyBtc: number;
-  /** Unix seconds; must be an 08:00 UTC fixing. */
+  /** Unix seconds; an 08:00 UTC fixing, or a short test expiry for a test writer. */
   expiry: number;
 }
 
@@ -59,6 +60,43 @@ const btc = (v: bigint) => (Number(v) / 1e8).toLocaleString("en-US", { maximumFr
 
 /** Mirror of OptionMath.notionalUsdc: strike (1e8) x qty (1e8) -> USDC (1e6), rounded up. */
 export const notionalUsdc = (strike: bigint, qty: bigint) => ceilDiv(strike * qty, 10n ** 10n);
+
+/**
+ * What this desk lists, whoever is asked to price it: a Friday fixing at an
+ * out-of-the-money strike or, for a wallet in TEST_WRITERS, a short test expiry
+ * up to its size cap at a strike within TEST_STRIKE_BAND of spot, on either
+ * side (see testMode.ts). The RFQ checks this before asking any maker, so an
+ * outside maker's signed answer to something unlisted is never shown.
+ * Returns whether it is a test.
+ */
+export function assertListed(req: QuoteRequest, spot: number, now: number): boolean {
+  const test = !isGridExpiry(req.expiry);
+  if (test && !(isTestWriter(req.writer) && isTestExpiry(req.expiry, now))) {
+    throw new QuoteError("Expiry must be one of the listed 08:00 UTC fixings.");
+  }
+
+  // ---- strike: positive, whole dollars; out of the money, or near spot for a test
+  if (!Number.isFinite(req.strikeUsd) || req.strikeUsd <= 0 || !Number.isInteger(req.strikeUsd)) {
+    throw new QuoteError("Strike must be a whole-dollar price.");
+  }
+  const spotText = `$${Math.round(spot).toLocaleString("en-US")}`;
+  if (test) {
+    if (Math.abs(req.strikeUsd - spot) > spot * TEST_STRIKE_BAND) {
+      throw new QuoteError(`A test strike must be within ${TEST_STRIKE_BAND * 100}% of spot (${spotText}).`);
+    }
+  } else if (req.isPut ? req.strikeUsd >= spot : req.strikeUsd <= spot) {
+    throw new QuoteError(
+      req.isPut
+        ? `A put strike must be below spot (${spotText}).`
+        : `A covered call strike must be above spot (${spotText}).`,
+    );
+  }
+
+  if (test && Math.round(req.qtyBtc * 1e8) > Number(testMaxQty())) {
+    throw new QuoteError(`A test position is at most ${btc(testMaxQty())} BTC.`);
+  }
+  return test;
+}
 
 /**
  * Validate a request against the market and the maker's own book, price it,
@@ -73,23 +111,11 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
   if (b.limits.paused) throw new QuoteError("New positions are paused. Open positions still settle.");
   if (!b.maker.active) throw new QuoteError("This maker has stopped quoting for now.");
 
-  // ---- expiry: a listed fixing inside the contract's tenor bounds
-  if (!isGridExpiry(req.expiry)) throw new QuoteError("Expiry must be one of the listed 08:00 UTC fixings.");
+  // ---- what may be quoted at all, then the contract's tenor bounds
+  assertListed(req, spot, now);
   // Two minutes of headroom over minTenor, so a quote signed now still lands in range.
   if (req.expiry < now + Number(b.limits.minTenor) + 120) throw new QuoteError("That expiry is too close to quote.");
   if (req.expiry > now + Number(b.limits.maxTenor)) throw new QuoteError("That expiry is too far out to quote.");
-
-  // ---- strike: positive, whole dollars, out of the money
-  if (!Number.isFinite(req.strikeUsd) || req.strikeUsd <= 0 || !Number.isInteger(req.strikeUsd)) {
-    throw new QuoteError("Strike must be a whole-dollar price.");
-  }
-  if (req.isPut ? req.strikeUsd >= spot : req.strikeUsd <= spot) {
-    throw new QuoteError(
-      req.isPut
-        ? `A put strike must be below spot ($${Math.round(spot).toLocaleString("en-US")}).`
-        : `A covered call strike must be above spot ($${Math.round(spot).toLocaleString("en-US")}).`,
-    );
-  }
 
   // ---- size: whole lots
   const qty = BigInt(Math.round(req.qtyBtc * 1e8));

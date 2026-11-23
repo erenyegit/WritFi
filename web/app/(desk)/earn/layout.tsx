@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 
 import { DeskComingSoon } from "@/components/DeskComingSoon";
+import { deskLocked } from "@/lib/beta";
 
 export const metadata: Metadata = {
   title: "Earn",
@@ -8,8 +9,8 @@ export const metadata: Metadata = {
 };
 
 export default function EarnLayout({ children }: { children: React.ReactNode }) {
-  // Pre-launch only early access is open; read at build time like the splash.
-  if (process.env.COMING_SOON === "true") {
+  // Pre-launch only early access is open, and the desk for beta testers.
+  if (deskLocked()) {
     return (
       <DeskComingSoon
         section="Earn"

@@ -142,7 +142,13 @@ file out; runtime values come from the platform.
 
 - Build arguments: `COMING_SOON` and `NEXT_PUBLIC_RPC_URL` are read while
   building (in Coolify, tick "Build Variable"). Everything else in
-  `web/.env.example` is read at runtime.
+  `web/.env.example` is read at runtime, including `BETA_CODE` (the beta link
+  that shows the desk pages while `COMING_SOON` is on) and `TEST_WRITERS` (short
+  test positions for the wallets listed).
+- Evidence: `node web/scripts/verify-run.mjs <tx hash> ...` reads openings and
+  settlements from GIWA Sepolia with no key: what the writer locked, was paid
+  and got back, the Pyth price each settlement used and whether it was the
+  first tick at or after the expiry, and the contract's solvency.
 - Health: `/api/ping` answers when the server is up (the container's health
   check); `/api/health` reports whether trading and settlement work.
 - Settlement: the daily keeper call that Vercel Cron makes from
