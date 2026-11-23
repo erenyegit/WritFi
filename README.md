@@ -82,7 +82,7 @@ contracts/  Foundry. WritOptions (market), PythAccumulatorAdapter (oracle for
 web/        Next.js app and the desk API in one deploy:
             /earn, /positions, /api/{market,rfq,quote,settlement,health},
             /api/cron/settle (keeper), /early (early access list).
-docs/       Pitch deck and one-pager.
+docs/       Pitch deck, one-pager and testnet evidence.
 ```
 
 Contract addresses live in `web/lib/deployments.ts`, not in env vars: a new
@@ -96,6 +96,9 @@ deployment is one commit, and the browser and the server cannot disagree.
 | PythAccumulatorAdapter | `0x3B47e405e8195F5528958f568a48c6C723a9E5BD` |
 | TestUSDC (6 decimals, faucet) | `0x0b76264Bb1eD80e5FB219828464d0C809567e309` |
 | TestBTC (8 decimals, faucet) | `0xD23c5fA0f4029874be6338fdaDC66e81709DAbFf` |
+
+What has settled on it so far, checked from the chain:
+[docs/TESTNET-EVIDENCE.md](docs/TESTNET-EVIDENCE.md).
 
 The first deployment (`0xd2f64c2fd06AA6B8c295d7C37CE6459D89B4f7B0`) is retired:
 its oracle adapter cannot verify updates from Pyth's current guardian set.
