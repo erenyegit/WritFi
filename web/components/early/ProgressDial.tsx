@@ -143,7 +143,7 @@ export function ProgressDial({
         <div className="absolute inset-0 flex flex-col items-center justify-center">
           <CountUp
             value={earned}
-            className="num text-[26px] leading-none text-ink sm:text-[32px] lg:text-[46px]"
+            className="num text-[26px] leading-none text-ink sm:text-[30px] lg:text-[38px]"
           />
           <div className="label mt-1 text-[8.5px] sm:mt-1.5 sm:text-[10px] lg:mt-2.5 lg:text-[11px]">
             / {total.toLocaleString("en-US")} WP
