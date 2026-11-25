@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { clearXAuth, publicOrigin, readXAuth, sessionAddress } from "@/lib/early/session";
-import { confirmArticle, confirmLike, linkX, XLinkError } from "@/lib/early/store";
+import { confirmAnnouncement, confirmArticle, confirmLike, linkX, XLinkError } from "@/lib/early/store";
 import { profileFromCode, redirectUri } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
@@ -39,6 +39,9 @@ export async function GET(req: NextRequest) {
       return finish(
         await confirmArticle(pending.address, pending.answer, code, pending.verifier, redirectUri(origin)),
       );
+    }
+    if (pending.check === "announce") {
+      return finish(await confirmAnnouncement(pending.address, code, pending.verifier, redirectUri(origin)));
     }
     const profile = await profileFromCode(code, pending.verifier, redirectUri(origin));
     const referral = await linkX(pending.address, profile);

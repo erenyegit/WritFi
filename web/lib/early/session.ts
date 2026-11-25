@@ -101,8 +101,11 @@ export interface XAuth {
   state: string;
   verifier: string;
   address: string;
-  /** Set when this sign-in checks a like, for the like or the article step, instead of linking an account. */
-  check?: "like" | "article";
+  /**
+   * Set when this sign-in checks a like instead of linking an account: for the
+   * like step, the article step, or the beta announcement step.
+   */
+  check?: "like" | "article" | "announce";
   /** The article step's answer, checked again when X sends the person back. */
   answer?: string;
 }
@@ -129,7 +132,7 @@ export function readXAuth(req: NextRequest): XAuth | null {
       state,
       verifier,
       address,
-      check: check === "like" || check === "article" ? check : undefined,
+      check: check === "like" || check === "article" || check === "announce" ? check : undefined,
       answer: typeof answer === "string" ? answer : undefined,
     };
   } catch {

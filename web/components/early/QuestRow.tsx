@@ -8,7 +8,7 @@ import { completeQuest, type SignIn } from "@/lib/early/client";
 import { ARTICLE_QUESTION, postText, X_STEPS, type Quest } from "@/lib/early/quests";
 import { EXTRA_POSITION_WP } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
-import { X_HANDLE, X_POST_URL } from "@/lib/site";
+import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
 
 import { SignInButton } from "./AccountPanel";
 
@@ -158,6 +158,8 @@ export function QuestRow({
           <RepostStep account={account} onAccount={onAccount} />
         ) : quest.id === "read_options_rewritten" ? (
           <ArticleStep account={account} onAccount={onAccount} />
+        ) : quest.id === "beta_announcement" ? (
+          <AnnouncementStep account={account} />
         ) : quest.id === "testnet" ? (
           <TestnetStep onAccount={onAccount} />
         ) : null}
@@ -476,6 +478,37 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
         </form>
       )}
       {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+    </div>
+  );
+}
+
+/**
+ * The beta announcement: like, repost and reply on X, then one check of all
+ * three. Likes are private, so verifying signs in to X once more to read the
+ * latest likes, as the like step does; the repost and the reply are found when
+ * X sends the person back.
+ */
+function AnnouncementStep({ account }: { account: Account }) {
+  if (!account.x) return <ConnectFirst action="like, repost and reply" />;
+  return (
+    <div className="max-w-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <a href={BETA_POST_URL} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+          <XIcon className="h-3.5 w-3.5" />
+          View announcement on X ↗
+        </a>
+        <a href={`${CONNECT_URL}?check=announce`} className="btn-ink btn-sm">
+          Verify
+        </a>
+      </div>
+      <ul className="mt-3 space-y-1 text-[13px] leading-snug text-ink-400">
+        <li>From @{account.x}: like the post, repost it, and reply to the post itself (a reply to a comment does not count).</li>
+        <li>
+          Likes are private on X, so verifying asks you to allow one read of your 5 latest likes: verify before you like
+          anything else.
+        </li>
+        <li>X&apos;s search reaches back 7 days: verify within 7 days of your repost and reply.</li>
+      </ul>
     </div>
   );
 }

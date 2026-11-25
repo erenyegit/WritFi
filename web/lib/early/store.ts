@@ -5,7 +5,7 @@ import { getAddress, parseEventLogs } from "viem";
 import { coreAbi } from "@/lib/abi";
 import { deployment } from "@/lib/deployments";
 import { publicClient } from "@/lib/desk/client";
-import { ARTICLE_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
+import { ARTICLE_POST_ID, BETA_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
 
 import { getDb, type Query } from "./db";
 import { EarlyError } from "./errors";
@@ -25,7 +25,7 @@ import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
 import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
-import { postCheckReady, postedAt, postFacts, postIdFrom, repostedBy } from "./xpost";
+import { postCheckReady, postedAt, postFacts, postIdFrom, repliedBy, repostedBy, type ReplyFound } from "./xpost";
 
 /** The testnet step is listed but stays closed until the desk's maker is funded. */
 export const testnetQuestOpen = () => process.env.EARLY_TESTNET_QUEST === "on";
@@ -469,6 +469,78 @@ export async function confirmArticle(
   if (read !== "yes") return ARTICLE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "read_options_rewritten", `@${me.x_handle ?? ""}`));
   return "articledone";
+}
+
+export type AnnouncementOutcome =
+  | "announcedone"
+  | "announcenolike"
+  | "announcenorepost"
+  | "announcenoreply"
+  | "announcenoboth"
+  | "announcereplyunknown"
+  | "announcenorepostreplyunknown"
+  | "announcefailed"
+  | "off"
+  | "likenox"
+  | "likeother"
+  | "likelimit"
+  | "likefailed";
+
+const ANNOUNCE_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, AnnouncementOutcome> = {
+  no: "announcenolike",
+  other: "likeother",
+  limit: "likelimit",
+  failed: "likefailed",
+};
+
+/**
+ * The beta announcement step, back from Sign in with X: the linked X account
+ * has liked the announcement (read from its own newest likes, like the like
+ * step), reposted it (like the repost step) and replied to it directly
+ * (repliedBy). All three are checked in one go and the step is credited only
+ * when all three are there, so nothing is half credited; the outcome says what
+ * is missing. The like comes first: when it is not there, the two searches are
+ * not made, though the profile and likes read for it are already billed. One of
+ * the wallet's daily checks on X covers the whole go; when X does not answer it
+ * is given back to the wallet (the X API credit used is not).
+ */
+export async function confirmAnnouncement(
+  wallet: string,
+  code: string,
+  verifier: string,
+  redirect: string,
+): Promise<AnnouncementOutcome> {
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  if (await credited(db.query, address, "beta_announcement")) return "announcedone";
+  if (!postQuestOpen()) return "off";
+  const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
+    `select x_handle, x_id from early_users where address = $1`,
+    [address],
+  );
+  if (!me?.x_id || !me.x_handle) return "likenox";
+
+  const read = await checkLike(db.query, address, me.x_id, BETA_POST_ID, code, verifier, redirect);
+  if (read !== "yes") return ANNOUNCE_LIKE_OUTCOMES[read];
+  let reposted: boolean;
+  let replied: ReplyFound;
+  try {
+    [reposted, replied] = await Promise.all([
+      repostedBy(me.x_handle, me.x_id, BETA_POST_ID),
+      repliedBy(me.x_handle, me.x_id, BETA_POST_ID),
+    ]);
+  } catch (err) {
+    console.error("[early] announcement check failed:", err instanceof Error ? err.message : err);
+    await refundXCheck(db.query, address);
+    return "announcefailed";
+  }
+  // "unknown": the reply search stopped at its page limit with more left; that is not "no reply".
+  if (replied === "unknown") return reposted ? "announcereplyunknown" : "announcenorepostreplyunknown";
+  if (!reposted && replied === "no") return "announcenoboth";
+  if (!reposted) return "announcenorepost";
+  if (replied === "no") return "announcenoreply";
+  await db.tx((q) => award(q, address, "beta_announcement", `@${me.x_handle}`));
+  return "announcedone";
 }
 
 /**

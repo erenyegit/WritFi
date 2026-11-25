@@ -11,6 +11,7 @@ export type QuestId =
   | "like_x"
   | "repost_x"
   | "read_options_rewritten"
+  | "beta_announcement"
   | "testnet";
 
 export interface Quest {
@@ -61,6 +62,13 @@ export const QUESTS: readonly Quest[] = [
     isNew: true,
   },
   {
+    id: "beta_announcement",
+    title: "The First 50 Are In",
+    body: "The first beta wave is live on GIWA Sepolia. Like, repost and reply to our announcement on X.",
+    points: 50,
+    isNew: true,
+  },
+  {
     id: "testnet",
     title: "Write your first option",
     body: "Open a position on the GIWA Sepolia desk with free test funds.",
@@ -100,7 +108,14 @@ export const MAX_SIGNAL_WP = AUDIENCE_TIERS[0].wp + VERIFIED_BONUS_WP;
 export const questById = (id: string) => QUESTS.find((q) => q.id === id);
 
 /** The steps checked against the linked X account: once one is credited, that link is fixed. */
-export const X_STEPS: readonly QuestId[] = ["follow_x", "post_x", "like_x", "repost_x", "read_options_rewritten"];
+export const X_STEPS: readonly QuestId[] = [
+  "follow_x",
+  "post_x",
+  "like_x",
+  "repost_x",
+  "read_options_rewritten",
+  "beta_announcement",
+];
 
 /**
  * The article step's question. Its answer is checked on the server and kept
@@ -133,6 +148,8 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   if (id === "follow_x") return open.follow;
   if (id === "post_x" || id === "repost_x") return open.post;
   if (id === "like_x" || id === "read_options_rewritten") return open.connect;
+  // The like is read by signing in to X; the repost and the reply are found with the site's own X keys.
+  if (id === "beta_announcement") return open.connect && open.post;
   return true;
 }
 

@@ -1,0 +1,104 @@
+// A stand-in for the X API, for testing the Early access X steps locally.
+// Nothing here reaches X, and no key it takes is real. Start it, then a local
+// dev server pointed at it (announce-e2e.mjs has the settings and the run):
+//
+//   node web/scripts/fake-x/server.mjs 4011
+//
+// Sign in with X approves at once; the rest answers from a state file
+// (FAKE_X_STATE, default <tmp>/writ-fake-x-state.json), read on every request:
+//   user:      { id, username }   the account Sign in with X links
+//   oauthUser: { id, username }   who signs in to X for a check (default: user)
+//   liked:     [post ids]         newest first; only the first 5 are read
+//   reposts:   [post ids]         posts the account reposted
+//   replies:   [{ to, conversation }]  the account's replies, newest first
+//   fail:      { liked: 429, search: 402 }  answer that status instead
+//   delayMs:   wait before answering likes and search (to overlap two checks)
+// Reply searches are paged like X's (max_results, meta.next_token); GET
+// /__stats counts the reply-search pages served.
+import { readFileSync } from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+const PORT = Number(process.argv[2] || 4011);
+const STATE = process.env.FAKE_X_STATE || path.join(os.tmpdir(), "writ-fake-x-state.json");
+const DEFAULT_USER = { id: "1900000000000000001", username: "fakewriter" };
+
+const state = () => {
+  try {
+    return JSON.parse(readFileSync(STATE, "utf8"));
+  } catch {
+    return {};
+  }
+};
+const json = (res, body, status = 200) => {
+  res.writeHead(status, { "content-type": "application/json" });
+  res.end(JSON.stringify(body));
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let tokens = 0;
+/** Reply-search pages served, read with GET /__stats so a test can count a check's pages. */
+let replyPages = 0;
+
+http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url, `http://localhost:${PORT}`);
+    for await (const _ of req); // drain any body
+    const s = state();
+    const user = s.user ?? DEFAULT_USER;
+    console.log(req.method, url.pathname, url.searchParams.get("query") ?? "");
+
+    if (url.pathname === "/__stats") return json(res, { replyPages });
+    if (url.pathname === "/i/oauth2/authorize") {
+      const back = new URL(url.searchParams.get("redirect_uri"));
+      back.searchParams.set("state", url.searchParams.get("state") ?? "");
+      back.searchParams.set("code", "fake-code");
+      res.writeHead(302, { location: back.toString() });
+      return res.end();
+    }
+    if (url.pathname === "/2/oauth2/token") return json(res, { access_token: `fake-token-${++tokens}` });
+    if (url.pathname === "/2/oauth2/revoke") return json(res, { revoked: true });
+    if (url.pathname === "/2/users/me") {
+      const who = (req.headers.authorization ?? "").startsWith("Bearer ") ? (s.oauthUser ?? user) : user;
+      return json(res, {
+        data: { ...who, created_at: "2019-05-01T00:00:00.000Z", verified: false, public_metrics: { followers_count: 42 } },
+      });
+    }
+    const liked = url.pathname.match(/^\/2\/users\/(\d+)\/liked_tweets$/);
+    if (liked) {
+      if (s.delayMs) await sleep(s.delayMs);
+      if (s.fail?.liked) return json(res, { title: "fail" }, s.fail.liked);
+      const n = Number(url.searchParams.get("max_results") ?? 5);
+      return json(res, { data: (s.liked ?? []).slice(0, n).map((id) => ({ id })) });
+    }
+    if (url.pathname === "/2/tweets/search/recent") {
+      if (s.delayMs) await sleep(s.delayMs);
+      if (s.fail?.search) return json(res, { title: "fail" }, s.fail.search);
+      const q = url.searchParams.get("query") ?? "";
+      if (!q.includes(`from:${user.username}`)) return json(res, { meta: { result_count: 0 } });
+      const rt = q.match(/retweets_of_tweet_id:(\d+)/);
+      if (rt) {
+        const data = (s.reposts ?? [])
+          .filter((id) => id === rt[1])
+          .map((id) => ({ author_id: user.id, referenced_tweets: [{ type: "retweeted", id }] }));
+        return json(res, data.length ? { data } : { meta: { result_count: 0 } });
+      }
+      const conv = q.match(/conversation_id:(\d+)/);
+      if (conv) {
+        // Newest first, paged like X: max_results a page, meta.next_token while more remain.
+        replyPages += 1;
+        const all = (s.replies ?? []).filter((r) => r.conversation === conv[1]);
+        const size = Number(url.searchParams.get("max_results") ?? 10);
+        const from = Number(url.searchParams.get("next_token") ?? 0);
+        const data = all
+          .slice(from, from + size)
+          .map((r) => ({ author_id: user.id, conversation_id: r.conversation, referenced_tweets: [{ type: "replied_to", id: r.to }] }));
+        const meta = { result_count: data.length, ...(from + size < all.length ? { next_token: String(from + size) } : {}) };
+        return json(res, data.length ? { data, meta } : { meta });
+      }
+      return json(res, { meta: { result_count: 0 } });
+    }
+    // Anything else (followers lists and the like): nothing found.
+    return json(res, { data: [], meta: { result_count: 0 } });
+  })
+  .listen(PORT, "127.0.0.1", () => console.log(`fake X on :${PORT}`));
