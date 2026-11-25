@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AccountPanel } from "@/components/early/AccountPanel";
-import { BetaPanel } from "@/components/early/BetaPanel";
+import { BetaHero, BetaPanel, betaLive, useBetaStatus } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
@@ -92,16 +92,24 @@ export default function EarlyAccessPage() {
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   }, []);
   const inviteUrl = early.account && origin ? `${origin}/r/${early.account.code}` : null;
+  // A wallet whose beta access is live sees that first; everyone else, the board's call to earn a place.
+  const beta = useBetaStatus(early.account?.address ?? null, !early.loading);
 
   return (
     <div className="pt-10 sm:pt-16">
       <section id="account" className="grid scroll-mt-28 items-center gap-12 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-16">
         <div data-backdrop-avoid>
           <div className="eyebrow">Early access</div>
-          <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Earn your place in Writ Fi.</h1>
-          <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
-            Complete quests, invite friends and earn Writ Points. Early access will be prioritized from this board.
-          </p>
+          {betaLive(beta) ? (
+            <BetaHero />
+          ) : (
+            <>
+              <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Earn your place in Writ Fi.</h1>
+              <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
+                Complete quests, invite friends and earn Writ Points. Early access will be prioritized from this board.
+              </p>
+            </>
+          )}
           {early.error && (
             <p className="mt-6 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[14px] text-ink-700">
               {early.error}
@@ -115,7 +123,7 @@ export default function EarlyAccessPage() {
               open={early.open}
               auth={auth}
             />
-            {!early.loading && <BetaPanel signedIn={early.account?.address ?? null} />}
+            {!early.loading && <BetaPanel beta={beta} />}
           </div>
         </div>
         <PassCard account={early.account} />
