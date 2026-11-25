@@ -18,9 +18,12 @@ import {
   fmtTimeUtc,
   fmtUsd,
   fmtUsd0,
+  fmtPremium,
   fmtUsdcAmount,
+  fmtUsdcPair,
 } from "@/lib/format";
 import { txLine, useTx, useWallet } from "@/lib/hooks";
+import { needsFreshQuote } from "@/lib/quoteTiming";
 
 import type { Side } from "./RateBoard";
 
@@ -119,6 +122,8 @@ export function Ticket({
   const [drift, setDrift] = useState<{ from: bigint; to: bigint } | null>(null);
   const [opened, setOpened] = useState<{ id: bigint | null; hash: `0x${string}`; premium: bigint } | null>(null);
   const requestId = useRef(0);
+  /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
+  const quotedAt = useRef(0);
 
   const canQuote = !!wallet.address && !wallet.wrongChain && qtyValid && !sizeProblem;
   const key = `${wallet.address}|${side}|${strike}|${expiry}|${size}`;
@@ -130,6 +135,7 @@ export function Ticket({
     try {
       const q = await getQuote({ writer: wallet.address, isPut, strike, qty, expiry });
       if (id !== requestId.current) return null;
+      quotedAt.current = Math.floor(Date.now() / 1000);
       setQuote(q);
       setQuoteError(null);
       return q;
@@ -207,9 +213,12 @@ export function Ticket({
 
   const sign = async () => {
     let q = quote;
-    // The quote may have run out while the writer was reading. Re-quote, and
-    // if the new price is materially worse, stop and show both numbers.
-    if (!q || Number(q.quote.quoteDeadline) - Math.floor(Date.now() / 1000) < 3) {
+    // The wallet's confirmation and the block both come out of what is left of
+    // the quote: a quote that has used up much of its life while the writer was
+    // reading goes for a fresh one first (see quoteTiming.ts). If the new price
+    // is materially worse, stop and show both numbers.
+    const until = q ? Number(q.quote.quoteDeadline) : 0;
+    if (!q || needsFreshQuote(until - Math.floor(Date.now() / 1000), until - quotedAt.current)) {
       const before = q ? BigInt(q.quote.premium) : null;
       q = await fetchQuote();
       if (!q) return;
@@ -278,7 +287,7 @@ export function Ticket({
     if (!quote) return { label: quoteError ? "No quote" : "Waiting for a quote", disabled: true };
     if (stage === "edit") return { label: "Review", onClick: () => setStage("review") };
     return {
-      label: `Sign and receive ${fmtUsdcAmount(BigInt(quote.quote.premium))} USDC`,
+      label: `Sign and receive ${fmtPremium(BigInt(quote.quote.premium))} USDC`,
       onClick: sign,
     };
   })();
@@ -296,7 +305,7 @@ export function Ticket({
       <div className="sheet p-6">
         <div className="label">Position opened{opened.id !== null ? ` · #${opened.id}` : ""}</div>
         <p className="display mt-3 text-[28px] leading-tight">
-          {fmtUsdcAmount(opened.premium)} USDC is in your wallet.
+          {fmtPremium(opened.premium)} USDC is in your wallet.
         </p>
         <p className="mt-3 text-[14.5px] text-ink-500">
           {isPut
@@ -417,7 +426,7 @@ export function Ticket({
         </div>
         <div className="mt-2 flex items-baseline gap-2">
           <span className={`display text-[40px] leading-none ${firm ? "" : "text-ink-400"}`}>
-            {premium === null ? "—" : fmtUsdcAmount(premium)}
+            {premium === null ? "—" : fmtPremium(premium)}
           </span>
           <span className="font-mono text-[14px] text-ink-500">USDC</span>
         </div>
@@ -500,7 +509,7 @@ export function Ticket({
           <div className="label">Check before you sign</div>
           <div className="mt-3 space-y-1.5 text-[14px]">
             <Leader label="You lock" value={isPut ? `${fmtUsdcAmount(collateral)} USDC` : `${fmtBtc(qty)} BTC`} />
-            <Leader label="You receive now" value={`${fmtUsdcAmount(BigInt(quote.quote.premium))} USDC`} />
+            <Leader label="You receive now" value={`${fmtPremium(BigInt(quote.quote.premium))} USDC`} />
             <Leader label={isPut ? "You may buy" : "You may sell"} value={`${fmtBtc(qty)} BTC at ${fmtUsd0(strike)}`} />
             <Leader label="Fixing" value={`${fmtDay(expiry)}, ${fmtTimeUtc(expiry)}`} />
             <Leader label="Price source" value="Pyth BTC/USD" />
@@ -516,7 +525,7 @@ export function Ticket({
       <div className="px-5 py-5">
         {drift && (
           <p className="mb-3 text-[13.5px] text-warn">
-            The price moved from {fmtUsdcAmount(drift.from)} to {fmtUsdcAmount(drift.to)} USDC while you were
+            The price moved from {fmtUsdcPair(drift.from, drift.to)[0]} to {fmtUsdcPair(drift.from, drift.to)[1]} USDC while you were
             reading. Nothing was sent. Sign again to accept the new price.
           </p>
         )}
@@ -538,7 +547,25 @@ export function Ticket({
             Back
           </button>
         )}
-        {tx.state.status === "error" && <p className="mt-3 text-[13.5px] text-bad">{tx.state.error}</p>}
+        {tx.state.status === "error" && (
+          <div className="mt-3 text-[13.5px]">
+            <p className="text-bad">{tx.state.error}</p>
+            {/* A quote that ran out, or was used, is fixed by a fresh one: one click, then sign again. */}
+            {(tx.state.reason === "QuoteExpired" || tx.state.reason === "NonceAlreadyUsed") && (
+              <button
+                className="btn-quiet btn-sm mt-2"
+                disabled={quoting}
+                onClick={async () => {
+                  tx.reset();
+                  setDrift(null);
+                  await fetchQuote();
+                }}
+              >
+                {quoting ? "Getting a fresh quote…" : "Get a fresh quote"}
+              </button>
+            )}
+          </div>
+        )}
         {tx.state.status === "done" && tx.state.label !== "Write option" && (
           <p className="mt-3 text-[13.5px] text-good">{tx.state.label}: done.</p>
         )}

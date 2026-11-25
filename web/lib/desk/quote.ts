@@ -125,7 +125,7 @@ export async function priceQuote(req: QuoteRequest, spot: number, book?: Book, t
   if (!b.maker.active) throw new QuoteError("This maker has stopped quoting for now.");
 
   // ---- what may be quoted at all, then the contract's tenor bounds
-  assertListed(req, spot, now, tier);
+  const test = assertListed(req, spot, now, tier);
   // Two minutes of headroom over minTenor, so a quote signed now still lands in range.
   if (req.expiry < now + Number(b.limits.minTenor) + 120) throw new QuoteError("That expiry is too close to quote.");
   if (req.expiry > now + Number(b.limits.maxTenor)) throw new QuoteError("That expiry is too far out to quote.");
@@ -178,7 +178,8 @@ export async function priceQuote(req: QuoteRequest, spot: number, book?: Book, t
     qty,
     expiry: BigInt(req.expiry),
     premium,
-    quoteDeadline: BigInt(now + deskConfig.quoteTtlSec),
+    // A short test expiry gets the longer quote life (see config.ts).
+    quoteDeadline: BigInt(now + (test ? deskConfig.testQuoteTtlSec : deskConfig.quoteTtlSec)),
   };
 
   const premiumUsd = Number(premium) / 1e6;

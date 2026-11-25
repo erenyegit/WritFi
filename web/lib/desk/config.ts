@@ -65,6 +65,11 @@ export const deskConfig = {
   riskFreeRate: Number(process.env.RISK_FREE ?? 0),
   /** GIWA preconfirms in ~200ms, so a quote only needs to live 20 seconds. */
   quoteTtlSec: Number(process.env.QUOTE_TTL_SEC ?? 20),
+  /**
+   * A short test expiry's quote lives longer: on a first position a wallet like
+   * Rabby can take 10 to 20 seconds to confirm, and 20 seconds ran out on chain.
+   */
+  testQuoteTtlSec: Number(process.env.TEST_QUOTE_TTL_SEC ?? 60),
   /** Sizes are whole lots of 0.0001 BTC (10,000 sats). */
   lotSats: 10_000n,
   /** Warn when the maker's free balances drop below these. */

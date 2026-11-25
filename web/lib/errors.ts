@@ -26,8 +26,8 @@ export const erc20ErrorsAbi = [
 
 /** What each revert means for the person looking at the screen. */
 const REASONS: Record<string, string> = {
-  QuoteExpired: "The quote expired before the transaction landed. A fresh one is on its way.",
-  NonceAlreadyUsed: "That quote has already been used. A fresh one is on its way.",
+  QuoteExpired: "Quote expired. Get a fresh quote.",
+  NonceAlreadyUsed: "That quote has already been used. Get a fresh quote.",
   InvalidQuoteSignature: "The maker's signature did not check out. Refresh the quote.",
   NotQuoteWriter: "This quote was signed for a different wallet.",
   MakerNotActive: "This maker has stopped quoting for now.",
@@ -55,6 +55,13 @@ const REASONS: Record<string, string> = {
   ERC20InsufficientBalance: "Your wallet does not hold enough of the collateral token.",
   ERC20InsufficientAllowance: "The contract is not approved to move that much of your collateral yet.",
 };
+
+/** The contract's error name behind a failure (e.g. "QuoteExpired"), if it has one. */
+export function revertName(err: unknown): string | undefined {
+  if (!(err instanceof BaseError)) return undefined;
+  const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
+  return revert instanceof ContractFunctionRevertedError ? revert.data?.errorName : undefined;
+}
 
 /** A short, human reason for anything a wallet, RPC or contract throws. */
 export function errorMessage(err: unknown): string {

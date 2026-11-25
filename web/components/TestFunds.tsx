@@ -3,15 +3,16 @@
 import { useReadContracts } from "wagmi";
 
 import { faucetAbi } from "@/lib/abi";
-import { BTC_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS } from "@/lib/addresses";
+import { BTC_ADDRESS, GAS_FAUCET_URL, GIWA_FAUCET_URL, USDC_ADDRESS } from "@/lib/addresses";
 import { fmtRelative } from "@/lib/format";
 import { txLine, useNow, useTx, useWallet } from "@/lib/hooks";
 
 import { Popover } from "./Popover";
 
 /**
- * Everything a first-time tester needs, in one place: gas from GIWA's faucet,
- * then the two test tokens from their own contracts (one claim per 8 hours).
+ * Everything a first-time tester needs, in one place: gas from a faucet (Nodit's
+ * or GIWA's own), then the two test tokens from their own contracts (one claim
+ * per 8 hours). Claiming a token is a transaction, so gas comes first.
  */
 export function TestFunds({ className = "" }: { className?: string }) {
   return (
@@ -66,10 +67,19 @@ export function TestFundsPanel() {
         <p className="mt-1 text-ink-500">Nothing here has value. Claims are free apart from gas.</p>
       </div>
 
-      <Step n="1" title="Gas" note={noGas ? "Your wallet has no ETH on GIWA Sepolia yet." : "0.01 ETH a day, enough for hundreds of trades."}>
-        <a className="btn-quiet btn-sm" href={GAS_FAUCET_URL} target="_blank" rel="noreferrer">
-          Open faucet ↗
-        </a>
+      <Step
+        n="1"
+        title="Gas"
+        note={noGas ? "Your wallet has no ETH on GIWA Sepolia yet." : "One claim a day from either faucet is enough for hundreds of trades."}
+      >
+        <div className="flex flex-col items-end gap-1.5">
+          <a className="btn-quiet btn-sm" href={GAS_FAUCET_URL} target="_blank" rel="noreferrer">
+            Nodit faucet ↗
+          </a>
+          <a className="btn-quiet btn-sm" href={GIWA_FAUCET_URL} target="_blank" rel="noreferrer">
+            GIWA faucet ↗
+          </a>
+        </div>
       </Step>
 
       <Step n="2" title="2,000 test USDC" note="Collateral for puts.">

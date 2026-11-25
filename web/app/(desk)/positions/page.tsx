@@ -14,6 +14,7 @@ import { giwaSepolia } from "@/lib/chain";
 import {
   fmtBtc8,
   fmtDay,
+  fmtPremium,
   fmtPrice8,
   fmtRelative,
   fmtTimeUtc,
@@ -21,6 +22,7 @@ import {
   shortAddr,
 } from "@/lib/format";
 import { txLine, useMarket, useNow, useTx } from "@/lib/hooks";
+import { PORTFOLIO_TEXT, portfolioView, positionsKey } from "@/lib/portfolioView";
 
 type Row = { id: bigint; pos: OnchainPosition };
 
@@ -83,7 +85,9 @@ export default function PortfolioPage() {
       )}
 
       {viewAddr ? (
-        <Book addr={viewAddr} now={now} spot={market?.spot.usd} canAct={viewAddr === address} />
+        // Keyed by address: a failed read keeps the last good one on screen,
+        // and that must never be another wallet's positions.
+        <Book key={viewAddr} addr={viewAddr} now={now} spot={market?.spot.usd} canAct={viewAddr === address} />
       ) : (
         <div className="sheet flex flex-col items-center px-6 py-14 text-center">
           <span className="icon-tile h-12 w-12 rounded-xl">
@@ -109,25 +113,37 @@ export default function PortfolioPage() {
 function usePositions(ids: readonly bigint[] | undefined) {
   const client = usePublicClient({ chainId: giwaSepolia.id });
   const [rows, setRows] = useState<Row[] | null>(null);
-  const key = ids?.map(String).join(",") ?? "";
+  const [failed, setFailed] = useState(false);
+  const key = positionsKey(ids);
 
   const load = useCallback(async () => {
     if (!client || !ids) return;
     if (ids.length === 0) {
       setRows([]);
+      setFailed(false);
       return;
     }
-    const res = await client.multicall({
-      allowFailure: true,
-      contracts: ids.map((id) => ({
-        abi: coreAbi,
-        address: CORE_ADDRESS,
-        functionName: "getPosition" as const,
-        args: [id],
-      })),
-    });
+    let res;
+    try {
+      res = await client.multicall({
+        allowFailure: true,
+        contracts: ids.map((id) => ({
+          abi: coreAbi,
+          address: CORE_ADDRESS,
+          functionName: "getPosition" as const,
+          args: [id],
+        })),
+      });
+    } catch {
+      setFailed(true); // keep the last good read; the next poll retries
+      return;
+    }
     // Keep the last good read if a burst fails; the next poll retries.
-    if (res.every((r) => r.status === "failure")) return;
+    if (res.every((r) => r.status === "failure")) {
+      setFailed(true);
+      return;
+    }
+    setFailed(false);
     setRows(
       ids
         .map((id, i) => ({ id, pos: res[i].status === "success" ? (res[i].result as OnchainPosition) : null }))
@@ -143,7 +159,7 @@ function usePositions(ids: readonly bigint[] | undefined) {
     return () => clearInterval(t);
   }, [load]);
 
-  return { rows, reload: load };
+  return { rows, failed, reload: load };
 }
 
 function Book({
@@ -159,11 +175,15 @@ function Book({
 }) {
   const client = usePublicClient({ chainId: giwaSepolia.id });
   const [ids, setIds] = useState<readonly bigint[] | undefined>(undefined);
+  const [idsFailed, setIdsFailed] = useState(false);
   const loadIds = useCallback(() => {
     client
       ?.readContract({ abi: coreAbi, address: CORE_ADDRESS, functionName: "getWriterPositionIds", args: [addr] })
-      .then(setIds)
-      .catch(() => {});
+      .then((v) => {
+        setIds(v);
+        setIdsFailed(false);
+      })
+      .catch(() => setIdsFailed(true));
   }, [client, addr]);
   useEffect(() => {
     setIds(undefined);
@@ -172,7 +192,7 @@ function Book({
     return () => clearInterval(t);
   }, [loadIds]);
 
-  const { rows, reload } = usePositions(ids);
+  const { rows, failed: rowsFailed, reload } = usePositions(ids);
   const [tab, setTab] = useState<"open" | "settled">("open");
 
   const summary = useMemo(() => {
@@ -186,10 +206,11 @@ function Book({
     };
   }, [rows]);
 
-  if (ids === undefined || rows === null) {
-    return <div className="sheet px-6 py-10 text-center text-[14px] text-ink-400">Reading positions…</div>;
+  const view = portfolioView({ ids, idsFailed, rows, rowsFailed });
+  if (view.kind === "reading" || view.kind === "ids_failed" || view.kind === "details_failed") {
+    return <div className="sheet px-6 py-10 text-center text-[14px] text-ink-400">{PORTFOLIO_TEXT[view.kind]}</div>;
   }
-  if (rows.length === 0) {
+  if (view.kind === "empty" || !rows) {
     return (
       <div className="sheet flex flex-col items-center px-6 py-14 text-center">
         <span className="icon-tile h-12 w-12 rounded-xl">
@@ -214,11 +235,12 @@ function Book({
 
   return (
     <section className="space-y-6">
+      {view.stale && <p className="text-[13px] text-ink-500">{PORTFOLIO_TEXT.stale}</p>}
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-sheet border border-paper-line bg-paper-line md:grid-cols-4">
         <Stat label="Open positions" value={String(summary.open)} />
         <Stat label="USDC locked" value={fmtUsdcAmount(summary.usdcLocked)} />
         <Stat label="BTC locked" value={fmtBtc8(summary.btcLocked)} />
-        <Stat label="Premium received" value={`${fmtUsdcAmount(summary.premium)} USDC`} note="Yours in every outcome" />
+        <Stat label="Premium received" value={`${fmtPremium(summary.premium)} USDC`} note="Yours in every outcome" />
       </dl>
 
       <div className="flex gap-6 border-b border-paper-line">
@@ -330,7 +352,7 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
         <div className="text-ink-400">{open ? fmtRelative(expiry, now) : fmtTimeUtc(expiry)}</div>
       </div>
       <div className="text-[13.5px] leading-snug text-ink-700">
-        <span className="num text-ink">+{fmtUsdcAmount(pos.premium)} USDC</span>
+        <span className="num text-ink">+{fmtPremium(pos.premium)} USDC</span>
         <span className="text-ink-400"> received · </span>
         {status}
       </div>

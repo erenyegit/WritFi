@@ -49,6 +49,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_FLOOR_USDC` | 250 | Maker free USDC the cohort's quotes never dip into. |
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
+| `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
 
 These are read at runtime, but a running container keeps its environment: save
 and redeploy after a change, as Deploying during the beta says. `COMING_SOON`
@@ -56,10 +57,10 @@ is read at build time.
 
 ## Limits and what they guarantee
 
-A signed quote stays usable until its deadline (`QUOTE_TTL_SEC`, 20 seconds)
-whatever the server does next, and an open ticket asks for a new one every few
-seconds. So the limits are kept per nonce, not per question
-(`web/lib/desk/admission.ts`):
+A signed quote stays usable until its deadline (20 seconds, `QUOTE_TTL_SEC`; 60
+for a short test expiry, `TEST_QUOTE_TTL_SEC`) whatever the server does next,
+and an open ticket asks for a new one every few seconds. So the limits are kept
+per nonce, not per question (`web/lib/desk/admission.ts`):
 
 - Every cohort quote is signed with one of its wallet's slot nonces, and the
   contract takes each (maker, nonce) once. A refreshed ticket stays on its
@@ -92,13 +93,13 @@ The slots live in the app's memory. So:
 - **Run one app process.** A second instance keeps its own slots, and a wallet
   could hold usable quotes from both. Keep the Coolify app at one container for
   the beta.
-- **After a restart, cohort quotes pause for about 25 seconds.** Quotes signed
+- **After a restart, cohort quotes pause for about a minute.** Quotes signed
   before it stay usable until their deadline, and the new process does not know
   them. It answers `limits_unavailable` until the chain is past its start plus
-  one quote lifetime and 5 seconds; by then every earlier quote has run out, and
-  any that landed is on chain, where the checks read it. `/api/health` shows
-  that time as `checks.beta.quotesFrom`. A page that got the refusal quotes
-  again when the writer changes the ticket or reloads.
+  the longer quote lifetime (60 seconds) and 5 seconds; by then every earlier
+  quote has run out, and any that landed is on chain, where the checks read it.
+  `/api/health` shows that time as `checks.beta.quotesFrom`. A page that got the
+  refusal quotes again when the writer changes the ticket or reloads.
 - **A rolling deploy runs two containers at once.** See Deploying during the
   beta, below.
 - Each process counts its own keeper runs as well (see the keeper below).
@@ -113,7 +114,8 @@ containers decides what a deploy needs
 **For the first beta: stop, then start.** In the app's settings in Coolify, set
 container naming to "Consistent name (no rolling updates)". Coolify then stops
 the old container before it starts the new one, so two memories never quote at
-once, and the new container's 25-second pause covers the old one's last quotes.
+once, and the new container's pause after starting covers the old one's last
+quotes.
 The cost: the site does not answer from the old container's stop until the new
 one is up, and a new container that fails its health check leaves the site down
 until the next deploy, with no old container to fall back on.
@@ -138,7 +140,7 @@ beta is open a deploy goes in three steps:
    deploy. While the two overlap, only the old container quotes the cohort.
 2. **Wait.** Let the deploy finish (`Rolling update completed.`, the old
    container removed), then one more minute: the old container's quotes have run
-   out by then (they live 20 seconds).
+   out by then (they live at most 60 seconds).
 3. **Reopen.** Set `BETA_STATUS=open` and deploy again. While these two overlap,
    only the new container quotes the cohort.
 
