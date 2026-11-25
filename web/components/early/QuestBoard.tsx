@@ -45,6 +45,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   const earned = QUESTS.reduce((n, q, i) => n + (states[i] === "done" ? q.points : 0), 0);
   const steps = states.filter((s) => s === "done").length;
   const fromFriends = account?.referrals.points ?? 0;
+  const fromPositions = account?.trades.extra ?? 0;
 
   return (
     <div
@@ -82,6 +83,14 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
             <span className="leader" />
             <span className="num text-ink">{fmt(fromFriends)} WP</span>
           </div>
+          {/* The first position is a step above; every one after it adds here. */}
+          {fromPositions > 0 && (
+            <div className="dotted-row">
+              <span className="text-ink-500">More positions</span>
+              <span className="leader" />
+              <span className="num text-ink">{fmt(fromPositions)} WP</span>
+            </div>
+          )}
           <div className="dotted-row">
             <span className="font-medium text-ink">Total points</span>
             <span className="leader" />

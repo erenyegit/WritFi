@@ -213,6 +213,21 @@ export function completeQuest(id: QuestId, body?: { url?: string; answer?: strin
   }).then((r) => r.account);
 }
 
+/**
+ * Counts the signed-in wallet's positions for Writ Points: with `tx`, the
+ * opening the ticket just confirmed. Answers with the account and what this
+ * call added: in all, and per position (oldest first).
+ */
+export function syncTrades(tx?: string) {
+  return api<{
+    account: Account;
+    added: { points: number; positions: { position: string; points: number }[] };
+  }>("/api/early/trades", {
+    method: "POST",
+    body: JSON.stringify(tx ? { tx } : {}),
+  });
+}
+
 export function exportRows(token: string) {
   return fetch("/api/early/export", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" }).then(
     async (res) => {

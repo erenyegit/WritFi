@@ -1,6 +1,6 @@
 import { randomInt } from "node:crypto";
 
-import { getAddress } from "viem";
+import { getAddress, parseEventLogs } from "viem";
 
 import { coreAbi } from "@/lib/abi";
 import { deployment } from "@/lib/deployments";
@@ -21,6 +21,7 @@ import {
   X_STEPS,
   type QuestId,
 } from "./quests";
+import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
 import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
@@ -141,7 +142,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   );
   if (!user) return null;
 
-  const [quests, [standing], [invites], [earned], recent] = await Promise.all([
+  const [quests, [standing], [invites], [earned], recent, [trades]] = await Promise.all([
     db.query<{ quest: QuestId }>(`select quest from early_quests where address = $1 order by done_at`, [address]),
     db.query<{ rank: number; total: number }>(
       `select
@@ -164,6 +165,10 @@ export async function getAccount(wallet: string): Promise<Account | null> {
         order by created_at desc limit 5`,
       [address],
     ),
+    db.query<{ counted: number }>(
+      `select count(*)::int as counted from early_trades where address = $1 and chain_id = $2 and contract = $3`,
+      [address, deployment.chainId, deployment.core.toLowerCase()],
+    ),
   ]);
 
   return {
@@ -177,6 +182,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     done: quests.map((r) => r.quest),
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
+    trades: { counted: trades.counted, extra: extraTradePoints(trades.counted) },
   };
 }
 
@@ -672,10 +678,61 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
 }
 
 async function confirmTestnet(address: string) {
+  const { counted } = await syncTrades(address);
+  if (counted === 0) {
+    throw new EarlyError("No position from this wallet yet. Open one on the desk, then check again.", 422);
+  }
+}
+
+const isTxHash = (v: unknown): v is `0x${string}` => typeof v === "string" && /^0x[0-9a-fA-F]{64}$/.test(v);
+
+/**
+ * The positions an opening's receipt shows this wallet writing: OptionWritten
+ * logs from the core contract, in a transaction that succeeded. An approval, a
+ * faucet claim, a settlement or a failed transaction carries none. This
+ * server's node can be a block behind the wallet's, so a receipt it has not
+ * seen yet is asked for again for a few seconds.
+ */
+async function writtenIn(hash: `0x${string}`, address: string): Promise<bigint[]> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const receipt = await publicClient.getTransactionReceipt({ hash }).catch(() => null);
+    if (receipt) {
+      if (receipt.status !== "success") return [];
+      return parseEventLogs({ abi: coreAbi, eventName: "OptionWritten", logs: receipt.logs })
+        .filter(
+          (log) =>
+            log.address.toLowerCase() === deployment.core.toLowerCase() && log.args.writer.toLowerCase() === address,
+        )
+        .map((log) => log.args.id);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 750));
+  }
+  return [];
+}
+
+/**
+ * Counts the wallet's positions on this desk for Writ Points (tradePoints.ts)
+ * and credits what is new: the first-position step once, then
+ * EXTRA_POSITION_WP for every position after the first, puts and calls alike.
+ * The positions are the contract's own list of the wallet's positions, plus
+ * the opening's OptionWritten log when the ticket passes its transaction (the
+ * list can lag a block on this server's node). Only a successful writeOption
+ * makes a position, so nothing else earns points. The count itself
+ * (countTrades) locks the wallet's row, so counts for one wallet run one after
+ * the other, and counts each position once, by chain, contract and position id:
+ * asking again, or from two tabs, adds nothing. The beta's wallet list is not
+ * touched.
+ */
+export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): Promise<TradeCount> {
   if (!testnetQuestOpen()) throw new EarlyError("This step opens with the next testnet round.", 409);
-  let ids: readonly bigint[];
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  if (!(await db.query(`select 1 from early_users where address = $1`, [address])).length) {
+    throw new EarlyError("Sign in first.", 401);
+  }
+  let listed: readonly bigint[];
   try {
-    ids = await publicClient.readContract({
+    listed = await publicClient.readContract({
       abi: coreAbi,
       address: deployment.core,
       functionName: "getWriterPositionIds",
@@ -684,11 +741,18 @@ async function confirmTestnet(address: string) {
   } catch {
     throw new EarlyError("GIWA did not answer. Try again in a minute.", 503);
   }
-  if (ids.length === 0) {
-    throw new EarlyError("No position from this wallet yet. Open one on the desk, then check again.", 422);
-  }
-  const db = await getDb();
-  await db.tx((q) => award(q, address, "testnet", `position #${ids[0]}`));
+  const tx = isTxHash(opts.tx) ? { hash: opts.tx, ids: (await writtenIn(opts.tx, address)).map(String) } : null;
+
+  return db.tx((q) =>
+    countTrades(q, {
+      address,
+      chainId: deployment.chainId,
+      contract: deployment.core.toLowerCase(),
+      ids: [...listed.map(String), ...(tx?.ids ?? [])],
+      tx,
+      firstStep: async (q, first) => ((await award(q, address, "testnet", `position #${first}`)) ? pointsFor("testnet") : 0),
+    }),
+  );
 }
 
 const short = (address: string) => {

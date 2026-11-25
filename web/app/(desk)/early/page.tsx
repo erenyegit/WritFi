@@ -10,7 +10,7 @@ import { PassCard } from "@/components/early/PassCard";
 import { QuestBoard } from "@/components/early/QuestBoard";
 import type { XNotice } from "@/components/early/QuestRow";
 import { Reveal } from "@/components/motion/Reveal";
-import { useEarly, useInviteRef, useSignIn } from "@/lib/early/client";
+import { syncTrades, useEarly, useInviteRef, useSignIn } from "@/lib/early/client";
 import { questById } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
@@ -94,6 +94,22 @@ export default function EarlyAccessPage() {
   const inviteUrl = early.account && origin ? `${origin}/r/${early.account.code}` : null;
   // A wallet whose beta access is live sees that first; everyone else, the board's call to earn a place.
   const beta = useBetaStatus(early.account?.address ?? null, !early.loading);
+
+  // Positions opened since the last visit (in another tab, on another device, or
+  // before positions earned points) are counted when the page opens: once per
+  // signed-in wallet, and only for a wallet that can hold positions.
+  const signedIn = early.account?.address ?? null;
+  const canTrade = early.open.testnet && !!beta.status && betaOnlyFor(beta) === null;
+  useEffect(() => {
+    if (!signedIn || !canTrade) return;
+    let alive = true;
+    syncTrades()
+      .then((r) => alive && onAccount(r.account))
+      .catch(() => undefined); // the pass keeps what was counted before
+    return () => {
+      alive = false;
+    };
+  }, [signedIn, canTrade, onAccount]);
 
   return (
     <div className="pt-10 sm:pt-16">

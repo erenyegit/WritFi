@@ -6,6 +6,7 @@ import { useState } from "react";
 import { CheckIcon, XIcon } from "@/components/Icons";
 import { completeQuest, type SignIn } from "@/lib/early/client";
 import { ARTICLE_QUESTION, postText, X_STEPS, type Quest } from "@/lib/early/quests";
+import { EXTRA_POSITION_WP } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { X_HANDLE, X_POST_URL } from "@/lib/site";
 
@@ -92,6 +93,11 @@ export function QuestRow({
         <p className={`mt-1.5 max-w-lg text-[14.5px] leading-relaxed ${done ? "text-ink-400" : "text-ink-500"}`}>
           {quest.body}
         </p>
+        {quest.id === "testnet" && (
+          <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
+            First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP.
+          </p>
+        )}
       </div>
 
       <div className="pt-2 text-right">
@@ -106,9 +112,18 @@ export function QuestRow({
 
       <div className="col-[2/-1] mt-4 empty:hidden sm:col-[2/3]">
         {loading ? null : done ? (
-          <p className="flex items-center gap-2 text-[13.5px] text-ink-500">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
             <CheckIcon className="h-4 w-4 text-good" />
-            {quest.id === "post_x" && account?.x ? `Post verified from @${account.x}` : "Added to your pass"}
+            {quest.id === "post_x" && account?.x
+              ? `Post verified from @${account.x}`
+              : quest.id === "testnet" && account && account.trades.counted > 0
+                ? `${account.trades.counted} position${account.trades.counted === 1 ? "" : "s"} counted · ${quest.points + account.trades.extra} WP from positions`
+                : "Added to your pass"}
+            {quest.id === "testnet" && (
+              <Link href="/earn#test-positions" className="link text-ink-500">
+                Open the desk
+              </Link>
+            )}
           </p>
         ) : closed ? (
           <p className="text-[13.5px] text-ink-400">

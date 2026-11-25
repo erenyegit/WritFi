@@ -28,6 +28,12 @@ export interface Account {
   invited: boolean;
   /** Opened the article step's article from the page, which shows the step's question. */
   articleOpened: boolean;
+  /** Positions on the desk counted for Writ Points (tradePoints.ts). */
+  trades: {
+    counted: number;
+    /** WP beyond the first-position step: EXTRA_POSITION_WP for each position after the first. */
+    extra: number;
+  };
 }
 
 /** One qualified referral as its inviter sees it. */

@@ -200,6 +200,7 @@ steps for Writ Points, and invite friends with `writ.fi/r/<code>` links.
 | Repost our post on X | 100 | X's recent search finds the repost from the linked X account (by user id). It reaches back seven days |
 | Read Options, Rewritten | 200 | The article is opened from the page (noted on the account), one question is answered right on the server, and the like on the post carrying the article is read like the like step |
 | Write your first option | 200 | `getWriterPositionIds` on the market; closed until `EARLY_TESTNET_QUEST=on` |
+| Every additional position | +50 each | Same switch. Counted once per position (chain, contract, position id) in `early_trades`: right after an opening from its own `OptionWritten` log, and from `getWriterPositionIds` when Early access opens. Puts and calls alike; approvals, faucet claims, settlements and failed transactions write no position |
 | Bring the Signal | see below | Per qualified referral, scored once from the friend's X profile snapshot |
 
 An X account is linked to a wallet with Sign in with X (OAuth 2.0 with PKCE,
