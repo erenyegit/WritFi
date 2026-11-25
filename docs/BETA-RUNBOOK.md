@@ -50,6 +50,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
+| `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP, once per wallet, for any position the wallet has written on this contract, open or settled (a reverted transaction writes none). Wallets outside the cohort see it as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
 
 These are read at runtime, but a running container keeps its environment: save
 and redeploy after a change, as Deploying during the beta says. `COMING_SOON`

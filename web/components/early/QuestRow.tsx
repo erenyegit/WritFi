@@ -24,6 +24,8 @@ interface Props {
   quest: Quest;
   step: number;
   state: QuestState;
+  /** Open to the beta group only, and this visitor is signed out or outside it (QuestBoard). */
+  betaOnly?: "signin" | "outside" | null;
   /** The last stop draws no line onward. */
   last: boolean;
   loading: boolean;
@@ -47,7 +49,19 @@ const CONNECT_URL = "/api/early/x/connect";
  * points; and under them, how to do it. On a phone the controls take the
  * points column's width too.
  */
-export function QuestRow({ quest, step, state, last, loading, account, inviteUrl, connect, onAccount, auth }: Props) {
+export function QuestRow({
+  quest,
+  step,
+  state,
+  betaOnly,
+  last,
+  loading,
+  account,
+  inviteUrl,
+  connect,
+  onAccount,
+  auth,
+}: Props) {
   const done = state === "done";
   const closed = state === "closed";
 
@@ -73,7 +87,7 @@ export function QuestRow({ quest, step, state, last, loading, account, inviteUrl
           {quest.isNew && !done && <Tag tone="brand">New</Tag>}
           {state === "current" && account && <Tag tone="brand">Next</Tag>}
           {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
-          {closed && !loading && <Tag tone="muted">Soon</Tag>}
+          {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : "Soon"}</Tag>}
         </div>
         <p className={`mt-1.5 max-w-lg text-[14.5px] leading-relaxed ${done ? "text-ink-400" : "text-ink-500"}`}>
           {quest.body}
@@ -98,7 +112,13 @@ export function QuestRow({ quest, step, state, last, loading, account, inviteUrl
           </p>
         ) : closed ? (
           <p className="text-[13.5px] text-ink-400">
-            {quest.id === "testnet" ? "Opens with the next testnet round." : "This step opens soon."}
+            {betaOnly === "outside"
+              ? "Open now to the beta group. This wallet is not in the group yet."
+              : betaOnly === "signin"
+                ? "Open now to the beta group. In the group? Sign in with that wallet to do this step."
+                : quest.id === "testnet"
+                  ? "Opens with the next testnet round."
+                  : "This step opens soon."}
           </p>
         ) : !account ? (
           state === "current" ? (
