@@ -52,8 +52,9 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
       id="steps"
       className="grid scroll-mt-24 grid-cols-[minmax(0,1fr)] overflow-hidden rounded-sheet border border-paper-line bg-paper-sheet lg:grid-cols-[360px_minmax(0,1fr)]"
     >
-      <div className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-x-6 gap-y-7 border-b border-paper-line bg-paper-sunk p-6 sm:grid-cols-[148px_minmax(0,1fr)] sm:p-8 lg:flex lg:flex-col lg:items-stretch lg:gap-0 lg:border-b-0 lg:border-r">
-        <div className="col-span-2">
+      {/* On a phone the dial sits above the figures, which get the full width: beside it they wrapped. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] items-center gap-x-6 gap-y-7 border-b border-paper-line bg-paper-sunk p-6 sm:grid-cols-[148px_minmax(0,1fr)] sm:p-8 lg:flex lg:flex-col lg:items-stretch lg:gap-0 lg:border-b-0 lg:border-r">
+        <div className="sm:col-span-2">
           <div className="eyebrow">Steps</div>
           <h2 className="display mt-3 text-[30px] leading-[1.1] sm:text-[36px]">Earn Writ Points</h2>
           <p className="mt-2.5 text-[15px] leading-relaxed text-ink-500">
@@ -61,7 +62,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
           </p>
         </div>
 
-        <div className="lg:mt-10">
+        <div className="mx-auto w-[184px] sm:w-auto lg:mt-10">
           <ProgressDial
             segments={QUESTS.map((q, i) => ({ id: q.id, points: q.points, state: states[i] }))}
             earned={earned}
@@ -91,10 +92,13 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
               <span className="num text-ink">{fmt(fromPositions)} WP</span>
             </div>
           )}
-          <div className="dotted-row">
-            <span className="font-medium text-ink">Total points</span>
-            <span className="leader" />
-            <span className="num font-medium text-ink">{fmt(account?.points ?? 0)} WP</span>
+          {/* The pass's real number, steps, friends and positions together: the panel's largest figure, so the dial's step count above does not read as it. */}
+          <div className="!mt-4 flex items-end justify-between gap-3 border-t border-paper-rule pt-4">
+            <span className="pb-1 text-[14.5px] font-medium text-ink">Total points</span>
+            <span className="num whitespace-nowrap leading-none text-brand-600">
+              <span className="text-[28px] sm:text-[34px] lg:text-[44px]">{fmt(account?.points ?? 0)}</span>
+              <span className="ml-1.5 text-[13px] text-ink-500 lg:text-[14px]">WP</span>
+            </span>
           </div>
         </div>
       </div>
