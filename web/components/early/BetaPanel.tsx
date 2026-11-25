@@ -1,43 +1,80 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { GAS_FAUCET_URL } from "@/lib/addresses";
 import { getBetaStatus, type BetaStatus } from "@/lib/api";
 
 /**
- * Where the signed-in wallet stands in the beta, under the account panel. The
- * server decides (see desk/access.ts); this only says it and points to the next
- * step. It never suggests a wallet outside the group can trade.
+ * Where the signed-in wallet stands in the beta. The server decides (see
+ * desk/access.ts); the page only says it and points to the next step, and never
+ * suggests a wallet outside the group can trade. Asked again whenever the
+ * signed-in wallet changes, once the account has loaded.
  */
-export function BetaPanel({ signedIn }: { signedIn: string | null }) {
+export function useBetaStatus(signedIn: string | null, ready: boolean) {
   const [status, setStatus] = useState<BetaStatus | null>(null);
   const [failed, setFailed] = useState(false);
   const [asking, setAsking] = useState(false);
+  const latest = useRef(0);
 
   const ask = useCallback(async () => {
+    const id = ++latest.current;
     setAsking(true);
     try {
-      setStatus(await getBetaStatus());
+      const s = await getBetaStatus();
+      if (id !== latest.current) return;
+      setStatus(s);
       setFailed(false);
     } catch {
-      setFailed(true);
+      if (id === latest.current) setFailed(true);
     } finally {
-      setAsking(false);
+      if (id === latest.current) setAsking(false);
     }
   }, []);
 
-  // The session decides, so ask again when the signed-in wallet changes.
   useEffect(() => {
-    ask();
-  }, [ask, signedIn]);
+    if (ready) ask();
+  }, [ask, signedIn, ready]);
+
+  return { status, failed, asking, retry: ask };
+}
+
+export type BetaView = ReturnType<typeof useBetaStatus>;
+
+/** True when this wallet can open beta positions now. */
+export const betaLive = (beta: BetaView) => beta.status?.state === "eligible";
+
+/**
+ * The top of Early access for a wallet whose beta access is live: what it can do
+ * now and the way in, ahead of the points that earned it.
+ */
+export function BetaHero() {
+  return (
+    <>
+      <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Your Writ beta access is live.</h1>
+      <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
+        Write your first BTC option on GIWA Sepolia using test tokens.
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
+        <Link href="/earn#test-positions" className="btn-primary inline-flex h-11 items-center px-5">
+          Open beta desk
+        </Link>
+        <span className="text-[13.5px] text-ink-500">Use MetaMask on desktop for this beta.</span>
+      </div>
+    </>
+  );
+}
+
+/** The beta's state under the account panel; for a live wallet, what to have ready and how it works. */
+export function BetaPanel({ beta }: { beta: BetaView }) {
+  const { status, failed, asking, retry } = beta;
 
   if (failed) {
     return (
       <Box>
         <p>We could not check your beta access just now.</p>
-        <button className="btn-quiet btn-sm mt-3" onClick={ask} disabled={asking}>
+        <button className="btn-quiet btn-sm mt-3" onClick={retry} disabled={asking}>
           {asking ? "Checking…" : "Try again"}
         </button>
       </Box>
@@ -85,35 +122,34 @@ export function BetaPanel({ signedIn }: { signedIn: string | null }) {
       return (
         <Box>
           <div className="eyebrow">Beta</div>
-          <p className="mt-2 text-[15px] font-medium text-ink">You are in the beta group.</p>
-          <ul className="mt-3 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
+          <p className="mt-2 text-[15px] font-medium text-ink">Before your first position</p>
+          <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
             <li>
-              It runs on GIWA Sepolia with test tokens that have no value. Your wallet needs a little GIWA Sepolia ETH
-              for gas (
+              Gas: a little GIWA Sepolia ETH from the{" "}
               <a href={GAS_FAUCET_URL} target="_blank" rel="noreferrer" className="link">
                 faucet
               </a>
-              ); test USDC comes from Test funds on the desk.
+              .
+            </li>
+            <li>Test USDC: on the desk, press Test funds at the top of the page. Test tokens have no value.</li>
+          </ul>
+          <p className="mt-4 text-[15px] font-medium text-ink">How the beta works</p>
+          <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
+            <li>
+              Start with a put below today&apos;s BTC price: you lock test USDC. You receive the premium when your
+              position opens.
             </li>
             <li>
-              Start small: a put below today&apos;s BTC price. You lock test USDC, and the premium is paid to you when
-              you sign.
+              If BTC finishes at or above your strike, you get your test USDC back. Below the strike, you buy test BTC
+              at the strike price.
             </li>
-            <li>
-              At the fixing time shown on the ticket, if BTC is above your strike your USDC comes back; below it, you
-              buy BTC at your strike.
-            </li>
-            <li>A position does not close by itself: after its fixing, settle it from Portfolio.</li>
+            <li>After expiry, open Portfolio to settle your position.</li>
             {status.limits && (
               <li>
                 Up to {status.limits.maxQtyBtc} BTC per position, {status.limits.maxOpen} open at a time.
               </li>
             )}
-            <li>Use MetaMask in a desktop browser for now.</li>
           </ul>
-          <Link href="/earn#test-positions" className="btn-primary mt-4 inline-flex h-11 items-center px-5">
-            Open the beta desk
-          </Link>
           <Service lines={service} />
         </Box>
       );
