@@ -21,6 +21,30 @@ export const fmtUsd0 = (v: number) => fmtUsd(v, 0);
 export const fmtUsdcAmount = (v: bigint) =>
   (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/**
+ * A premium in USDC (1e6): two decimals, or up to four below 0.10 USDC, so a
+ * short test position's premium (0.0054) does not round up to "0.01".
+ */
+export const fmtPremium = (v: bigint) =>
+  (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: v < 100_000n ? 4 : 2 });
+
+/**
+ * Two premiums (USDC 1e6) written so they can be told apart: as fmtPremium
+ * writes them, the way the rest of the ticket shows them, or with more decimals
+ * (up to six) when that would show two different amounts the same. With two
+ * decimals 0.0135 and 0.0054 both read "0.01".
+ */
+export function fmtUsdcPair(a: bigint, b: bigint): [string, string] {
+  const pair: [string, string] = [fmtPremium(a), fmtPremium(b)];
+  for (let digits = 3; pair[0] === pair[1] && a !== b && digits <= 6; digits++) {
+    const f = (v: bigint) =>
+      (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+    pair[0] = f(a);
+    pair[1] = f(b);
+  }
+  return pair;
+}
+
 /** USDC scaled 1e6 -> "$1,234.56". */
 export const fmtUsdc = (v: bigint) => fmtUsd(Number(v) / 1e6);
 

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { GAS_FAUCET_URL } from "@/lib/addresses";
+import { GAS_FAUCET_URL, GIWA_FAUCET_URL } from "@/lib/addresses";
 import { getBetaStatus, type BetaStatus } from "@/lib/api";
 
 /**
@@ -125,13 +125,20 @@ export function BetaPanel({ beta }: { beta: BetaView }) {
           <p className="mt-2 text-[15px] font-medium text-ink">Before your first position</p>
           <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
             <li>
-              Gas: a little GIWA Sepolia ETH from the{" "}
+              First, gas: a little GIWA Sepolia ETH from the{" "}
               <a href={GAS_FAUCET_URL} target="_blank" rel="noreferrer" className="link">
-                faucet
+                Nodit faucet
+              </a>{" "}
+              or{" "}
+              <a href={GIWA_FAUCET_URL} target="_blank" rel="noreferrer" className="link">
+                GIWA&apos;s faucet
               </a>
               .
             </li>
-            <li>Test USDC: on the desk, press Test funds at the top of the page. Test tokens have no value.</li>
+            <li>
+              Then test USDC: on the desk, press Test funds at the top of the page. Claiming it is a transaction too, so
+              it needs the gas. Test tokens have no value.
+            </li>
           </ul>
           <p className="mt-4 text-[15px] font-medium text-ink">How the beta works</p>
           <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">

@@ -16,7 +16,7 @@ import { coreAbi, oracleErrorsAbi } from "./abi";
 import { BTC_ADDRESS, CORE_ADDRESS, USDC_ADDRESS } from "./addresses";
 import { getMarket, type Market } from "./api";
 import { giwaSepolia } from "./chain";
-import { erc20ErrorsAbi, errorMessage } from "./errors";
+import { erc20ErrorsAbi, errorMessage, revertName } from "./errors";
 
 /** Unix seconds, ticking. */
 export function useNow(intervalMs = 1000) {
@@ -153,6 +153,8 @@ export interface TxState {
   label?: string;
   hash?: `0x${string}`;
   error?: string;
+  /** The contract's error name when it refused (e.g. "QuoteExpired"), so a caller can offer the fix. */
+  reason?: string;
 }
 
 /**
@@ -191,7 +193,18 @@ export function useTx() {
 
         setState({ status: "pending", label, hash });
         const receipt = await client.waitForTransactionReceipt({ hash });
-        if (receipt.status !== "success") throw new Error("The transaction was mined but reverted.");
+        if (receipt.status !== "success") {
+          // The receipt has no reason. Replaying the call at its own block gives
+          // it (a quote past its deadline there, for one); anything else from
+          // the replay, an RPC hiccup included, leaves the plain fact.
+          const replay = await client
+            .simulateContract({ ...params, abi, account: address, blockNumber: receipt.blockNumber })
+            .then(
+              () => null,
+              (e: unknown) => e,
+            );
+          throw revertName(replay) ? replay : new Error("The transaction was mined but reverted.");
+        }
 
         // GIWA's Flashblocks RPC returns a receipt a block or two before that
         // block is "latest", and every read and simulation runs at latest. Wait
@@ -208,7 +221,7 @@ export function useTx() {
         setState({ status: "done", label, hash });
         return receipt;
       } catch (err) {
-        setState((s) => ({ status: "error", label, hash: s.hash, error: errorMessage(err) }));
+        setState((s) => ({ status: "error", label, hash: s.hash, error: errorMessage(err), reason: revertName(err) }));
         return null;
       }
     },

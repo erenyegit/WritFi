@@ -48,9 +48,11 @@ const CLOCK_SLACK_S = 5;
 /**
  * Cohort quotes wait until the chain is past this time. Quotes signed before a
  * restart are not in this process's memory, so nothing here would count them;
- * every one of them runs out within one quote lifetime of the restart.
+ * every one of them runs out within one quote lifetime of the restart, the
+ * longer of the two lifetimes (see config.ts).
  */
-export const cohortQuotesFrom = () => startedAt + deskConfig.quoteTtlSec + CLOCK_SLACK_S;
+export const cohortQuotesFrom = () =>
+  startedAt + Math.max(deskConfig.quoteTtlSec, deskConfig.testQuoteTtlSec) + CLOCK_SLACK_S;
 
 /** The signed-in wallet, or null. A deployment without SESSION_SECRET has no sessions. */
 function signedIn(req: NextRequest): string | null {
