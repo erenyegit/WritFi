@@ -15,15 +15,19 @@ export const metadata: Metadata =
 export default function DeskLayout({ children }: { children: React.ReactNode }) {
   // A beta tester's browser gets the desk's own header and footer.
   const comingSoon = deskLocked();
+  // But "/" serves the splash to everyone while COMING_SOON is on (next.config.mjs),
+  // beta testers included, so home is Early access then and the explainer link
+  // (/#how, on the landing page) is left out.
+  const homeHref = process.env.COMING_SOON === "true" ? "/early" : "/";
   return (
     <Providers>
       {/* isolate: the backdrop's negative z-index stays inside this layer, above the body. */}
       <div className="relative isolate flex min-h-screen flex-col">
         <Backdrop />
-        <Header homeHref={comingSoon ? "/early" : "/"} soon={comingSoon} />
+        <Header homeHref={homeHref} soon={comingSoon} />
         <PhaseBand />
         <main className="mx-auto w-full max-w-page flex-1 px-5 pb-24 sm:px-8">{children}</main>
-        <Footer homeHref={comingSoon ? "/early" : "/"} soon={comingSoon} />
+        <Footer homeHref={homeHref} soon={comingSoon} />
       </div>
     </Providers>
   );

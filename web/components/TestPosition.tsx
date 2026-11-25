@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useAccount } from "wagmi";
 
 import { getTestMode, type Market, type TestMode } from "@/lib/api";
+import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import { fmtTimeKst, fmtTimeUtc, fmtUsd0 } from "@/lib/format";
 
 import type { Side } from "./RateBoard";
@@ -105,8 +106,8 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
         <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
           On GIWA Sepolia, with test tokens that have no value: up to {mode.maxQtyBtc} BTC, fixing at{" "}
           {fmtTimeUtc(mode.expiry)} ({fmtTimeKst(mode.expiry)}), {minutes} minute{minutes === 1 ? "" : "s"} from now.
-          The premium is paid the moment you sign. The position does not close by itself: after the fixing, settle it
-          from Portfolio on Pyth&apos;s price.
+          The premium is paid the moment you sign. From {fmtTimeUtc(mode.expiry + SETTLE_AFTER_SEC)}, a minute after the
+          fixing, you can settle it in Portfolio on Pyth&apos;s price; if you don&apos;t, the keeper settles it for you.
         </p>
 
         <div className="mt-6 flex flex-wrap gap-1.5">

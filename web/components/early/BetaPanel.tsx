@@ -46,6 +46,23 @@ export type BetaView = ReturnType<typeof useBetaStatus>;
 export const betaLive = (beta: BetaView) => beta.status?.state === "eligible";
 
 /**
+ * Who the first-trade step leaves out while the desk is open to the beta group
+ * only: "signin" when we cannot tell yet, "outside" for a wallet not in the
+ * group, null for the group, the team, an ungated desk, or no answer yet.
+ */
+export function betaOnlyFor(beta: BetaView): "signin" | "outside" | null {
+  switch (beta.status?.state) {
+    case "signin":
+      return "signin";
+    case "not_selected":
+    case "not_started":
+      return "outside";
+    default:
+      return null;
+  }
+}
+
+/**
  * The top of Early access for a wallet whose beta access is live: what it can do
  * now and the way in, ahead of the points that earned it.
  */
@@ -150,7 +167,7 @@ export function BetaPanel({ beta }: { beta: BetaView }) {
               If BTC finishes at or above your strike, you get your test USDC back. Below the strike, you buy test BTC
               at the strike price.
             </li>
-            <li>After expiry, open Portfolio to settle your position.</li>
+            <li>A minute after the fixing you can settle it in Portfolio; if you don&apos;t, the keeper settles it for you.</li>
             {status.limits && (
               <li>
                 Up to {status.limits.maxQtyBtc} BTC per position, {status.limits.maxOpen} open at a time.

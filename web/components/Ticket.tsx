@@ -9,7 +9,7 @@ import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
 import { ApiError, getQuote, type Market, type SignedQuote } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
-import { isGridExpiry } from "@/lib/expiry";
+import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc,
   fmtDay,
@@ -117,6 +117,13 @@ export function Ticket({
   const [quoteError, setQuoteError] = useState<string | null>(null);
   /** Set when the beta refused the wallet itself; the fix is on Early access. */
   const [signInNeeded, setSignInNeeded] = useState(false);
+  /**
+   * The wallet the beta last turned away for having as many positions open as
+   * it allows. The limit is the wallet's, whatever the ticket asks, so it holds
+   * through a new size or strike until a quote for that wallet comes back.
+   */
+  const [limitedWallet, setLimitedWallet] = useState<string | null>(null);
+  const atLimit = !!wallet.address && limitedWallet === wallet.address;
   const [quoting, setQuoting] = useState(false);
   const [stage, setStage] = useState<"edit" | "review" | "done">("edit");
   const [drift, setDrift] = useState<{ from: bigint; to: bigint } | null>(null);
@@ -138,12 +145,14 @@ export function Ticket({
       quotedAt.current = Math.floor(Date.now() / 1000);
       setQuote(q);
       setQuoteError(null);
+      setLimitedWallet(null);
       return q;
     } catch (e) {
       if (id !== requestId.current) return null;
       setQuote(null);
       setQuoteError((e as Error).message);
       setSignInNeeded(e instanceof ApiError && (e.code === "signin" || e.code === "wrong_wallet"));
+      setLimitedWallet(e instanceof ApiError && e.code === "wallet_limit" ? wallet.address : null);
       return null;
     } finally {
       if (id === requestId.current) setQuoting(false);
@@ -266,7 +275,7 @@ export function Ticket({
 
   // ---------------------------------------------------------------- CTA
   const namedConnectors = connectors.filter((c) => c.id !== "injected");
-  const cta = ((): { label: string; onClick?: () => void; href?: string; disabled?: boolean } => {
+  const cta = ((): { label: string; onClick?: () => void; href?: string; to?: string; disabled?: boolean } => {
     if (limits?.paused) return { label: "New positions are paused", disabled: true };
     if (!wallet.isConnected) {
       return {
@@ -278,10 +287,16 @@ export function Ticket({
       };
     }
     if (wallet.wrongChain) return { label: "Switch to GIWA Sepolia", onClick: () => switchChain({ chainId: giwaSepolia.id }) };
+    // The beta allows no more open positions for this wallet: nothing here can be
+    // signed, so there is nothing to claim or approve either.
+    if (atLimit) return { label: "View open position", to: "/positions" };
     if (sizeProblem) return { label: "Adjust the size", disabled: true };
     if (noGas) return { label: "Get test ETH for gas ↗", href: GAS_FAUCET_URL };
     if (holding) return { label: holding, disabled: true };
     if (short) return { label: `Claim test ${token}`, onClick: claim };
+    // Approve only once the desk has quoted this trade: a quote it refused (the
+    // wallet's limit, a closed beta, a size cap) is a trade an allowance cannot help.
+    if (needsApproval && !quote) return { label: quoting || !quoteError ? "Asking makers…" : "No quote", disabled: true };
     if (needsApproval) return { label: `Approve ${isPut ? fmtUsdcAmount(collateral) : fmtBtc(qty)} ${token}`, onClick: approve };
     if (quoting && !quote) return { label: "Asking makers…", disabled: true };
     if (!quote) return { label: quoteError ? "No quote" : "Waiting for a quote", disabled: true };
@@ -313,7 +328,7 @@ export function Ticket({
             : `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is above ${fmtUsd0(strike)} you sell ${fmtBtc(qty)} BTC at that price; otherwise your BTC comes back.`}{" "}
           {isGridExpiry(expiry)
             ? "Settlement happens by itself shortly after the fixing."
-            : "After the fixing, settle it from Portfolio."}
+            : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
         </p>
         <div className="mt-6 flex flex-wrap gap-2">
           <Link href="/positions" className="btn-ink btn-sm">
@@ -529,7 +544,11 @@ export function Ticket({
             reading. Nothing was sent. Sign again to accept the new price.
           </p>
         )}
-        {cta.href ? (
+        {cta.to ? (
+          <Link className="btn-primary h-12 w-full" href={cta.to}>
+            {cta.label}
+          </Link>
+        ) : cta.href ? (
           <a className="btn-primary h-12 w-full" href={cta.href} target="_blank" rel="noreferrer">
             {cta.label}
           </a>

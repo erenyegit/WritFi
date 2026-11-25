@@ -11,6 +11,11 @@ interface Props {
   loading: boolean;
   account: Account | null;
   open: OpenSteps;
+  /**
+   * The first-trade step is open to the beta group only, and this visitor is
+   * not known to be in it: signed out, or a wallet outside the group.
+   */
+  testnetBetaOnly: "signin" | "outside" | null;
   inviteUrl: string | null;
   /** What came back from Sign in with X, worth saying. */
   xNotice: XNotice | null;
@@ -25,9 +30,11 @@ const fmt = (n: number) => n.toLocaleString("en-US");
  * what this pass has earned; on the right, the route, one stop per step. A
  * step that is not open yet still shows, so the pass shows what is coming.
  */
-export function QuestBoard({ loading, account, open, inviteUrl, xNotice, onAccount, auth }: Props) {
+export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl, xNotice, onAccount, auth }: Props) {
   const isDone = (q: (typeof QUESTS)[number]) => !!account?.done.includes(q.id);
-  const isOpen = (q: (typeof QUESTS)[number]) => isStepOpen(q.id, open);
+  // Open to the beta group only: closed for anyone else, with a note saying so.
+  const betaOnly = (q: (typeof QUESTS)[number]) => (q.id === "testnet" && open.testnet ? testnetBetaOnly : null);
+  const isOpen = (q: (typeof QUESTS)[number]) => isStepOpen(q.id, open) && !betaOnly(q);
   const next = QUESTS.find((q) => !isDone(q) && isOpen(q));
   const states: QuestState[] = QUESTS.map((q) =>
     isDone(q) ? "done" : !isOpen(q) ? "closed" : q === next ? "current" : "open",
@@ -99,6 +106,7 @@ export function QuestBoard({ loading, account, open, inviteUrl, xNotice, onAccou
               quest={q}
               step={i + 1}
               state={states[i]}
+              betaOnly={betaOnly(q)}
               last={i === QUESTS.length - 1}
               loading={loading}
               account={account}

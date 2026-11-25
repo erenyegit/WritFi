@@ -11,6 +11,7 @@ import { coreAbi, PositionState, type OnchainPosition } from "@/lib/abi";
 import { CORE_ADDRESS, txUrl } from "@/lib/addresses";
 import { getSettlementUpdate } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
+import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc8,
   fmtDay,
@@ -25,9 +26,6 @@ import { txLine, useMarket, useNow, useTx } from "@/lib/hooks";
 import { PORTFOLIO_TEXT, portfolioView, positionsKey } from "@/lib/portfolioView";
 
 type Row = { id: bigint; pos: OnchainPosition };
-
-/** Pyth publishes the fixing tick within seconds; the settle route waits a little longer. */
-const SETTLE_AFTER_SEC = 60;
 
 export default function PortfolioPage() {
   const { address } = useAccount();
@@ -287,6 +285,8 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
   const tx = useTx();
   const expiry = Number(pos.expiry);
   const expired = now >= expiry;
+  /** When Settle opens: the fixing tick needs a moment to publish. */
+  const settleFrom = expiry + SETTLE_AFTER_SEC;
   const strike = Number(pos.strike) / 1e8;
   const qty = fmtBtc8(pos.qty);
   const open = pos.state === PositionState.Open;
@@ -326,16 +326,28 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
       <>Fixed at {fixed}. Your {qty} BTC came back.</>
     );
   } else if (expired) {
-    status = <>Fixed at {fmtTimeUtc(expiry)}. Waiting for settlement, which pays out at Pyth&apos;s price.</>;
-  } else if (spot) {
-    const itm = pos.isPut ? spot < strike : spot > strike;
-    status = itm ? (
-      <>If it fixed now, you would {pos.isPut ? "buy" : "sell"} {qty} BTC at {fmtPrice8(pos.strike)}.</>
-    ) : (
-      <>If it fixed now, your {pos.isPut ? "USDC" : "BTC"} would come back.</>
-    );
+    status =
+      now >= settleFrom ? (
+        <>Fixed at {fmtTimeUtc(expiry)}. Waiting for settlement, which pays out at Pyth&apos;s price.</>
+      ) : (
+        <>
+          Fixed at {fmtTimeUtc(expiry)}. You can settle it from {fmtTimeUtc(settleFrom)}.
+        </>
+      );
   } else {
-    status = <>Open.</>;
+    const itm = spot ? (pos.isPut ? spot < strike : spot > strike) : null;
+    status = (
+      <>
+        {itm === null ? (
+          <>Open.</>
+        ) : itm ? (
+          <>If it fixed now, you would {pos.isPut ? "buy" : "sell"} {qty} BTC at {fmtPrice8(pos.strike)}.</>
+        ) : (
+          <>If it fixed now, your {pos.isPut ? "USDC" : "BTC"} would come back.</>
+        )}{" "}
+        You can settle it from {fmtTimeUtc(settleFrom)}, or the keeper settles it for you.
+      </>
+    );
   }
 
   return (
@@ -348,8 +360,15 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
         <div className="text-[13px] text-ink-500">{pos.isPut ? "Cash-secured put" : "Covered call"}</div>
       </div>
       <div className="text-[13.5px]">
-        <div className="text-ink">{fmtDay(expiry)}</div>
-        <div className="text-ink-400">{open ? fmtRelative(expiry, now) : fmtTimeUtc(expiry)}</div>
+        <div className="text-ink">
+          {fmtDay(expiry)}, {fmtTimeUtc(expiry)}
+        </div>
+        {open && (
+          <div className="text-ink-400">
+            {/* fmtRelative reads the very second of the fixing as still ahead. */}
+            {now === expiry ? "fixing now" : `${expired ? "fixed" : "fixes"} ${fmtRelative(expiry, now)}`}
+          </div>
+        )}
       </div>
       <div className="text-[13.5px] leading-snug text-ink-700">
         <span className="num text-ink">+{fmtPremium(pos.premium)} USDC</span>
@@ -379,9 +398,10 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
 
 /**
  * Every expired position, anyone's, still waiting to settle. The keeper runs
- * once a day shortly after 08:00 UTC; this is the manual lever for everything
- * in between. Settlement is permissionless and pays out only at Pyth's price,
- * so pressing it for someone else cannot hurt them.
+ * daily shortly after 08:00 UTC, and every two minutes during a beta session
+ * (docs/BETA-RUNBOOK.md); this is the manual lever for everything in between.
+ * Settlement is permissionless and pays out only at Pyth's price, so pressing
+ * it for someone else cannot hurt them.
  */
 function SettlementQueue({ now }: { now: number }) {
   const client = usePublicClient({ chainId: giwaSepolia.id });
@@ -449,9 +469,10 @@ function SettlementQueue({ now }: { now: number }) {
           <div className="eyebrow">Settlement</div>
           <h2 className="display mt-3 text-[26px] leading-tight">Every expiry settles on Pyth&apos;s price.</h2>
           <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
-            A keeper settles each fixing automatically shortly after 08:00 UTC. The contract checks Pyth&apos;s
-            signatures and takes the first price at or after the fixing, so it makes no difference who presses the
-            button or when. Anyone can settle an expired position sooner; it only costs a little gas.
+            A keeper settles expired positions automatically; a Friday fixing shortly after 08:00 UTC. The contract
+            checks Pyth&apos;s signatures and takes the first price at or after the fixing, so it makes no difference who
+            presses the button or when. Anyone can settle a position from a minute after its fixing; it only costs a
+            little gas.
           </p>
         </div>
         <div className="sheet self-start">

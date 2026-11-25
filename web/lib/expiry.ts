@@ -24,6 +24,13 @@ export const EXPIRY_COUNT = 4;
 
 export const isGridExpiry = (t: number) => Number.isInteger(t) && (t - FRIDAY_OFFSET) % WEEK === 0;
 
+/**
+ * Pyth publishes the fixing tick within seconds; a position can be settled by
+ * hand from this long after its fixing (the keeper waits as long, GRACE_SEC in
+ * desk/keeper.ts).
+ */
+export const SETTLE_AFTER_SEC = 60;
+
 /** Up to `count` Friday fixings between MIN_LEAD_SEC and MAX_LEAD_SEC after `now` (seconds). */
 export function upcomingExpiries(now: number, count = EXPIRY_COUNT): number[] {
   let t = Math.floor((now - FRIDAY_OFFSET) / WEEK) * WEEK + FRIDAY_OFFSET;

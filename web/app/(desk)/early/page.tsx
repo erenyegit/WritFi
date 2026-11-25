@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AccountPanel } from "@/components/early/AccountPanel";
-import { BetaHero, BetaPanel, betaLive, useBetaStatus } from "@/components/early/BetaPanel";
+import { BetaHero, BetaPanel, betaLive, betaOnlyFor, useBetaStatus } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
@@ -134,6 +134,7 @@ export default function EarlyAccessPage() {
           loading={early.loading}
           account={early.account}
           open={early.open}
+          testnetBetaOnly={betaOnlyFor(beta)}
           inviteUrl={inviteUrl}
           xNotice={xNotice}
           onAccount={onAccount}
