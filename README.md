@@ -69,6 +69,12 @@ contract on all 14 real updates it was compared on (an Ethereum Sepolia fork).
 - If no verifiable price exists for a fixing, the owner can settle manually,
   but only after `fallbackDelay` (at least one day, three by default).
 - `pause()` stops new positions only; settlement and withdrawals keep working.
+- During the controlled beta (`COMING_SOON=true`) this app quotes only a wallet
+  signed in on Early access, asking for itself, and on the team or cohort list.
+  The cohort's limits (size, positions per wallet, the maker's floors) live in
+  the memory of one app process and rest on quote nonces the contract takes
+  once. That is server policy: the contract stays permissionless. See
+  [docs/BETA-RUNBOOK.md](docs/BETA-RUNBOOK.md).
 
 For mainnet the owner should be a multisig (`OWNER` in the deploy script hands
 ownership over), and the quote and keeper keys should move to a KMS.
@@ -146,8 +152,12 @@ file out; runtime values come from the platform.
 - Build arguments: `COMING_SOON` and `NEXT_PUBLIC_RPC_URL` are read while
   building (in Coolify, tick "Build Variable"). Everything else in
   `web/.env.example` is read at runtime, including `BETA_CODE` (the beta link
-  that shows the desk pages while `COMING_SOON` is on) and `TEST_WRITERS` (short
-  test positions for the wallets listed).
+  that shows the desk pages while `COMING_SOON` is on), `TEST_WRITERS` (short
+  test positions for the wallets listed) and the `BETA_*` cohort settings
+  ([docs/BETA-RUNBOOK.md](docs/BETA-RUNBOOK.md)).
+- Tests: `pnpm test` runs the unit tests (the beta's limits, the cohort
+  snapshot, the beta count). `web/tests/integration/beta-access.mjs` checks the beta against a
+  production build on a local fork; its header says how to run it.
 - Evidence: `node web/scripts/verify-run.mjs <tx hash> ...` reads openings and
   settlements from GIWA Sepolia with no key: what the writer locked, was paid
   and got back, the Pyth price each settlement used and whether it was the
@@ -165,9 +175,11 @@ file out; runtime values come from the platform.
 ## Operations
 
 - `GET /api/health` returns 503 when trading or settlement is impaired (price
-  feed, chain, maker signer, pause, positions still unsettled 30 minutes after
-  their fixing, a keeper holding less than `LOW_KEEPER_WEI`, in wei, default
-  1000000000000000 = 0.001 ETH); point an uptime monitor at it.
+  feed, chain, maker signer, pause, positions still unsettled
+  `KEEPER_OVERDUE_MIN` minutes after their fixing (30 by default), a keeper
+  holding less than `LOW_KEEPER_WEI`, in wei, default 1000000000000000 = 0.001
+  ETH); point an uptime monitor at it. It also shows the keeper's last run in
+  this process and the beta's state, neither of which changes the status.
 - The keeper needs a little ETH on its key (`KEEPER_PRIVATE_KEY`, or the quoter
   key when unset). `GET /api/cron/settle?dry=1` shows what is due.
 - Hermes keeps about two months of history, and an update stops verifying once

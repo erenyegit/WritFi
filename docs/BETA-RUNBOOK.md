@@ -1,0 +1,243 @@
+# Controlled beta runbook
+
+How the desk opens to a picked group of early access members while the public
+site still says coming soon (`COMING_SOON=true`), and how to widen, close or stop
+it.
+
+## What is enforced, and where
+
+The contract stays permissionless. Anyone holding a maker's signed quote for
+their own wallet can write it (`writeOption` requires `msg.sender == writer`),
+and anyone can settle. The beta is a **server quote policy**: it decides which
+requests this app signs, or passes on to the other makers in the RFQ.
+
+While `COMING_SOON=true`, `/api/quote` and `/api/rfq` quote a wallet only when:
+
+1. it is signed in on Early access (Sign-In with Ethereum, the `writ_early`
+   session cookie) and asks for itself: the `writer` must be the signed-in wallet;
+2. it is on a list:
+   - `TEST_WRITERS`, the team and jury: short test expiries with strikes on both
+     sides of spot, and Friday fixings as before;
+   - `BETA_WRITERS`, the cohort: small positions out of the money, Friday fixings
+     and the short test expiry, while `BETA_STATUS=open`;
+3. for the cohort, the wallet and the maker's book have room (see Limits).
+
+Both routes run this check first (`web/lib/desk/gate.ts`), so a request the house
+maker would refuse is never fanned out to an outside maker. A cohort wallet is
+quoted by the house maker alone: its limits rest on that maker's nonces and
+book (see Limits), so the RFQ does not ask outside makers for it. Outside
+makers' own endpoints can still be called directly by anyone: binding them is
+up to those makers, or to the contract.
+
+The beta link (`/beta?code=…`, `BETA_CODE`) still opens the desk pages for the
+team and jury, but it gives no right to a quote: a link can be forwarded, a
+signature cannot. A jury member who should trade needs their wallet in
+`TEST_WRITERS` and one sign-in on Early access.
+
+A closed beta keeps the desk pages open for its wallets, so positions stay in
+view and can be settled. Nothing here can hide a position or stop a settlement.
+
+## Settings (runtime, Coolify)
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `BETA_COHORT` | none | The cohort's id, for the record (health, logs). |
+| `BETA_WRITERS` | none | The cohort's wallets, comma separated, from the snapshot. |
+| `BETA_STATUS` | closed | `open` lets the cohort be quoted; anything else keeps new positions closed. |
+| `BETA_MAX_QTY_BTC` | 0.0003 | Largest position a cohort wallet is quoted, normal ticket included. |
+| `BETA_MAX_OPEN` | 1 | Open positions, plus live quote slots, per cohort wallet. One to start. |
+| `BETA_FLOOR_USDC` | 250 | Maker free USDC the cohort's quotes never dip into. |
+| `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
+| `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
+
+These are read at runtime, but a running container keeps its environment: save
+and redeploy after a change, as Deploying during the beta says. `COMING_SOON`
+is read at build time.
+
+## Limits and what they guarantee
+
+A signed quote stays usable until its deadline (`QUOTE_TTL_SEC`, 20 seconds)
+whatever the server does next, and an open ticket asks for a new one every few
+seconds. So the limits are kept per nonce, not per question
+(`web/lib/desk/admission.ts`):
+
+- Every cohort quote is signed with one of its wallet's slot nonces, and the
+  contract takes each (maker, nonce) once. A refreshed ticket stays on its
+  slot; at the limit, a new question shares the wallet's latest slot, so the
+  two quotes exclude each other. However many quotes a wallet collects, at
+  most one per slot can become a position.
+- A wallet's open positions on chain plus its live slots stay within
+  `BETA_MAX_OPEN`. A slot whose nonce has been used counts as the open
+  position it became.
+- Each slot holds, of the maker's book, the most any one of its quotes would
+  take: the BTC (put) or USDC notional (call) the maker reserves, plus the USDC
+  premium it pays at once. The maker's free balances minus every live slot stay
+  above the floors.
+- Every check reads the chain once, at one block. A quote counts until that
+  block is past its deadline, whatever the server's clock says, and a read more
+  than 30 seconds old is not checked against.
+- The check and the hold happen in one synchronous step, so parallel requests
+  cannot both pass on the same room, and a request that fails after its check
+  releases only its own quote.
+
+A refusal says why: `wallet_limit` or `capacity` (HTTP 409). When the chain
+cannot be read to check them, no quote is made (`limits_unavailable`, HTTP 503).
+These are server limits; the contract's own caps and the maker's balances stay
+the hard ones.
+
+### One process, and restarts
+
+The slots live in the app's memory. So:
+
+- **Run one app process.** A second instance keeps its own slots, and a wallet
+  could hold usable quotes from both. Keep the Coolify app at one container for
+  the beta.
+- **After a restart, cohort quotes pause for about 25 seconds.** Quotes signed
+  before it stay usable until their deadline, and the new process does not know
+  them. It answers `limits_unavailable` until the chain is past its start plus
+  one quote lifetime and 5 seconds; by then every earlier quote has run out, and
+  any that landed is on chain, where the checks read it. `/api/health` shows
+  that time as `checks.beta.quotesFrom`. A page that got the refusal quotes
+  again when the writer changes the ticket or reloads.
+- **A rolling deploy runs two containers at once.** See Deploying during the
+  beta, below.
+- Each process counts its own keeper runs as well (see the keeper below).
+
+### Deploying during the beta
+
+Every deploy replaces the app's container, and both the cohort's slots and the
+keeper's lock live in that container's memory. How Coolify swaps the two
+containers decides what a deploy needs
+([Coolify: rolling updates](https://coolify.io/docs/applications/deployments/rolling-updates)).
+
+**For the first beta: stop, then start.** In the app's settings in Coolify, set
+container naming to "Consistent name (no rolling updates)". Coolify then stops
+the old container before it starts the new one, so two memories never quote at
+once, and the new container's 25-second pause covers the old one's last quotes.
+The cost: the site does not answer from the old container's stop until the new
+one is up, and a new container that fails its health check leaves the site down
+until the next deploy, with no old container to fall back on.
+
+Check it in the deployment log of the next deploy. Coolify v4 writes these lines
+(`app/Jobs/ApplicationDeploymentJob.php`):
+
+- stop, then start: `Consistent container name feature enabled, rolling update
+  is not supported.`, and `Removing old containers.` comes before `New
+  container started.`;
+- rolling: `Rolling update started.`, then `New container started.` and the
+  health check, and only after them `Removing old containers.` and `Rolling
+  update completed.`
+
+**If the app keeps rolling updates,** Coolify starts the new container while
+the old one runs, and removes the old one once the new one passes its health
+check (the image's `HEALTHCHECK` on `/api/ping`). For those seconds both may
+answer, each signing cohort quotes on slots the other cannot see. So while the
+beta is open a deploy goes in three steps:
+
+1. **Close.** Set `BETA_STATUS=closed`, with whatever else is changing, and
+   deploy. While the two overlap, only the old container quotes the cohort.
+2. **Wait.** Let the deploy finish (`Rolling update completed.`, the old
+   container removed), then one more minute: the old container's quotes have run
+   out by then (they live 20 seconds).
+3. **Reopen.** Set `BETA_STATUS=open` and deploy again. While these two overlap,
+   only the new container quotes the cohort.
+
+Between steps 1 and 3 the cohort's tickets say the beta is closed to new
+positions. Open positions, Portfolio, settlement and team wallets are untouched.
+Starting and closing a cohort already deploy with one side closed. Coolify does
+not document whether a Restart from the dashboard overlaps: treat it as a
+deploy.
+
+**The keeper, either way.** `BETA_STATUS=closed` does not stop the keeper: a
+closed beta still settles. The keeper's lock (a second call returns `skipped`
+while a run is sending) lives in one container's memory and does not reach
+another container, so two containers can both send settlements. Around every
+deploy:
+
+1. Turn off the keeper's Scheduled Tasks in Coolify, the daily one and the
+   two-minute one.
+2. Wait for a run in progress to end: on `/api/health`,
+   `settlement.lastRun.finishedAt` is set (it is null while a run is sending).
+3. Deploy, in one step or in three as above.
+4. Once the deploy is done, turn the tasks back on. Positions that came due in
+   between settle on the next run, and `/api/health` counts any still overdue.
+
+A run cut short by a stop leaves nothing half done on chain: each `settleMany`
+is one transaction, simulated first, and the next run sends whatever is still
+due.
+
+## Starting a cohort
+
+1. On `writ.fi/early/admin`, load the export with the admin token and download
+   the CSV. Keep it outside the repository, for example in `~/dev/writ2-notes/beta/`.
+2. Build the snapshot and its dry run. Put the team's wallets in a text file so
+   they are left out of the ranking:
+
+   ```bash
+   node web/scripts/cohort-snapshot.mjs --export ~/dev/writ2-notes/beta/writ-early-access-YYYY-MM-DD.csv --size 50 --team ~/dev/writ2-notes/beta/team.txt
+   ```
+
+   The board's rule ranks it: points high to low, then the earlier `joined_at`,
+   then the wallet as a last tie-break. Hidden accounts and team wallets are left
+   out. It writes `<cohort>.json` (time, source hash, rule, full ranking),
+   `<cohort>-dry-run.md` (the cohort with referral patterns flagged for review)
+   and `<cohort>.env` (`BETA_COHORT`, `BETA_WRITERS`).
+3. Read the dry run. The flags are prompts to look, not findings; the script
+   removes nobody. Hide an account (`hidden = true`) only after a review, then
+   export and snapshot again.
+4. In Coolify, set `BETA_COHORT` and `BETA_WRITERS` from the `.env` file, keep
+   `BETA_STATUS` closed, redeploy, and check `/api/health` (`checks.beta`). The
+   first group starts on the defaults: 0.0003 BTC a position
+   (`BETA_MAX_QTY_BTC`) and one open position per wallet (`BETA_MAX_OPEN`).
+5. Set `BETA_STATUS=open` and redeploy when the announcement goes out.
+
+Each member signs in on `writ.fi/early`, sees "You are in the beta group" and
+opens the desk from there.
+
+## Widening, closing, stopping
+
+- **Widen:** run the snapshot again on the same CSV with a larger `--size`. The
+  ranking is the same, so everyone already in stays in; paste the new
+  `BETA_WRITERS` and deploy as Deploying during the beta says (with rolling
+  updates: close with the new list, wait, reopen). A fresh export ranks today's
+  board instead and can drop people who are in: do not use one to widen.
+- **Close to new positions:** `BETA_STATUS=closed`, redeploy. Open positions,
+  Portfolio and settlement are untouched.
+- **Stop new positions at once, for everyone:** the owner calls `pause()` on
+  WritOptions. It takes effect in the next block, needs no deploy, and stops
+  `writeOption` only: settlement keeps working. `unpause()` reverses it.
+
+## Short expiries and the keeper
+
+A short test expiry (`TEST_EXPIRY_MINUTES`) fixes minutes after the offer, and
+nothing settles it until someone calls `settle`. The daily keeper (08:05 UTC)
+would leave it open until the next morning, so during a beta session run the
+same task every two minutes as well:
+
+- Coolify Scheduled Task, `*/2 * * * *`, the same command as the daily one:
+  `curl -sS --fail-with-body -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/settle`.
+- A run pages through every position (one `getPositions` call per 200), fetches
+  one Pyth update per due expiry, and settles each expiry in one `settleMany`
+  (40 positions per transaction). With nothing due it sends nothing and reads a
+  few calls' worth of RPC.
+- Runs in one container never overlap: a call that arrives while one is
+  sending returns `skipped`. That lock does not reach another container; see
+  Deploying during the beta. Each `settleMany` is simulated first, so a
+  position the chain has already seen settled is not sent again.
+- `/api/health` shows `settlement.lastRun` (this process's last run) and counts a
+  position overdue `KEEPER_OVERDUE_MIN` minutes after its fixing; with the
+  two-minute task, 10 is a reasonable value.
+
+Until that task exists, the product text keeps telling people to settle from
+Portfolio after the fixing, which always works.
+
+## Measuring
+
+```bash
+node web/scripts/beta-count.mjs ~/dev/writ2-notes/beta/baseline.json --cohort ~/dev/writ2-notes/beta/<cohort>.json
+```
+
+It reads one block and reports the cohort, first positions by unique outside
+wallet (invited and not), positions written, expired, settled and still open,
+and every expired position still waiting for settlement. People who get stuck
+before any transaction leave no trace on chain: keep a short issues log.

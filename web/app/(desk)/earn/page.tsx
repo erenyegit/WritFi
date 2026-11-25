@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useAccount } from "wagmi";
 
 import { RateBoard, type Side } from "@/components/RateBoard";
 import { TestPosition } from "@/components/TestPosition";
 import { Ticket } from "@/components/Ticket";
-import type { Market } from "@/lib/api";
+import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { fmtBtc, fmtDay, fmtPct, fmtRelative, fmtUsd, fmtUsdcAmount } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 
@@ -23,9 +25,59 @@ function defaultSelection(m: Market, side: Side): Selection | null {
   return { expiry, strike: board.strikes[Math.min(1, board.strikes.length - 1)] };
 }
 
+/**
+ * One line about the beta when there is something to say: the group's size
+ * cap, a closed beta, or prices or settlement not working as they should.
+ */
+function BetaLine({ beta }: { beta: BetaStatus }) {
+  const notes: React.ReactNode[] = [];
+  if (beta.state === "eligible" && beta.limits) {
+    notes.push(
+      `Beta: positions up to ${beta.limits.maxQtyBtc} BTC, ${beta.limits.maxOpen} open at a time. Test tokens on GIWA Sepolia, no real value.`,
+    );
+  }
+  if (beta.state === "closed") {
+    notes.push(
+      <>
+        The beta is closed to new positions for now. Open positions still settle; see{" "}
+        <Link href="/positions" className="link">
+          Portfolio
+        </Link>
+        .
+      </>,
+    );
+  }
+  if (beta.service.pyth === "down") notes.push("Pyth is not answering right now, so settlement will wait until it does.");
+  if (beta.service.settlement === "late") notes.push("Settlement is running late; positions past their fixing settle once it catches up.");
+  if (!notes.length) return null;
+  return (
+    <div className="mt-8 max-w-2xl space-y-1 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[13.5px] leading-relaxed text-ink-700">
+      {notes.map((n, i) => (
+        <p key={i}>{n}</p>
+      ))}
+    </div>
+  );
+}
+
 export default function EarnPage() {
   const { market, error } = useMarket();
   const now = useNow(1000);
+  const { address } = useAccount();
+  // Session-bound: asked again when the wallet changes.
+  const [beta, setBeta] = useState<BetaStatus | null>(null);
+  useEffect(() => {
+    let alive = true;
+    getBetaStatus()
+      .then((b) => alive && setBeta(b))
+      .catch(() => alive && setBeta(null));
+    return () => {
+      alive = false;
+    };
+  }, [address]);
+  const betaCap =
+    beta?.state === "eligible" && beta.limits && beta.wallet && address?.toLowerCase() === beta.wallet
+      ? beta.limits.maxQtyBtc
+      : undefined;
   const [side, setSide] = useState<Side>("put");
   const [sel, setSel] = useState<Selection | null>(null);
   const ticketRef = useRef<HTMLDivElement>(null);
@@ -70,7 +122,8 @@ export default function EarnPage() {
   useEffect(() => {
     if (!sel) return;
     const q = new URLSearchParams({ side, expiry: String(sel.expiry), strike: String(sel.strike) });
-    window.history.replaceState(null, "", `/earn?${q}`);
+    // Keep a #fragment such as #test-positions, where Early access sends a beta wallet.
+    window.history.replaceState(null, "", `/earn?${q}${window.location.hash}`);
   }, [side, sel]);
 
   const choose = useCallback((expiry: number, strike: number) => {
@@ -102,6 +155,8 @@ export default function EarnPage() {
         </header>
         {market && <MarketStrip market={market} side={side} now={now} />}
       </div>
+
+      {beta && <BetaLine beta={beta} />}
 
       <div className="mt-12">
         <div className="switch w-full max-w-xl gap-6">
@@ -150,7 +205,17 @@ export default function EarnPage() {
 
         <aside ref={ticketRef} className="scroll-mt-24 self-start lg:sticky lg:top-24">
           {market && sel ? (
-            <Ticket market={market} side={side} expiry={sel.expiry} strike={sel.strike} now={now} />
+            <Ticket
+              key={betaCap ?? "open"}
+              market={market}
+              side={side}
+              expiry={sel.expiry}
+              strike={sel.strike}
+              now={now}
+              // A beta wallet is quoted small positions only; the ticket starts there.
+              initialSize={betaCap ? String(betaCap) : undefined}
+              maxSize={betaCap}
+            />
           ) : (
             <div className="sheet p-6 text-[14px] text-ink-400">Loading the ticket…</div>
           )}

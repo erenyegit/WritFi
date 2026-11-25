@@ -1,15 +1,17 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { quoteFailure, quoteFor } from "@/lib/desk/gate";
 import { getSpot } from "@/lib/desk/price";
 import { parseQuoteParams } from "@/lib/desk/params";
-import { QuoteError } from "@/lib/desk/quote";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
-import { requestForQuote } from "@/lib/desk/rfq";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Ask every registered maker for a price and return the best valid one.
+ * Ask every registered maker for a price and return the best valid one. The
+ * gate runs first, so a request this server would refuse is never put to an
+ * outside maker either; a beta cohort wallet is quoted by this desk's maker
+ * only (see gate.ts).
  * GET /api/rfq?writer=0x..&isPut=true&strike=82500&qty=0.01&expiry=1790323200
  */
 export async function GET(req: NextRequest) {
@@ -19,12 +21,9 @@ export async function GET(req: NextRequest) {
   try {
     const params = parseQuoteParams(req.nextUrl.searchParams);
     const spot = await getSpot();
-    return NextResponse.json(await requestForQuote(params, spot.usd), {
-      headers: { "Cache-Control": "no-store" },
-    });
+    const result = await quoteFor(req, params, spot.usd, "rfq");
+    return NextResponse.json(result, { headers: { "Cache-Control": "no-store" } });
   } catch (err) {
-    if (err instanceof QuoteError) return NextResponse.json({ error: err.message }, { status: err.status });
-    console.error("[rfq]", err);
-    return NextResponse.json({ error: "No maker could quote this right now." }, { status: 503 });
+    return quoteFailure(err, "No maker could quote this right now.");
   }
 }

@@ -7,6 +7,7 @@
     "build": "pnpm --filter @writ-giwa/web build",
     "typecheck": "pnpm --filter @writ-giwa/web typecheck",
     "test:contracts": "cd contracts && forge test",
-    "abi": "cd contracts && forge build && cd ../web && node scripts/gen-abi.mjs"
+    "abi": "cd contracts && forge build && cd ../web && node scripts/gen-abi.mjs",
+    "test": "pnpm --filter @writ-giwa/web test"
   }
 }

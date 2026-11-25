@@ -6,7 +6,8 @@ import { readBook, type Book } from "./book";
 import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
 import { priceOption, YEAR_SEC } from "./pricing";
-import { isTestExpiry, isTestWriter, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
+import { betaLimits, type Tier } from "./access";
+import { isTestExpiry, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
 
 /** A request the maker will not quote, with the reason in plain words. */
 export class QuoteError extends Error {
@@ -62,29 +63,32 @@ const btc = (v: bigint) => (Number(v) / 1e8).toLocaleString("en-US", { maximumFr
 export const notionalUsdc = (strike: bigint, qty: bigint) => ceilDiv(strike * qty, 10n ** 10n);
 
 /**
- * What this desk lists, whoever is asked to price it: a Friday fixing at an
- * out-of-the-money strike or, for a wallet in TEST_WRITERS, a short test expiry
- * up to its size cap at a strike within TEST_STRIKE_BAND of spot, on either
- * side (see testMode.ts). The RFQ checks this before asking any maker, so an
- * outside maker's signed answer to something unlisted is never shown.
- * Returns whether it is a test.
+ * What this desk lists for a tier (see access.ts), whoever is asked to price
+ * it:
+ * - everyone: a Friday fixing at an out-of-the-money strike;
+ * - the team (TEST_WRITERS): also a short test expiry up to its size cap, at a
+ *   strike within TEST_STRIKE_BAND of spot on either side (see testMode.ts);
+ * - the beta cohort: the same short expiry, out of the money only, and every
+ *   position up to the beta size cap.
+ * The RFQ checks this before asking any maker, so an outside maker's signed
+ * answer to something unlisted is never shown. Returns whether it is a test.
  */
-export function assertListed(req: QuoteRequest, spot: number, now: number): boolean {
+export function assertListed(req: QuoteRequest, spot: number, now: number, tier: Tier = "public"): boolean {
   const test = !isGridExpiry(req.expiry);
-  if (test && !(isTestWriter(req.writer) && isTestExpiry(req.expiry, now))) {
+  if (test && !((tier === "team" || tier === "cohort") && isTestExpiry(req.expiry, now))) {
     throw new QuoteError("Expiry must be one of the listed 08:00 UTC fixings.");
   }
 
-  // ---- strike: positive, whole dollars; out of the money, or near spot for a test
+  // ---- strike: positive, whole dollars; out of the money, or near spot for a team test
   if (!Number.isFinite(req.strikeUsd) || req.strikeUsd <= 0 || !Number.isInteger(req.strikeUsd)) {
     throw new QuoteError("Strike must be a whole-dollar price.");
   }
   const spotText = `$${Math.round(spot).toLocaleString("en-US")}`;
-  if (test) {
-    if (Math.abs(req.strikeUsd - spot) > spot * TEST_STRIKE_BAND) {
-      throw new QuoteError(`A test strike must be within ${TEST_STRIKE_BAND * 100}% of spot (${spotText}).`);
-    }
-  } else if (req.isPut ? req.strikeUsd >= spot : req.strikeUsd <= spot) {
+  const outOfTheMoney = req.isPut ? req.strikeUsd < spot : req.strikeUsd > spot;
+  if (test && Math.abs(req.strikeUsd - spot) > spot * TEST_STRIKE_BAND) {
+    throw new QuoteError(`A test strike must be within ${TEST_STRIKE_BAND * 100}% of spot (${spotText}).`);
+  }
+  if (!outOfTheMoney && !(test && tier === "team")) {
     throw new QuoteError(
       req.isPut
         ? `A put strike must be below spot (${spotText}).`
@@ -92,18 +96,27 @@ export function assertListed(req: QuoteRequest, spot: number, now: number): bool
     );
   }
 
-  if (test && Math.round(req.qtyBtc * 1e8) > Number(testMaxQty())) {
+  // ---- size caps on top of the contract's
+  const sats = Math.round(req.qtyBtc * 1e8);
+  if (tier === "cohort") {
+    const cap = betaLimits().maxQtySats;
+    if (sats > Number(cap)) throw new QuoteError(`A beta position is at most ${btc(cap)} BTC.`);
+  } else if (test && sats > Number(testMaxQty())) {
     throw new QuoteError(`A test position is at most ${btc(testMaxQty())} BTC.`);
   }
   return test;
 }
 
+/** A fresh nonce for a quote that stands on its own. */
+export const randomNonce = () => BigInt("0x" + randomBytes(32).toString("hex"));
+
 /**
- * Validate a request against the market and the maker's own book, price it,
- * and sign it. Everything the contract would reject is rejected here first,
- * with a reason a writer can act on, before they spend gas finding out.
+ * Validate a request against the market and the maker's own book, and price
+ * it: everything a quote carries except its nonce. Everything the contract
+ * would reject is rejected here first, with a reason a writer can act on,
+ * before they spend gas finding out.
  */
-export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: Book) {
+export async function priceQuote(req: QuoteRequest, spot: number, book?: Book, tier: Tier = "public") {
   const b = book ?? (await readBook());
   const now = Math.floor(Date.now() / 1000);
 
@@ -112,7 +125,7 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
   if (!b.maker.active) throw new QuoteError("This maker has stopped quoting for now.");
 
   // ---- what may be quoted at all, then the contract's tenor bounds
-  assertListed(req, spot, now);
+  assertListed(req, spot, now, tier);
   // Two minutes of headroom over minTenor, so a quote signed now still lands in range.
   if (req.expiry < now + Number(b.limits.minTenor) + 120) throw new QuoteError("That expiry is too close to quote.");
   if (req.expiry > now + Number(b.limits.maxTenor)) throw new QuoteError("That expiry is too far out to quote.");
@@ -157,7 +170,7 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
     throw new QuoteError("The maker does not hold enough USDC to back this call right now. Try a smaller size.");
   }
 
-  const quote = {
+  const terms = {
     writer: req.writer,
     maker: deskConfig.makerAddress,
     isPut: req.isPut,
@@ -166,32 +179,15 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
     expiry: BigInt(req.expiry),
     premium,
     quoteDeadline: BigInt(now + deskConfig.quoteTtlSec),
-    nonce: BigInt("0x" + randomBytes(32).toString("hex")),
   };
-
-  const signature = await quoterAccount().signTypedData({
-    domain: quoteDomain,
-    types: quoteTypes,
-    primaryType: "Quote",
-    message: quote,
-  });
 
   const premiumUsd = Number(premium) / 1e6;
   const committedUsd = req.isPut ? Number(notional) / 1e6 : req.qtyBtc * spot;
 
   return {
-    quote: {
-      writer: quote.writer,
-      maker: quote.maker,
-      isPut: quote.isPut,
-      strike: quote.strike.toString(),
-      qty: quote.qty.toString(),
-      expiry: quote.expiry.toString(),
-      premium: quote.premium.toString(),
-      quoteDeadline: quote.quoteDeadline.toString(),
-      nonce: quote.nonce.toString(),
-    },
-    signature,
+    terms,
+    /** What the maker's free book gives up if this lands: the premium, and the BTC (put) or USDC (call) it reserves. */
+    makerNeed: req.isPut ? { btc: qty, usdc: premium } : { btc: 0n, usdc: notional + premium },
     meta: {
       spotUsd: spot,
       ivAnnualized: p.iv,
@@ -212,4 +208,37 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
   };
 }
 
-export type SignedQuote = Awaited<ReturnType<typeof buildSignedQuote>>;
+export type PricedQuote = Awaited<ReturnType<typeof priceQuote>>;
+
+/** Sign priced terms with the given nonce. */
+export async function signQuote(priced: PricedQuote, nonce: bigint) {
+  const quote = { ...priced.terms, nonce };
+  const signature = await quoterAccount().signTypedData({
+    domain: quoteDomain,
+    types: quoteTypes,
+    primaryType: "Quote",
+    message: quote,
+  });
+  return {
+    quote: {
+      writer: quote.writer,
+      maker: quote.maker,
+      isPut: quote.isPut,
+      strike: quote.strike.toString(),
+      qty: quote.qty.toString(),
+      expiry: quote.expiry.toString(),
+      premium: quote.premium.toString(),
+      quoteDeadline: quote.quoteDeadline.toString(),
+      nonce: quote.nonce.toString(),
+    },
+    signature,
+    meta: priced.meta,
+  };
+}
+
+/** Price and sign a quote that stands on its own, with a fresh nonce. */
+export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: Book, tier: Tier = "public") {
+  return signQuote(await priceQuote(req, spot, book, tier), randomNonce());
+}
+
+export type SignedQuote = Awaited<ReturnType<typeof signQuote>>;

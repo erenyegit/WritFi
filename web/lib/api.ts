@@ -70,9 +70,20 @@ export interface SignedQuote {
   };
 }
 
+/** A refusal from the API: the message to show, and its code when it has one (see desk/gate.ts). */
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string | null,
+  ) {
+    super(message);
+  }
+}
+
 async function json<T>(res: Response): Promise<T> {
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error((body as { error?: string }).error ?? `request failed (${res.status})`);
+  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
+  if (!res.ok) throw new ApiError(body.error ?? `request failed (${res.status})`, res.status, body.code ?? null);
   return body as T;
 }
 
@@ -98,12 +109,29 @@ export const getSettlementUpdate = (expiry: number, id: bigint) =>
     .then((r) => json<{ updates: `0x${string}`[] }>(r))
     .then((b) => b.updates);
 
-/** Short test positions: whether this wallet may open one, and on what expiry. */
+/** Short test positions: whether the signed-in wallet may open one, and on what expiry. */
 export interface TestMode {
   enabled: boolean;
+  /** "team" also gets strikes in the money; "cohort" is the beta group. */
+  tier?: "team" | "cohort";
   expiry?: number;
+  /** After this the expiry is too close to quote; ask again for a new one. */
+  quoteUntil?: number;
   maxQtyBtc?: number;
+  inTheMoney?: boolean;
 }
 
+/** Answered for the signed-in wallet only, and only when it is `writer`. */
 export const getTestMode = (writer: `0x${string}`) =>
   fetch(`/api/test-mode?writer=${writer}`, { cache: "no-store" }).then((r) => json<TestMode>(r));
+
+/** Where the signed-in wallet stands in the beta (see desk/access.ts). */
+export interface BetaStatus {
+  state: "public" | "signin" | "team" | "eligible" | "closed" | "not_selected" | "not_started";
+  wallet: string | null;
+  started: boolean;
+  limits: { maxQtyBtc: number; maxOpen: number } | null;
+  service: { pyth: "ok" | "down"; settlement: "ok" | "late" | "unknown" };
+}
+
+export const getBetaStatus = () => fetch("/api/beta/status", { cache: "no-store" }).then((r) => json<BetaStatus>(r));

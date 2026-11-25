@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AccountPanel } from "@/components/early/AccountPanel";
+import { BetaPanel } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
@@ -114,6 +115,7 @@ export default function EarlyAccessPage() {
               open={early.open}
               auth={auth}
             />
+            {!early.loading && <BetaPanel signedIn={early.account?.address ?? null} />}
           </div>
         </div>
         <PassCard account={early.account} />
