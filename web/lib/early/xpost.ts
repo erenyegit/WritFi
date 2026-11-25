@@ -84,7 +84,12 @@ export async function postFacts(id: string, beforeRead?: () => Promise<void>): P
 }
 
 interface XSearch {
-  data?: { author_id?: string; referenced_tweets?: { type?: string; id?: string }[] }[];
+  data?: {
+    author_id?: string;
+    conversation_id?: string;
+    referenced_tweets?: { type?: string; id?: string }[];
+  }[];
+  meta?: { next_token?: string };
 }
 
 /**
@@ -103,6 +108,48 @@ export async function repostedBy(username: string, xId: string, postId: string) 
     (post) =>
       post.author_id === xId && post.referenced_tweets?.some((ref) => ref.type === "retweeted" && ref.id === postId),
   );
+}
+
+/**
+ * A reply search reads at most this many pages of this many posts. X bills
+ * each post a search returns, so one check reads at most REPLY_PAGES ×
+ * REPLY_PAGE of the account's replies in the conversation.
+ */
+export const REPLY_PAGE = 10;
+export const REPLY_PAGES = 3;
+
+/** "unknown": every page allowed was read without a direct reply, and more remained. */
+export type ReplyFound = "yes" | "no" | "unknown";
+
+/**
+ * Whether an account has replied to a post itself: a reply whose replied_to is
+ * the post, not a reply to someone's comment below it (those share the post's
+ * conversation id too). Found the way repostedBy finds a repost (recent search,
+ * seven days back, newest first) and confirmed by X user id. The search returns
+ * all of the account's replies in the conversation, so it is read page by page,
+ * stopping at the first direct reply, and at REPLY_PAGES: past that the answer
+ * is "unknown", never "no".
+ */
+export async function repliedBy(username: string, xId: string, postId: string): Promise<ReplyFound> {
+  let next: string | undefined;
+  for (let page = 0; page < REPLY_PAGES; page++) {
+    const body = await ownerGet<XSearch>("/2/tweets/search/recent", {
+      query: `from:${username} conversation_id:${postId} is:reply`,
+      max_results: String(REPLY_PAGE),
+      "tweet.fields": "author_id,conversation_id,referenced_tweets",
+      ...(next ? { next_token: next } : {}),
+    });
+    const direct = (body.data ?? []).some(
+      (post) =>
+        post.author_id === xId &&
+        post.conversation_id === postId &&
+        post.referenced_tweets?.some((ref) => ref.type === "replied_to" && ref.id === postId),
+    );
+    if (direct) return "yes";
+    next = body.meta?.next_token;
+    if (!next) return "no";
+  }
+  return "unknown";
 }
 
 /** Codes from /r/<code> links and ?ref=<code>, in the expanded links first, then in the text. */

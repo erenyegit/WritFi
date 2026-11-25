@@ -55,6 +55,35 @@ const X_NOTICES: Record<string, XNotice> = {
   articlenox: { text: "Connect your X account to complete this mission.", tone: "error" },
   articleopen: { text: "Open the article first, then answer.", tone: "error" },
   articlewrong: { text: "That is not the answer. Have another look at the article and try again.", tone: "error" },
+  announcedone: {
+    text: `Beta announcement mission completed. +${questById("beta_announcement")?.points ?? 0} WP added to your pass.`,
+    tone: "info",
+  },
+  announcenolike: {
+    text: "We do not see your like among your 5 latest likes. Like the announcement, then verify right away.",
+    tone: "error",
+  },
+  announcenorepost: {
+    text: "We found your like, but no repost of the announcement from the last 7 days. Repost it, then verify again in a minute.",
+    tone: "error",
+  },
+  announcenoreply: {
+    text: "We found your like, but no reply to the announcement itself from the last 7 days. A reply to a comment does not count: reply to the post, then verify again in a minute.",
+    tone: "error",
+  },
+  announcenoboth: {
+    text: "We found your like, but not your repost or your reply to the post. Do both, then verify again in a minute.",
+    tone: "error",
+  },
+  announcereplyunknown: {
+    text: "We found your like and your repost, but could not finish checking your reply: you have more replies under the announcement than one check reads, and the newest ones reply to comments, not to the post. Reply to the post itself once more (the newest replies are read first), then verify.",
+    tone: "error",
+  },
+  announcenorepostreplyunknown: {
+    text: "We found your like, but no repost of the announcement from the last 7 days, and we could not finish checking your reply: you have more replies under it than one check reads. Repost it and reply to the post itself, then verify again.",
+    tone: "error",
+  },
+  announcefailed: { text: "We could not check X just now. Try again in a minute.", tone: "error" },
 };
 
 const RULES = [
