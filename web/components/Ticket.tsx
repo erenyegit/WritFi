@@ -7,7 +7,7 @@ import { useConnect, useSwitchChain } from "wagmi";
 
 import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
-import { getQuote, type Market, type SignedQuote } from "@/lib/api";
+import { ApiError, getQuote, type Market, type SignedQuote } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
 import { isGridExpiry } from "@/lib/expiry";
 import {
@@ -112,6 +112,8 @@ export function Ticket({
   // ---------------------------------------------------------------- quote
   const [quote, setQuote] = useState<SignedQuote | null>(null);
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  /** Set when the beta refused the wallet itself; the fix is on Early access. */
+  const [signInNeeded, setSignInNeeded] = useState(false);
   const [quoting, setQuoting] = useState(false);
   const [stage, setStage] = useState<"edit" | "review" | "done">("edit");
   const [drift, setDrift] = useState<{ from: bigint; to: bigint } | null>(null);
@@ -135,6 +137,7 @@ export function Ticket({
       if (id !== requestId.current) return null;
       setQuote(null);
       setQuoteError((e as Error).message);
+      setSignInNeeded(e instanceof ApiError && (e.code === "signin" || e.code === "wrong_wallet"));
       return null;
     } finally {
       if (id === requestId.current) setQuoting(false);
@@ -419,8 +422,13 @@ export function Ticket({
           <span className="font-mono text-[14px] text-ink-500">USDC</span>
         </div>
         <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-[13.5px]">
-          <dt className="text-ink-500">Annual rate</dt>
-          <dd className="num text-right text-ink">{apr === undefined ? "—" : fmtPct(apr)}</dd>
+          {/* Annualized, minutes to a fixing read as hundreds of percent: true, and not a rate anyone earns. */}
+          {isGridExpiry(expiry) && (
+            <>
+              <dt className="text-ink-500">Annual rate</dt>
+              <dd className="num text-right text-ink">{apr === undefined ? "—" : fmtPct(apr)}</dd>
+            </>
+          )}
           <dt className="text-ink-500">{isPut ? "Your buy price, net" : "Your sell price, net"}</dt>
           <dd className="num text-right text-ink">{effective === null ? "—" : fmtUsd(effective)}</dd>
           <dt className="text-ink-500">Chance of assignment</dt>
@@ -445,7 +453,19 @@ export function Ticket({
             </p>
           </div>
         )}
-        {quoteError && <p className="mt-3 text-[13.5px] text-bad">{quoteError}</p>}
+        {quoteError && (
+          <p className="mt-3 text-[13.5px] text-bad">
+            {quoteError}
+            {signInNeeded && (
+              <>
+                {" "}
+                <Link href="/early" className="link">
+                  Go to Early access
+                </Link>
+              </>
+            )}
+          </p>
+        )}
       </div>
 
       {/* ------------------------------------------------ at expiry */}

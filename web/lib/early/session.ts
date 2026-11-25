@@ -57,7 +57,14 @@ export function endSession(res: NextResponse) {
 
 /** The signed-in wallet, lowercase, or null. */
 export function sessionAddress(req: NextRequest): string | null {
-  const raw = req.cookies.get(SESSION_COOKIE)?.value;
+  return verifySession(req.cookies.get(SESSION_COOKIE)?.value);
+}
+
+/** Read the session where only the cookie store is at hand (server components, see beta.ts). */
+export const SESSION_COOKIE_NAME = SESSION_COOKIE;
+
+/** The wallet a session cookie's value proves, lowercase, or null. */
+export function verifySession(raw: string | undefined): string | null {
   const [payload, mac] = raw?.split(".") ?? [];
   if (!payload || !mac || !equal(mac, sign(payload))) return null;
   try {

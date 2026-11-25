@@ -14,6 +14,7 @@
 
 import { recoverTypedDataAddress } from "viem";
 
+import type { Tier } from "./access";
 import { readBook } from "./book";
 import {
   assertListed,
@@ -50,7 +51,8 @@ async function askExternal(url: string, req: QuoteRequest): Promise<SignedQuote>
     qty: String(req.qtyBtc),
     expiry: String(req.expiry),
   });
-  const res = await fetch(`${url}?${q}`, { signal: AbortSignal.timeout(WINDOW_MS) });
+  // no-store: the same question asked again must reach the maker, not a cached bid.
+  const res = await fetch(`${url}?${q}`, { cache: "no-store", signal: AbortSignal.timeout(WINDOW_MS) });
   if (!res.ok) throw new Error(`${new URL(url).host} ${res.status}`);
   const body = (await res.json()) as SignedQuote;
   await checkExternal(body, req);
@@ -115,11 +117,15 @@ async function checkExternal(bid: SignedQuote, req: QuoteRequest) {
  * bid survives, the in-house maker's reason is surfaced, because it is the one
  * that explains what the writer can change (size, strike, expiry).
  */
-export async function requestForQuote(req: QuoteRequest, spot: number): Promise<RfqResult> {
+export async function requestForQuote(req: QuoteRequest, spot: number, tier: Tier = "public"): Promise<RfqResult> {
+  // The beta cohort is quoted by this desk's maker alone, through gate.ts: its
+  // limits rest on that maker's nonces and book, which an outside bid is not in.
+  if (tier === "cohort") throw new Error("a beta cohort quote goes through the gate, not the RFQ");
   // What this desk does not list is not put to any maker, outside ones included.
-  assertListed(req, spot, Math.floor(Date.now() / 1000));
+  // The route has already decided the tier.
+  assertListed(req, spot, Math.floor(Date.now() / 1000), tier);
   const results = await Promise.allSettled([
-    buildSignedQuote(req, spot),
+    buildSignedQuote(req, spot, undefined, tier),
     ...externalMakers.map((url) => askExternal(url, req)),
   ]);
 

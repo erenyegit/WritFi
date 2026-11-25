@@ -1,0 +1,168 @@
+// node --test web/tests  (Node 22.6+ strips the TypeScript types itself)
+import assert from "node:assert/strict";
+import { beforeEach, test } from "node:test";
+
+import {
+  AdmissionRefused,
+  FORGET_AFTER_S,
+  MAX_VIEW_AGE_S,
+  StaleView,
+  _resetHolds,
+  admit,
+  noncesOf,
+  outstanding,
+  release,
+} from "../lib/desk/admission.ts";
+
+const USDC = (n) => BigInt(Math.round(n * 1e6));
+const BTC = (n) => BigInt(Math.round(n * 1e8));
+const MAKER = "0x" + "9".repeat(40);
+const W = (c) => "0x" + c.repeat(40);
+const NOW = 1_800_000_000_000; // ms
+const T = NOW / 1000; // the same moment, in seconds
+let lastNonce = 0n;
+const nonce = () => ++lastNonce;
+
+// The maker has 1000 USDC and 1 BTC free; the floors leave 750 USDC and 0.95 BTC.
+const view = (over = {}) => ({ at: T, makerUsdcFree: USDC(1000), makerBtcFree: BTC(1), writerOpen: 0, used: new Set(), ...over });
+const limits = (over = {}) => ({ floorUsdc: USDC(250), floorBtc: BTC(0.05), maxOpen: 1, ...over });
+// What the maker gives up if the quote lands: a put its size in BTC and the
+// premium in USDC, a call its notional and the premium, both in USDC.
+const put = (writer, ticket, size, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: BTC(size), usdc: USDC(premium), deadline });
+const call = (writer, ticket, notional, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: 0n, usdc: USDC(notional + premium), deadline });
+const go = (ask, v = view(), l = limits(), now = NOW) => admit(ask, v, l, now, nonce);
+const refused = (reason) => (err) => err instanceof AdmissionRefused && err.reason === reason;
+
+beforeEach(() => {
+  _resetHolds();
+  lastNonce = 0n;
+});
+
+test("a refreshed ticket stays on one nonce, so at most one of its quotes can land", () => {
+  // maxOpen 1. Each refresh used to replace the hold while carrying a new
+  // nonce, and every earlier quote stayed usable until its deadline.
+  const w = W("a");
+  const nonces = [0, 1, 2].map(
+    (i) => go(put(w, "put|60000|30000|1795483860", 0.0003, 0.01, T + 20 + i), view({ at: T + i }), limits(), NOW + i * 1000).nonce,
+  );
+  assert.equal(new Set(nonces).size, 1);
+  assert.deepEqual(outstanding(NOW + 2_000), { slots: 1, quotes: 3 });
+});
+
+test("at its limit a wallet's new question shares its slot; under it, it gets one of its own", () => {
+  const w = W("b");
+  const a = go(put(w, "A", 0.0003, 0.01));
+  const b = go(put(w, "B", 0.0003, 0.02));
+  assert.equal(b.nonce, a.nonce, "maxOpen 1: the two quotes exclude each other");
+
+  const v = W("c");
+  const two = limits({ maxOpen: 2 });
+  const x = go(put(v, "A", 0.0003, 0.01), view(), two);
+  const y = go(put(v, "B", 0.0003, 0.01), view(), two);
+  const z = go(put(v, "C", 0.0003, 0.01), view(), two);
+  assert.notEqual(y.nonce, x.nonce);
+  assert.ok(z.nonce === x.nonce || z.nonce === y.nonce, "the third shares one of the two");
+  assert.equal(noncesOf(v).length, 2);
+});
+
+test("once a slot's quote lands it counts as an open position, and the wallet stops there", () => {
+  const w = W("d");
+  const a = go(put(w, "A", 0.0003, 0.01));
+  // The chain now shows the nonce used and the position open.
+  const landed = view({ at: T + 2, writerOpen: 1, used: new Set([a.nonce]) });
+  assert.throws(() => go(put(w, "A", 0.0003, 0.01, T + 22), landed, limits(), NOW + 2_000), refused("wallet_limit"));
+  assert.throws(() => go(put(w, "B", 0.0003, 0.01, T + 22), landed, limits(), NOW + 2_000), refused("wallet_limit"));
+  // With room for two, the next question gets a new nonce.
+  const b = go(put(w, "B", 0.0003, 0.01, T + 22), landed, limits({ maxOpen: 2 }), NOW + 2_000);
+  assert.notEqual(b.nonce, a.nonce);
+});
+
+test("positions from elsewhere count too: a wallet at its limit gets no refresh", () => {
+  const w = W("e");
+  go(put(w, "A", 0.0003, 0.01));
+  assert.throws(() => go(put(w, "A", 0.0003, 0.01), view({ writerOpen: 1 })), refused("wallet_limit"));
+});
+
+test("a request that fails releases only its own quote, not a parallel one on the same ticket", () => {
+  const w = W("f");
+  // Two requests for one ticket, both admitted before either is signed.
+  const first = go(call(w, "C", 700, 1));
+  const second = go(call(w, "C", 700, 1));
+  assert.equal(second.nonce, first.nonce);
+  release(first.id); // the first could not be signed
+  // The second is still held: another wallet's call does not fit beside it.
+  assert.throws(() => go(call(W("1"), "D", 100, 1)), refused("capacity"));
+  assert.equal(noncesOf(w).length, 1);
+  release(second.id);
+  assert.equal(noncesOf(w).length, 0);
+  go(call(W("1"), "D", 100, 1));
+});
+
+test("a call holds its notional and its premium", () => {
+  // 50 USDC above the floor: the notional alone would fit, with the premium it does not.
+  const v = view({ makerUsdcFree: USDC(300) });
+  assert.throws(() => go(call(W("2"), "C", 49.99, 0.02), v), refused("capacity"));
+  go(call(W("2"), "C", 49.99, 0.01), v);
+});
+
+test("a put holds its size in BTC and its premium in USDC", () => {
+  // BTC to spare, and 0.01 USDC above the floor for premiums.
+  const v = view({ makerUsdcFree: USDC(250.01) });
+  assert.throws(() => go(put(W("3"), "P", 0.0003, 0.02), v), refused("capacity"));
+  go(put(W("3"), "P", 0.0003, 0.01), v);
+});
+
+test("the BTC floor protects the maker on the put side", () => {
+  assert.throws(() => go(put(W("4"), "Q", 0.96, 0.01)), refused("capacity"));
+  go(put(W("4"), "Q", 0.95, 0.01));
+});
+
+test("parallel quotes from many wallets cannot share the same room", () => {
+  // 750 USDC above the floor: four 180 USDC calls fit, the fifth does not.
+  const results = Array.from({ length: 6 }, (_, i) => {
+    try {
+      go(call(W(String(i)), "C", 179, 1));
+      return "held";
+    } catch (e) {
+      assert.ok(refused("capacity")(e));
+      return "refused";
+    }
+  });
+  assert.deepEqual(results, ["held", "held", "held", "held", "refused", "refused"]);
+});
+
+test("a slot holds the most any one of its quotes would take, not their sum", () => {
+  // maxOpen 1: a put and then a call on one slot. Only one of them can land.
+  const w = W("5");
+  go(put(w, "P", 0.5, 0.1));
+  go(call(w, "C", 599.9, 0.1));
+  // Held: 0.5 BTC and 600 USDC, not 600.1. That leaves 150 USDC above the floor.
+  go(call(W("6"), "D", 149, 1));
+  assert.throws(() => go(call(W("7"), "E", 0.99, 0.01)), refused("capacity"));
+});
+
+test("a quote counts until the chain is read past its deadline, whatever this server's clock says", () => {
+  go(call(W("a"), "C", 699, 1)); // deadline T + 20
+  // 25 seconds later by this clock, but the read is of a block at T + 19: the quote may still land.
+  assert.throws(() => go(call(W("b"), "D", 99, 1), view({ at: T + 19 }), limits(), NOW + 25_000), refused("capacity"));
+  // A block at its deadline still counts; one past it does not.
+  assert.throws(() => go(call(W("b"), "D", 99, 1), view({ at: T + 20 }), limits(), NOW + 25_000), refused("capacity"));
+  go(call(W("b"), "D", 99, 1), view({ at: T + 21 }), limits(), NOW + 25_000);
+});
+
+test("a landed quote stops counting for everyone once a later read is past its block", () => {
+  const a = go(call(W("c"), "C", 599, 1)); // holds 600
+  // Its wallet asks again; that read shows the nonce used, at T + 3.
+  const seen = view({ at: T + 3, writerOpen: 1, used: new Set([a.nonce]), makerUsdcFree: USDC(400) });
+  assert.throws(() => go(call(W("c"), "C", 599, 1, T + 23), seen, limits(), NOW + 3_000), refused("wallet_limit"));
+  // Another wallet, read a block later: the 600 has left the maker's free book, and is no longer held.
+  go(call(W("d"), "D", 149, 1), view({ at: T + 4, makerUsdcFree: USDC(400) }), limits(), NOW + 4_000);
+});
+
+test("a read too old is refused, and a quote is forgotten only once no accepted read can need it", () => {
+  assert.throws(() => go(call(W("e"), "C", 99, 1), view({ at: T - MAX_VIEW_AGE_S - 1 })), (e) => e instanceof StaleView);
+  go(call(W("e"), "C", 99, 1)); // deadline T + 20
+  assert.equal(noncesOf(W("e"), NOW + (20 + FORGET_AFTER_S) * 1000).length, 1);
+  assert.equal(noncesOf(W("e"), NOW + (21 + FORGET_AFTER_S) * 1000).length, 0);
+  assert.ok(FORGET_AFTER_S > MAX_VIEW_AGE_S);
+});

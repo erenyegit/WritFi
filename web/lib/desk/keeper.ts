@@ -15,7 +15,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { coreAbi, PositionState } from "../abi";
 import { giwaSepolia } from "../chain";
-import { publicClient } from "./client";
+import { publicClient, rpcFetchOptions } from "./client";
 import { deskConfig, resolveKeeperKey } from "./config";
 import { fetchSettlementUpdate } from "./hermes";
 
@@ -38,7 +38,30 @@ export interface KeeperReport {
   due: { expiry: number; ids: string[] }[];
   settled: { expiry: number; ids: string[]; tx: `0x${string}` }[];
   failed: { expiry: number; ids: string[]; error: string }[];
+  /** Set when another run was still going: this call sent nothing. */
+  skipped?: string;
 }
+
+/** The last run that sent (or tried to send), for /api/health. */
+export interface KeeperRun {
+  at: number;
+  finishedAt: number | null;
+  settled: number;
+  failed: number;
+  error: string | null;
+}
+
+/**
+ * One sending run at a time in this process. A scheduled call every few
+ * minutes can overlap a slow run (or a manual call), and two runs would both
+ * find the same positions due and send twice from one key. Simulating first
+ * already stops a settle the chain has seen; this also covers the seconds
+ * before it has.
+ */
+let running: Promise<KeeperReport> | null = null;
+let lastRun: KeeperRun | null = null;
+
+export const keeperLastRun = () => lastRun;
 
 /** Every open position whose expiry is at least GRACE_SEC in the past, by expiry. */
 export async function findDue(now = Math.floor(Date.now() / 1000)): Promise<{ scanned: number; groups: DueGroup[] }> {
@@ -75,6 +98,38 @@ export async function findDue(now = Math.floor(Date.now() / 1000)): Promise<{ sc
 }
 
 export async function runKeeper({ dryRun = false } = {}): Promise<KeeperReport> {
+  const sending = !dryRun && !!resolveKeeperKey();
+  if (!sending) return settleDue({ dryRun });
+  if (running) {
+    return {
+      now: Math.floor(Date.now() / 1000),
+      keeper: null,
+      dryRun: false,
+      scanned: 0,
+      due: [],
+      settled: [],
+      failed: [],
+      skipped: "another keeper run is still in progress",
+    };
+  }
+  const run: KeeperRun = { at: Date.now(), finishedAt: null, settled: 0, failed: 0, error: null };
+  lastRun = run;
+  running = settleDue({ dryRun: false });
+  try {
+    const report = await running;
+    run.settled = report.settled.reduce((n, s) => n + s.ids.length, 0);
+    run.failed = report.failed.reduce((n, f) => n + f.ids.length, 0);
+    return report;
+  } catch (err) {
+    run.error = err instanceof Error ? err.message.split("\n")[0] : String(err);
+    throw err;
+  } finally {
+    run.finishedAt = Date.now();
+    running = null;
+  }
+}
+
+async function settleDue({ dryRun }: { dryRun: boolean }): Promise<KeeperReport> {
   const now = Math.floor(Date.now() / 1000);
   const key = resolveKeeperKey();
   const account = key ? privateKeyToAccount(key) : null;
@@ -94,7 +149,7 @@ export async function runKeeper({ dryRun = false } = {}): Promise<KeeperReport> 
   const wallet = createWalletClient({
     account,
     chain: giwaSepolia,
-    transport: http(deskConfig.rpcUrl, { timeout: 15_000 }),
+    transport: http(deskConfig.rpcUrl, { timeout: 15_000, fetchOptions: rpcFetchOptions }),
   });
 
   for (const group of groups) {
