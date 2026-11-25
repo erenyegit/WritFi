@@ -9,6 +9,7 @@ import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
 import { ApiError, getQuote, type Market, type SignedQuote } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
+import { syncTrades } from "@/lib/early/client";
 import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc,
@@ -128,6 +129,12 @@ export function Ticket({
   const [stage, setStage] = useState<"edit" | "review" | "done">("edit");
   const [drift, setDrift] = useState<{ from: bigint; to: bigint } | null>(null);
   const [opened, setOpened] = useState<{ id: bigint | null; hash: `0x${string}`; premium: bigint } | null>(null);
+  /**
+   * Writ Points once Early access has counted the opening: this position's own
+   * (null when its id did not decode), and all the call added, which takes in
+   * earlier positions counted at the same time.
+   */
+  const [earned, setEarned] = useState<{ own: number | null; total: number } | null>(null);
   const requestId = useRef(0);
   /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
   const quotedAt = useRef(0);
@@ -271,6 +278,18 @@ export function Ticket({
     setOpened({ id, hash: receipt.transactionHash, premium: BigInt(w.premium) });
     setStage("done");
     wallet.refetch();
+    // Writ Points for it, counted from this opening's OptionWritten log. A wallet
+    // not signed in to Early access, or points not open, answers with an error:
+    // the screen then just says nothing about points.
+    setEarned(null);
+    syncTrades(receipt.transactionHash)
+      .then((r) =>
+        setEarned({
+          own: id === null ? null : (r.added.positions.find((p) => p.position === String(id))?.points ?? 0),
+          total: r.added.points,
+        }),
+      )
+      .catch(() => setEarned(null));
   };
 
   // ---------------------------------------------------------------- CTA
@@ -330,6 +349,18 @@ export function Ticket({
             ? "Settlement happens by itself shortly after the fixing."
             : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
         </p>
+        {earned && earned.total > 0 && (
+          <p className="mt-3 text-[14.5px] text-ink">
+            {!earned.own
+              ? `${earned.total} WP added to your Early access pass for your positions.`
+              : earned.total > earned.own
+                ? `+${earned.own} WP for this position. With earlier positions counted now, ${earned.total} WP in all were added to your Early access pass.`
+                : `+${earned.own} WP for this position, added to your Early access pass.`}{" "}
+            <Link href="/early#steps" className="link">
+              See your points
+            </Link>
+          </p>
+        )}
         <div className="mt-6 flex flex-wrap gap-2">
           <Link href="/positions" className="btn-ink btn-sm">
             View in portfolio
@@ -341,6 +372,7 @@ export function Ticket({
             className="btn-quiet btn-sm"
             onClick={() => {
               setOpened(null);
+              setEarned(null);
               setStage("edit");
               tx.reset();
               fetchQuote();

@@ -50,7 +50,12 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
-| `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP, once per wallet, for any position the wallet has written on this contract, open or settled (a reverted transaction writes none). Wallets outside the cohort see it as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
+| `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP for the wallet's first position, then +50 WP for every position after it, puts and calls alike, open or settled (a reverted transaction writes none). Each position counts once, by chain, contract and position id (`early_trades`): right after the ticket opens it, from its `OptionWritten` log, and when Early access opens. Counts for one wallet take its `early_users` row lock, so they run one after the other. Wallets outside the cohort see the step as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
+
+The first deploy with position points writes to the production database: when
+the app first connects, it creates the `early_trades` table and its index
+(`create … if not exists`, as for every table in `web/lib/early/db.ts`).
+Nothing else in the database changes until wallets are counted.
 
 These are read at runtime, but a running container keeps its environment: save
 and redeploy after a change, as Deploying during the beta says. `COMING_SOON`
