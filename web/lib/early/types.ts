@@ -28,6 +28,8 @@ export interface Account {
   invited: boolean;
   /** Opened the article step's article from the page, which shows the step's question. */
   articleOpened: boolean;
+  /** WP from gifts the team gave, such as the beta's first wave (store.ts, giftPoints). */
+  gifts: number;
   /** Positions on the desk counted for Writ Points (tradePoints.ts). */
   trades: {
     counted: number;

@@ -121,6 +121,32 @@ test("counts first wallets once, positions by state, and keeps the team out", as
   assert.match(out, /no position yet: `0x4{40}`$/m);
 });
 
+test("a widened snapshot's members count as invited, a kept one off its ranking included", async () => {
+  const cohort = path.join(dir, "cohort-widened.json");
+  writeFileSync(
+    cohort,
+    JSON.stringify({
+      cohortId: "lb-test-plus1",
+      snapshotAt: "2026-11-26T09:00:00.000Z",
+      size: 1,
+      rule: "test rule",
+      keep: { file: "current-writers.txt", count: 2 },
+      counts: { kept: 2, selected: 1 },
+      // B was kept from the list before, but is not in this export's ranking.
+      members: [A, B, D],
+      ranking: [
+        { rank: 1, wallet: A, selected: true, kept: true },
+        { rank: 2, wallet: D, selected: true },
+      ],
+    }),
+  );
+  const out = await count([baseline([]), "--cohort", cohort]);
+  assert.match(out, /Cohort lb-test-plus1: snapshot 2026-11-26T09:00:00.000Z, 2 kept from current-writers\.txt and the top 1 of the rest/);
+  assert.match(out, /3 wallets invited/);
+  // B is off the ranking, but a member: invited, not "not on the list".
+  assert.match(out, /first position \| 2 \(invited 2, not on the list 0\) \|/);
+});
+
 test("takes the invited wallets from a cohort snapshot and names it", async () => {
   const cohort = path.join(dir, "cohort.json");
   writeFileSync(
