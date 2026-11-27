@@ -51,6 +51,14 @@ const line = {
   "aria-hidden": true,
 };
 
+export function ChevronDownIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg {...line} className={className}>
+      <path d="m6.5 9.5 5.5 5.5 5.5-5.5" />
+    </svg>
+  );
+}
+
 export function WalletIcon({ className = "" }: { className?: string }) {
   return (
     <svg {...line} className={className}>

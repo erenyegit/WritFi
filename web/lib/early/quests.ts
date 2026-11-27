@@ -15,8 +15,18 @@ export type QuestId =
   | "final_wave"
   | "testnet";
 
+/** Where a step is done: on Writ itself, on X, or on the desk on GIWA Sepolia. The board lists the steps in these groups. */
+export type QuestGroup = "start" | "social" | "onchain";
+
+export const QUEST_GROUPS: readonly { id: QuestGroup; title: string; where: string }[] = [
+  { id: "start", title: "Start", where: "Writ" },
+  { id: "social", title: "Social", where: "X" },
+  { id: "onchain", title: "On-chain", where: "GIWA Sepolia" },
+];
+
 export interface Quest {
   id: QuestId;
+  group: QuestGroup;
   title: string;
   body: string;
   points: number;
@@ -27,36 +37,42 @@ export interface Quest {
 export const QUESTS: readonly Quest[] = [
   {
     id: "waitlist",
+    group: "start",
     title: "Join Early Access",
     body: "Sign in with your wallet and enter the board.",
     points: 100,
   },
   {
     id: "follow_x",
+    group: "social",
     title: "Follow us on X",
     body: `Follow @${X_HANDLE} for product updates and launch news.`,
     points: 100,
   },
   {
     id: "post_x",
+    group: "social",
     title: "Post about us on X",
     body: "Share your invite link with your followers, then paste the link to your post.",
     points: 100,
   },
   {
     id: "like_x",
+    group: "social",
     title: "Like our post on X",
     body: "Like our early access announcement.",
     points: 100,
   },
   {
     id: "repost_x",
+    group: "social",
     title: "Repost our post on X",
     body: "Repost our early access announcement to your followers.",
     points: 100,
   },
   {
     id: "read_options_rewritten",
+    group: "social",
     title: "Read Options, Rewritten",
     body: "Read our new article, like it on X, and answer one question.",
     points: 200,
@@ -64,6 +80,7 @@ export const QUESTS: readonly Quest[] = [
   },
   {
     id: "beta_announcement",
+    group: "social",
     title: "The First 50 Are In",
     body: "The first beta wave is live on GIWA Sepolia. Like, repost and reply to our announcement on X.",
     points: 50,
@@ -71,6 +88,7 @@ export const QUESTS: readonly Quest[] = [
   },
   {
     id: "final_wave",
+    group: "social",
     title: "The Final 200 Are In",
     body: "200 more from the leaderboard are in: our last early wave before public launch. Like, repost and reply to our announcement on X.",
     points: 50,
@@ -78,6 +96,7 @@ export const QUESTS: readonly Quest[] = [
   },
   {
     id: "testnet",
+    group: "onchain",
     title: "Write your first option",
     body: "Open a position on the GIWA Sepolia desk with free test funds.",
     points: 200,
@@ -160,9 +179,18 @@ export interface OpenSteps {
   connect: boolean;
   /**
    * The final wave's announcement on X, once the server has its link
-   * (EARLY_FINAL_WAVE_POST). Its step stays closed until then.
+   * (EARLY_FINAL_WAVE_POST). Until then its step is not listed (listedQuests) and cannot be done.
    */
   finalWavePost: string | null;
+}
+
+/**
+ * The steps the pass lists. The final wave's step waits, unlisted, until the
+ * server has its post (EARLY_FINAL_WAVE_POST), so it does not show before its
+ * announcement does; a wallet that has it done keeps it listed.
+ */
+export function listedQuests(open: OpenSteps, done: readonly string[]): readonly Quest[] {
+  return QUESTS.filter((q) => q.id !== "final_wave" || !!open.finalWavePost || done.includes(q.id));
 }
 
 export function isStepOpen(id: QuestId, open: OpenSteps) {

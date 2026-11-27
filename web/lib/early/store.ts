@@ -44,12 +44,12 @@ let finalWaveWarned = false;
 /**
  * The final wave's announcement on X, from EARLY_FINAL_WAVE_POST: the link of
  * the new announcement (the post quoting the first wave's) or its id, set once
- * the post is live. Until then its step stays closed. The setting is read as
- * text only, with no call to X: a link must name @Writ_Fi (or be X's i/status
- * form, which names no account), and the id must not be a post another step
- * already asks for, such as the quoted first-wave post. That catches a wrong
- * link pasted by mistake; it does not check who wrote the post, so a bare id is
- * taken as given.
+ * the post is live. Until then its step is not listed and cannot be verified.
+ * The setting is read as text only, with no call to X: a link must name
+ * @Writ_Fi (or be X's i/status form, which names no account), and the id must
+ * not be a post another step already asks for, such as the quoted first-wave
+ * post. That catches a wrong link pasted by mistake; it does not check who
+ * wrote the post, so a bare id is taken as given.
  */
 export function finalWavePostId(): string | null {
   const raw = process.env.EARLY_FINAL_WAVE_POST ?? "";
@@ -59,7 +59,7 @@ export function finalWavePostId(): string | null {
   if (!finalWaveWarned) {
     finalWaveWarned = true;
     console.error(
-      "[early] EARLY_FINAL_WAVE_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays closed.",
+      "[early] EARLY_FINAL_WAVE_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays hidden.",
     );
   }
   return null;
