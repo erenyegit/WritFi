@@ -207,8 +207,31 @@ opens the desk from there.
 - **Widen:** run the snapshot again on the same CSV with a larger `--size`. The
   ranking is the same, so everyone already in stays in; paste the new
   `BETA_WRITERS` and deploy as Deploying during the beta says (with rolling
-  updates: close with the new list, wait, reopen). A fresh export ranks today's
-  board instead and can drop people who are in: do not use one to widen.
+  updates: close with the new list, wait, reopen).
+- **Widen from today's board:** a fresh export ranks today's board, so on its
+  own it can drop people who are in. Pass the current list with `--keep`: copy
+  the server's `BETA_WRITERS` into a text file (team wallets added by hand
+  included), then `--size` counts the wallets added on top of it:
+
+  ```bash
+  node web/scripts/cohort-snapshot.mjs --export ~/dev/writ2-notes/beta/writ-early-access-YYYY-MM-DD.csv --keep ~/dev/writ2-notes/beta/current-writers.txt --size 200 --team ~/dev/writ2-notes/beta/team.txt
+  ```
+
+  Everyone kept stays in as they were; the dry run lists any kept wallet that
+  is now hidden or on the team list, and flags the added ones as for a first
+  cohort.
+- **Gift points:** on `writ.fi/early/admin`, under "Gift points", paste the
+  wallets (any text with the addresses in it), name the gift and its WP, press
+  Preview, then Give. Give sends exactly what was previewed; the fields are
+  locked while a request is out, and any edit asks for a new preview. A wallet
+  gets each gift name once, so giving it again adds nothing; keep the same name
+  when running a gift again. It shows on the pass as "Gifts". Giving is a write
+  to the production database, done by the app with the admin token; the
+  preview writes nothing.
+  - Paste a fixed list made from the snapshot the gift is for, kept in the
+    notes next to it (the first wave's is `gift-beta_wave1-recipients.txt`,
+    from `lb-20261125-top50.json`). Not today's top of the board, and not the
+    widened `BETA_WRITERS`: those name other people.
 - **Close to new positions:** `BETA_STATUS=closed`, redeploy. Open positions,
   Portfolio and settlement are untouched.
 - **Stop new positions at once, for everyone:** the owner calls `pause()` on

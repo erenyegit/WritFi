@@ -40,9 +40,10 @@ const cohort = cohortFile ? JSON.parse(readFileSync(cohortFile, "utf8")) : null;
 // getAddress throws on a malformed address or a broken checksum.
 const addressOf = (entry) => getAddress(typeof entry === "string" ? entry : entry.address);
 const team = new Set((base.team ?? []).map(addressOf));
-const invited = new Set(
-  cohort ? cohort.ranking.filter((r) => r.selected).map((r) => addressOf(r.wallet)) : (base.participants ?? []).map(addressOf),
-);
+// A widened snapshot lists everyone in under members, kept wallets that are not
+// in its ranking included; an older one has only its ranking's selected wallets.
+const cohortWallets = (c) => (Array.isArray(c.members) ? c.members : c.ranking.filter((r) => r.selected).map((r) => r.wallet));
+const invited = new Set(cohort ? cohortWallets(cohort).map(addressOf) : (base.participants ?? []).map(addressOf));
 const start = BigInt(base.startPositionId);
 for (const a of invited) if (team.has(a)) console.error(`warning: ${a} is on both lists; it counts as team`);
 
@@ -79,7 +80,10 @@ out.push(
   "",
 );
 if (cohort) {
-  out.push(`Cohort ${cohort.cohortId}: snapshot ${cohort.snapshotAt}, top ${cohort.size} by ${cohort.rule}.`, "");
+  const how = cohort.keep
+    ? `${cohort.counts?.kept ?? cohort.keep.count} kept from ${cohort.keep.file} and the top ${cohort.size} of the rest`
+    : `top ${cohort.size}`;
+  out.push(`Cohort ${cohort.cohortId}: snapshot ${cohort.snapshotAt}, ${how} by ${cohort.rule}.`, "");
 }
 out.push("| | Count |", "| --- | --- |");
 out.push(

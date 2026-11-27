@@ -46,6 +46,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   const steps = states.filter((s) => s === "done").length;
   const fromFriends = account?.referrals.points ?? 0;
   const fromPositions = account?.trades.extra ?? 0;
+  const fromGifts = account?.gifts ?? 0;
 
   return (
     <div
@@ -90,6 +91,13 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
               <span className="text-ink-500">More positions</span>
               <span className="leader" />
               <span className="num text-ink">{fmt(fromPositions)} WP</span>
+            </div>
+          )}
+          {fromGifts > 0 && (
+            <div className="dotted-row">
+              <span className="text-ink-500">Gifts</span>
+              <span className="leader" />
+              <span className="num text-ink">{fmt(fromGifts)} WP</span>
             </div>
           )}
           {/* The pass's real number, steps, friends and positions together: the panel's largest figure, so the dial's step count above does not read as it. */}

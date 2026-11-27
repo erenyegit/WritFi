@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { addressUrl } from "@/lib/addresses";
-import { exportRows } from "@/lib/early/client";
+import { exportRows, giftPoints, type GiftPlan } from "@/lib/early/client";
 import type { ExportRow } from "@/lib/early/types";
 
 const TOKEN_KEY = "writ:early-admin";
@@ -232,7 +232,7 @@ export default function EarlyAdminPage() {
                       {r.quests
                         .split(" ")
                         .filter(Boolean)
-                        .map((q) => STEP_LABELS[q] ?? q)
+                        .map((q) => STEP_LABELS[q] ?? (q.startsWith("gift:") ? `gift (${q.slice(5)})` : q))
                         .join(", ")}
                     </td>
                     <td className="num whitespace-nowrap px-4 py-3 text-ink-500">
@@ -258,9 +258,152 @@ export default function EarlyAdminPage() {
             when the account linked X, which its referral was scored from. Held
             accounts are off the public board and listed last.
           </p>
+
+          <GiftPanel token={token.trim()} onGiven={() => void load(token.trim())} />
         </>
       )}
     </div>
+  );
+}
+
+const field =
+  "mt-1 h-10 w-full rounded border border-paper-rule bg-paper-sheet px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400";
+
+/**
+ * A one-time gift of Writ Points to a list of wallets, such as the beta's first
+ * wave. Paste any text with the wallets in it (every 0x address counts), preview
+ * who would get it, then give it. A wallet gets each gift once, however often
+ * this is pressed, so a second press only reports who had it.
+ */
+function GiftPanel({ token, onGiven }: { token: string; onGiven: () => void }) {
+  const [id, setId] = useState("beta_wave1");
+  const [points, setPoints] = useState("250");
+  const [text, setText] = useState("");
+  const [plan, setPlan] = useState<GiftPlan | null>(null);
+  /** Exactly what the preview asked about: Give sends this, never the fields as they are now. */
+  const [previewed, setPreviewed] = useState<{ id: string; points: number; wallets: string[] } | null>(null);
+  const [given, setGiven] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** Bumped by every request and every edit: an answer to anything older is dropped. */
+  const latest = useRef(0);
+  /** Requests still out, so the fields unlock when the last one is back, current or not. */
+  const out = useRef(0);
+  const wallets = useMemo(
+    () => [...new Set((text.match(/0x[0-9a-fA-F]{40}/g) ?? []).map((w) => w.toLowerCase()))],
+    [text],
+  );
+  // Whatever changes after a preview needs a new preview before giving.
+  useEffect(() => {
+    latest.current += 1;
+    setPlan(null);
+    setPreviewed(null);
+    setGiven(false);
+  }, [id, points, text]);
+
+  const send = async (gift: { id: string; points: number; wallets: string[] }, apply: boolean) => {
+    const n = ++latest.current;
+    out.current += 1;
+    setBusy(true);
+    setError(null);
+    try {
+      const p = await giftPoints(token, { ...gift, apply });
+      // A gift given is reported whatever happened on screen since; a preview
+      // answered after an edit or a newer request is not this screen's and is dropped.
+      if (apply) onGiven();
+      if (n !== latest.current) return;
+      setPlan(p);
+      setPreviewed(gift);
+      setGiven(apply);
+    } catch (e) {
+      if (n === latest.current) setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      out.current -= 1;
+      if (out.current === 0) setBusy(false);
+    }
+  };
+  const preview = () => send({ id: id.trim(), points: Number(points), wallets }, false);
+  const give = () => previewed && send(previewed, true);
+
+  const list = (title: string, items: string[]) =>
+    items.length > 0 && (
+      <details className="mt-2">
+        <summary className="cursor-pointer text-[13px] text-ink-500">
+          {title} ({items.length})
+        </summary>
+        <ul className="mt-1.5 space-y-0.5 font-mono text-[12.5px] text-ink-500">
+          {items.map((w) => (
+            <li key={w}>{w}</li>
+          ))}
+        </ul>
+      </details>
+    );
+
+  return (
+    <section className="mt-14 max-w-3xl border-t border-paper-line pt-10">
+      <div className="eyebrow">Gift points</div>
+      <h2 className="display mt-3 text-[26px] leading-tight">Give Writ Points once</h2>
+      <p className="mt-2 text-[14.5px] leading-relaxed text-ink-500">
+        Paste the wallets (any text: every 0x address in it is read), preview who gets the gift, then give it. A
+        wallet gets each gift once: giving it again adds nothing.
+      </p>
+      {/* Locked while a request is out, so what comes back is about what is on screen. */}
+      <fieldset disabled={busy} className="contents">
+        <div className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_160px]">
+          <label className="text-[13px] text-ink-500">
+            Gift name
+            <input value={id} onChange={(e) => setId(e.target.value)} className={`${field} font-mono`} />
+          </label>
+          <label className="text-[13px] text-ink-500">
+            WP each
+            <input value={points} onChange={(e) => setPoints(e.target.value)} inputMode="numeric" className={`${field} num`} />
+          </label>
+        </div>
+        <label className="mt-3 block text-[13px] text-ink-500">
+          Wallets
+          <textarea
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            rows={5}
+            placeholder="0x… addresses: one a line, comma separated, or a BETA_WRITERS= line"
+            className={`${field} h-auto py-2 font-mono text-[12.5px]`}
+          />
+        </label>
+      </fieldset>
+      <p className="mt-1.5 text-[12.5px] text-ink-400">
+        {wallets.length} wallet{wallets.length === 1 ? "" : "s"} in the text.
+      </p>
+      <div className="mt-4 flex flex-wrap gap-2">
+        <button className="btn-quiet btn-sm" disabled={busy || wallets.length === 0} onClick={preview}>
+          {busy && !given && !plan ? "Checking…" : "Preview"}
+        </button>
+        {plan && previewed && !given && plan.credit.length > 0 && (
+          <button className="btn-ink btn-sm" disabled={busy} onClick={give}>
+            {busy
+              ? "Giving…"
+              : `Give ${previewed.points} WP to ${plan.credit.length} wallet${plan.credit.length === 1 ? "" : "s"}`}
+          </button>
+        )}
+      </div>
+      {error && <p className="mt-3 text-[13.5px] text-bad">{error}</p>}
+      {plan && previewed && (
+        <div className="sheet mt-5 px-5 py-4 text-[14px]">
+          <p className="font-medium text-ink">
+            {given
+              ? `Given: ${plan.points} WP to ${plan.credit.length} wallet${plan.credit.length === 1 ? "" : "s"}.`
+              : `Preview: ${plan.credit.length} wallet${plan.credit.length === 1 ? "" : "s"} would get ${plan.points} WP. Nothing is given yet.`}
+          </p>
+          <p className="mt-1 text-[13px] text-ink-500">
+            Gift &ldquo;{previewed.id}&rdquo;, {previewed.points} WP each, for the {previewed.wallets.length} wallet
+            {previewed.wallets.length === 1 ? "" : "s"} previewed. {plan.already.length} already had it;{" "}
+            {plan.missing.length} not in Early access.
+          </p>
+          {list(given ? "Given to" : "Would get it", plan.credit)}
+          {list("Already had it", plan.already)}
+          {list("Not in Early access", plan.missing)}
+        </div>
+      )}
+    </section>
   );
 }
 

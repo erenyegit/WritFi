@@ -142,7 +142,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   );
   if (!user) return null;
 
-  const [quests, [standing], [invites], [earned], recent, [trades]] = await Promise.all([
+  const [quests, [standing], [invites], [earned], recent, [trades], [gifts]] = await Promise.all([
     db.query<{ quest: QuestId }>(`select quest from early_quests where address = $1 order by done_at`, [address]),
     db.query<{ rank: number; total: number }>(
       `select
@@ -169,6 +169,10 @@ export async function getAccount(wallet: string): Promise<Account | null> {
       `select count(*)::int as counted from early_trades where address = $1 and chain_id = $2 and contract = $3`,
       [address, deployment.chainId, deployment.core.toLowerCase()],
     ),
+    db.query<{ points: number }>(
+      `select coalesce(sum(points), 0)::int as points from early_quests where address = $1 and quest like 'gift:%'`,
+      [address],
+    ),
   ]);
 
   return {
@@ -183,7 +187,78 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
     trades: { counted: trades.counted, extra: extraTradePoints(trades.counted) },
+    gifts: gifts.points,
   };
+}
+
+/** What a gift of Writ Points does, or would do in a preview. Wallets are checksummed. */
+export interface GiftPlan {
+  id: string;
+  points: number;
+  /** Credited by this call, or that a preview would credit. */
+  credit: string[];
+  /** Had this gift already: a gift is given once per wallet. */
+  already: string[];
+  /** No Early access account, so nothing to credit. */
+  missing: string[];
+}
+
+const GIFT_ID = /^[a-z0-9][a-z0-9_-]{2,40}$/;
+export const MAX_GIFT_WP = 1000;
+const MAX_GIFT_WALLETS = 1000;
+
+/**
+ * A one-time gift of Writ Points from the team, such as the beta's first wave
+ * getting 250 WP each. The gift's id makes it once per wallet: it is a row in
+ * early_quests (quest "gift:<id>"), so giving it again to the same wallet adds
+ * nothing. Without `apply` this only previews: it writes nothing and says who
+ * would get it. Only the admin route calls it.
+ */
+export async function giftPoints(input: { id?: unknown; points?: unknown; wallets?: unknown; apply?: unknown }) {
+  const id = typeof input.id === "string" ? input.id.trim() : "";
+  if (!GIFT_ID.test(id)) throw new EarlyError("Name the gift with 3 to 41 lowercase letters, digits, - or _.", 400);
+  const points = Number(input.points);
+  if (!Number.isInteger(points) || points < 1 || points > MAX_GIFT_WP) {
+    throw new EarlyError(`Points must be a whole number from 1 to ${MAX_GIFT_WP}.`, 400);
+  }
+  const wallets = [
+    ...new Set(
+      (Array.isArray(input.wallets) ? input.wallets : [])
+        .filter((w): w is string => typeof w === "string" && /^0x[0-9a-fA-F]{40}$/.test(w))
+        .map((w) => w.toLowerCase()),
+    ),
+  ];
+  if (!wallets.length) throw new EarlyError("There is no wallet to give the gift to.", 400);
+  if (wallets.length > MAX_GIFT_WALLETS) throw new EarlyError(`At most ${MAX_GIFT_WALLETS} wallets at a time.`, 400);
+  const quest = `gift:${id}`;
+  const apply = input.apply === true;
+
+  const run = async (q: Query): Promise<GiftPlan> => {
+    const plan: GiftPlan = { id, points, credit: [], already: [], missing: [] };
+    for (const w of wallets) {
+      if (!(await q(`select 1 from early_users where address = $1`, [w])).length) {
+        plan.missing.push(getAddress(w));
+        continue;
+      }
+      if (!apply) {
+        const had = (await q(`select 1 from early_quests where address = $1 and quest = $2`, [w, quest])).length > 0;
+        (had ? plan.already : plan.credit).push(getAddress(w));
+        continue;
+      }
+      const added = await q(
+        `insert into early_quests (address, quest, points, detail) values ($1, $2, $3, 'gift')
+         on conflict do nothing returning address`,
+        [w, quest, points],
+      );
+      if (added.length) {
+        await q(`update early_users set points = points + $2 where address = $1`, [w, points]);
+        plan.credit.push(getAddress(w));
+      } else plan.already.push(getAddress(w));
+    }
+    return plan;
+  };
+  const db = await getDb();
+  return apply ? db.tx(run) : run(db.query);
 }
 
 export async function completeQuest(wallet: string, quest: string, input: { url?: unknown; answer?: unknown }) {

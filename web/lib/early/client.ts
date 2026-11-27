@@ -228,6 +228,29 @@ export function syncTrades(tx?: string) {
   });
 }
 
+/** What a gift does, or would do in a preview (store.ts, giftPoints). */
+export interface GiftPlan {
+  id: string;
+  points: number;
+  credit: string[];
+  already: string[];
+  missing: string[];
+}
+
+/** Previews a gift of Writ Points, or with `apply` gives it: once per wallet per gift id. Admin only. */
+export function giftPoints(token: string, gift: { id: string; points: number; wallets: string[]; apply: boolean }) {
+  return fetch("/api/early/admin/gift", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(gift),
+    cache: "no-store",
+  }).then(async (res) => {
+    const body = (await res.json().catch(() => ({}))) as { plan?: GiftPlan; error?: string };
+    if (!res.ok || !body.plan) throw new Error(body.error ?? `Request failed (${res.status}).`);
+    return body.plan;
+  });
+}
+
 export function exportRows(token: string) {
   return fetch("/api/early/export", { headers: { authorization: `Bearer ${token}` }, cache: "no-store" }).then(
     async (res) => {
