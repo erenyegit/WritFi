@@ -8,6 +8,7 @@ import { giwaSepolia } from "@/lib/chain";
 import { errorMessage } from "@/lib/errors";
 
 import { isCode, type OpenSteps, type QuestId } from "./quests";
+import { EARLY_SIGNED_OUT } from "./signOutOnDisconnect";
 import type { Account, Board } from "./types";
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -123,6 +124,13 @@ export function useEarly() {
       clearInterval(t);
     };
   }, [loadBoard]);
+
+  // The wallet was disconnected, which ended the session (useSignOutOnDisconnect): the pass goes with it.
+  useEffect(() => {
+    const out = () => setMe((m) => (m ? { ...m, account: null } : m));
+    window.addEventListener(EARLY_SIGNED_OUT, out);
+    return () => window.removeEventListener(EARLY_SIGNED_OUT, out);
+  }, []);
 
   const setAccount = useCallback((account: Account | null) => {
     setMe((m) => ({
