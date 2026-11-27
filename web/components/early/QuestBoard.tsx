@@ -1,7 +1,9 @@
 "use client";
 
+import { useEffect, useState, type MouseEvent } from "react";
+
 import type { SignIn } from "@/lib/early/client";
-import { isStepOpen, QUESTS, type OpenSteps } from "@/lib/early/quests";
+import { isStepOpen, listedQuests, QUEST_GROUPS, questById, type OpenSteps, type Quest, type QuestId } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
 import { ProgressDial } from "./ProgressDial";
@@ -26,23 +28,70 @@ interface Props {
 const fmt = (n: number) => n.toLocaleString("en-US");
 
 /**
+ * The step this tab had open, kept for the round trip to Sign in with X so it
+ * is open again on the way back. Ten minutes, as long as that sign-in lasts.
+ */
+const OPEN_KEY = "writ_early_open_step";
+const OPEN_FOR_MS = 10 * 60_000;
+
+function readOpen(): QuestId | null {
+  try {
+    const kept = JSON.parse(window.sessionStorage.getItem(OPEN_KEY) ?? "null") as { id?: unknown; at?: unknown } | null;
+    if (!kept || typeof kept.id !== "string" || typeof kept.at !== "number") return null;
+    return Date.now() - kept.at < OPEN_FOR_MS && questById(kept.id) ? (kept.id as QuestId) : null;
+  } catch {
+    return null; // no storage (a private window, say): the board opens the next step
+  }
+}
+
+function keepOpen(id: QuestId | null) {
+  try {
+    if (id) window.sessionStorage.setItem(OPEN_KEY, JSON.stringify({ id, at: Date.now() }));
+    else window.sessionStorage.removeItem(OPEN_KEY);
+  } catch {
+    // as above
+  }
+}
+
+/**
  * The steps as one board. On the left, the section's title over a dial of
- * what this pass has earned; on the right, the route, one stop per step. A
- * step that is not open yet still shows, so the pass shows what is coming.
+ * what this pass has earned; on the right, the route in its groups (on Writ,
+ * on X, on-chain), one line per step. One step is open at a time: the next one
+ * to do, unless another is picked. A step that is not open yet still shows, so
+ * the pass shows what is coming.
  */
 export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl, xNotice, onAccount, auth }: Props) {
-  const isDone = (q: (typeof QUESTS)[number]) => !!account?.done.includes(q.id);
+  // Every figure and the route count the listed steps only (the final wave's waits for its post).
+  const quests = listedQuests(open, account?.done ?? []);
+  const isDone = (q: Quest) => !!account?.done.includes(q.id);
   // Open to the beta group only: closed for anyone else, with a note saying so.
-  const betaOnly = (q: (typeof QUESTS)[number]) => (q.id === "testnet" && open.testnet ? testnetBetaOnly : null);
-  const isOpen = (q: (typeof QUESTS)[number]) => isStepOpen(q.id, open) && !betaOnly(q);
-  const next = QUESTS.find((q) => !isDone(q) && isOpen(q));
-  const states: QuestState[] = QUESTS.map((q) =>
+  const betaOnly = (q: Quest) => (q.id === "testnet" && open.testnet ? testnetBetaOnly : null);
+  const isOpen = (q: Quest) => isStepOpen(q.id, open) && !betaOnly(q);
+  const next = quests.find((q) => !isDone(q) && isOpen(q));
+  const states: QuestState[] = quests.map((q) =>
     isDone(q) ? "done" : !isOpen(q) ? "closed" : q === next ? "current" : "open",
   );
 
+  // The step picked ("none" once the open one is closed), else the one open before
+  // Sign in with X while it is still to do, else the next step to do.
+  const [picked, setPicked] = useState<QuestId | "none" | null>(null);
+  const [back, setBack] = useState<QuestId | null>(null);
+  useEffect(() => setBack(readOpen()), []);
+  const openId =
+    picked === "none" ? null : (picked ?? (back && !account?.done.includes(back) ? back : null) ?? next?.id ?? null);
+  const toggle = (id: QuestId) => {
+    const to = openId === id ? "none" : id;
+    setPicked(to);
+    keepOpen(to === "none" ? null : to);
+  };
+  // A link out of the open step (to X, mostly) keeps it, so it is open again on the way back.
+  const keepOnLink = (e: MouseEvent) => {
+    if (openId && e.target instanceof Element && e.target.closest("a")) keepOpen(openId);
+  };
+
   // The dial counts the steps alone; invites come on top, so the pass can pass its total.
-  const total = QUESTS.reduce((n, q) => n + q.points, 0);
-  const earned = QUESTS.reduce((n, q, i) => n + (states[i] === "done" ? q.points : 0), 0);
+  const total = quests.reduce((n, q) => n + q.points, 0);
+  const earned = quests.reduce((n, q, i) => n + (states[i] === "done" ? q.points : 0), 0);
   const steps = states.filter((s) => s === "done").length;
   const fromFriends = account?.referrals.points ?? 0;
   const fromPositions = account?.trades.extra ?? 0;
@@ -65,7 +114,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
 
         <div className="mx-auto w-[184px] sm:w-auto lg:mt-10">
           <ProgressDial
-            segments={QUESTS.map((q, i) => ({ id: q.id, points: q.points, state: states[i] }))}
+            segments={quests.map((q, i) => ({ id: q.id, points: q.points, state: states[i] }))}
             earned={earned}
             total={total}
             caption="Base quests"
@@ -77,7 +126,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
             <span className="text-ink-500">Steps done</span>
             <span className="leader" />
             <span className="num text-ink">
-              {steps} / {QUESTS.length}
+              {steps} / {quests.length}
             </span>
           </div>
           <div className="dotted-row">
@@ -120,24 +169,48 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
             {xNotice.text}
           </p>
         )}
-        <ol className="py-2 sm:py-3">
-          {QUESTS.map((q, i) => (
-            <QuestRow
-              key={q.id}
-              quest={q}
-              step={i + 1}
-              state={states[i]}
-              betaOnly={betaOnly(q)}
-              last={i === QUESTS.length - 1}
-              loading={loading}
-              account={account}
-              inviteUrl={inviteUrl}
-              connect={open.connect}
-              onAccount={onAccount}
-              auth={auth}
-            />
-          ))}
-        </ol>
+        <div className="pb-3" onClickCapture={keepOnLink}>
+          {QUEST_GROUPS.map((g, gi) => {
+            const group = quests.flatMap((q, i) => (q.group === g.id ? [{ q, i }] : []));
+            if (group.length === 0) return null;
+            const doneHere = group.filter(({ i }) => states[i] === "done").length;
+            const points = group.reduce((n, { q }) => n + q.points, 0);
+            return (
+              <section key={g.id} aria-labelledby={`steps-${g.id}`} className={gi > 0 ? "border-t border-paper-line" : ""}>
+                <div className="flex items-baseline justify-between gap-3 px-5 pb-1.5 pt-5 sm:px-8">
+                  <h3 id={`steps-${g.id}`} className="label">
+                    <span className="text-ink-700">{g.title}</span>
+                    <span className="text-ink-400"> · {g.where}</span>
+                  </h3>
+                  <span className="num whitespace-nowrap text-[12px] text-ink-400">
+                    {doneHere}/{group.length} · {fmt(points)} WP
+                  </span>
+                </div>
+                <ol>
+                  {group.map(({ q, i }, k) => (
+                    <QuestRow
+                      key={q.id}
+                      quest={q}
+                      step={i + 1}
+                      state={states[i]}
+                      betaOnly={betaOnly(q)}
+                      last={k === group.length - 1}
+                      expanded={openId === q.id}
+                      onToggle={() => toggle(q.id)}
+                      loading={loading}
+                      account={account}
+                      inviteUrl={inviteUrl}
+                      connect={open.connect}
+                      finalWavePost={open.finalWavePost}
+                      onAccount={onAccount}
+                      auth={auth}
+                    />
+                  ))}
+                </ol>
+              </section>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
  * X sends the browser back here. The state must match the one this browser
  * started with, for the wallet still signed in; then the account X confirms
  * is linked to that wallet, which also decides the wallet's referral. A sign-in
- * for the like or the article step links nothing and only reads the like. The
+ * for the like, the article or an announcement step links nothing and only
+ * reads the like (an announcement then looks for the repost and the reply). The
  * page shows the outcome from ?x=.
  */
 export async function GET(req: NextRequest) {
@@ -41,7 +42,8 @@ export async function GET(req: NextRequest) {
       );
     }
     if (pending.check === "announce") {
-      return finish(await confirmAnnouncement(pending.address, code, pending.verifier, redirectUri(origin)));
+      const step = pending.step ?? "beta_announcement";
+      return finish(await confirmAnnouncement(pending.address, step, code, pending.verifier, redirectUri(origin)));
     }
     const profile = await profileFromCode(code, pending.verifier, redirectUri(origin));
     const referral = await linkX(pending.address, profile);

@@ -1,17 +1,26 @@
-// "The First 50 Are In" end to end, on a local dev server and the fake X
-// (server.mjs next to this): fresh test wallets sign in, link a fake X account
-// and verify under each case. Local only: it refuses any app address but
-// localhost, and every X key below is a placeholder. With DATABASE_URL empty
-// the dev server keeps its data in the local PGlite database (web/.data).
+// The announcement steps end to end ("The First 50 Are In", "The Final 200 Are
+// In"), on a local dev server and the fake X (server.mjs next to this): fresh
+// test wallets sign in, link a fake X account and verify under each case. Local
+// only: it refuses any app address but localhost, and every X key below is a
+// placeholder. With DATABASE_URL empty the dev server keeps its data in the
+// local PGlite database (web/.data).
 //
 //   node web/scripts/fake-x/server.mjs 4011
-//   cd web && DATABASE_URL= POSTGRES_URL= SESSION_SECRET= \
+//   cd web && DATABASE_URL= POSTGRES_URL= SESSION_SECRET= X_REDIRECT_URI= \
 //     X_CLIENT_ID=fake-client X_CLIENT_SECRET=fake-secret \
 //     X_API_URL=http://localhost:4011 X_AUTHORIZE_URL=http://localhost:4011/i/oauth2/authorize \
 //     X_API_KEY=fake X_API_SECRET=fake X_ACCESS_TOKEN=fake X_ACCESS_TOKEN_SECRET=fake \
+//     EARLY_FINAL_WAVE_POST=2126000000000000001 \
 //     pnpm exec next dev --port 3222
 //   node web/scripts/fake-x/announce-e2e.mjs
+//   STEP=final_wave node web/scripts/fake-x/announce-e2e.mjs
 //
+// STEP is the step under test: beta_announcement (the default) or final_wave,
+// whose post the dev server reads from EARLY_FINAL_WAVE_POST (FINAL_POST here,
+// 2126000000000000001 unless set). With CLOSED=1 it checks instead that the
+// final wave's step stays closed, for a dev server started with
+// EARLY_FINAL_WAVE_POST unset, set to a link naming another account, or set to
+// a post another step asks for.
 // APP_URL and FAKE_X_URL change the two addresses; FAKE_X_STATE the state file
 // both read. Exits 1 if any case fails.
 import { writeFileSync } from "node:fs";
@@ -24,7 +33,13 @@ import { createSiweMessage } from "viem/siwe";
 const APP = process.env.APP_URL || "http://localhost:3222";
 const FAKE = process.env.FAKE_X_URL || "http://localhost:4011";
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(APP)) throw new Error(`APP_URL must be a local dev server, not ${APP}`);
-const POST = "2125651614031556888";
+const STEP = process.env.STEP || "beta_announcement";
+const BETA_POST = "2125651614031556888";
+const FINAL_POST = process.env.FINAL_POST || "2126000000000000001";
+const POST = { beta_announcement: BETA_POST, final_wave: FINAL_POST }[STEP];
+if (!POST) throw new Error(`STEP must be beta_announcement or final_wave, not ${STEP}`);
+/** The page's ?x= when the step is done; the other outcomes are shared by both steps. */
+const DONE = STEP === "final_wave" ? "finalwavedone" : "announcedone";
 const STATE = process.env.FAKE_X_STATE || path.join(os.tmpdir(), "writ-fake-x-state.json");
 const setX = (s) => writeFileSync(STATE, JSON.stringify(s));
 
@@ -79,9 +94,14 @@ async function signIn(b, account) {
   if (!res.ok) throw new Error(`sign-in answered ${res.status}: ${await res.text()}`);
 }
 
-/** Sign in with X through the fake: link (no check) or ?check=announce. Returns the page's ?x= outcome. */
-async function viaX(b, check) {
-  const start = await b.go(`${APP}/api/early/x/connect${check ? `?check=${check}` : ""}`);
+/**
+ * Sign in with X through the fake: link (no check) or ?check=announce, for the
+ * step under test (or `step`; null sends none, as a page from before steps did).
+ * Returns the page's ?x= outcome.
+ */
+async function viaX(b, check, step = STEP) {
+  const query = check ? `?check=${check}${check === "announce" && step ? `&step=${step}` : ""}` : "";
+  const start = await b.go(`${APP}/api/early/x/connect${query}`);
   const authorize = start.headers.get("location");
   if (!authorize?.startsWith(FAKE)) return `no-x-redirect(${start.status} ${authorize})`;
   const back = (await fetch(authorize, { redirect: "manual" })).headers.get("location");
@@ -89,7 +109,15 @@ async function viaX(b, check) {
   return new URL(done.headers.get("location"), APP).searchParams.get("x");
 }
 
-const me = async (b) => (await (await b.go(`${APP}/api/early/me`)).json()).account;
+/** A start that should not go to X: the page's ?x= it is sent back with instead. */
+async function refused(b, query) {
+  const start = await b.go(`${APP}/api/early/x/connect?${query}`);
+  const to = start.headers.get("location") ?? "";
+  return to.startsWith(FAKE) ? "sent-to-x" : new URL(to, APP).searchParams.get("x");
+}
+
+const meAll = async (b) => (await b.go(`${APP}/api/early/me`)).json();
+const me = async (b) => (await meAll(b)).account;
 
 const results = [];
 const check = (name, got, want) => {
@@ -104,7 +132,23 @@ const fakeX = (n, name) => ({ id: `19${RUN}${n}`.padEnd(19, "0"), username: `${n
 const u1 = fakeX(1, "w_one");
 const u2 = fakeX(2, "w_two");
 const other = { id: "1900000000000000199", username: "someone_else" };
-const OTHER_POST = "2125000000000000001";
+// For the final wave, the other post is the first announcement: done there, it pays nothing here.
+const OTHER_POST = STEP === "final_wave" ? BETA_POST : "2125000000000000001";
+
+// ---------------------------------------------------------------- closed (CLOSED=1)
+if (process.env.CLOSED === "1") {
+  const w0 = privateKeyToAccount(generatePrivateKey());
+  const b0 = browser();
+  await signIn(b0, w0);
+  setX({ user: fakeX(0, "w_closed") });
+  check("link X", await viaX(b0), "connected");
+  check("no final wave post for the page", (await meAll(b0)).finalWavePost, null);
+  check("its verify is not sent to X", await refused(b0, "check=announce&step=final_wave"), "off");
+  check("the first announcement still goes to X", await refused(b0, "check=announce&step=beta_announcement"), "sent-to-x");
+  setX({});
+  console.log(`\n${results.filter(Boolean).length}/${results.length} passed`);
+  process.exit(results.every(Boolean) ? 0 : 1);
+}
 
 // ---------------------------------------------------------------- wallet 1
 const w1 = privateKeyToAccount(generatePrivateKey());
@@ -113,12 +157,20 @@ await signIn(b1, w1);
 setX({ user: u1 });
 check("link X", await viaX(b1), "connected");
 check("starts with", (await me(b1)).points, 100);
+check("an announcement step that does not exist", await refused(b1, "check=announce&step=nope"), "failed");
+if (STEP === "final_wave") {
+  check("the page gets the final wave post", (await meAll(b1)).finalWavePost, `https://x.com/Writ_Fi/status/${POST}`);
+}
 
 setX({ user: u1, oauthUser: other, liked: [POST], reposts: [POST], replies: [{ to: POST, conversation: POST }] });
 check("wrong X account at the check", await viaX(b1, "announce"), "likeother");
 
 setX({ user: u1, liked: [OTHER_POST], reposts: [OTHER_POST], replies: [{ to: OTHER_POST, conversation: OTHER_POST }] });
-check("everything on another post", await viaX(b1, "announce"), "announcenolike");
+check(
+  STEP === "final_wave" ? "everything on the first announcement instead" : "everything on another post",
+  await viaX(b1, "announce"),
+  "announcenolike",
+);
 
 setX({ user: u1, liked: ["1", "2", "3", "4", "5", POST] });
 check("like older than the 5 latest", await viaX(b1, "announce"), "announcenolike");
@@ -140,10 +192,18 @@ check("X answers 429 on search", await viaX(b1, "announce"), "announcefailed");
 check("nothing credited so far", (await me(b1)).points, 100);
 
 setX({ user: u1, liked: [POST], reposts: [POST], replies: [{ to: POST, conversation: POST }] });
-check("like, repost and a direct reply", await viaX(b1, "announce"), "announcedone");
+check("like, repost and a direct reply", await viaX(b1, "announce"), DONE);
 check("+50 once", (await me(b1)).points, 150);
-check("verify again", await viaX(b1, "announce"), "announcedone");
+check("verify again", await viaX(b1, "announce"), DONE);
 check("still +50 once", (await me(b1)).points, 150);
+check(
+  "credited to this step only",
+  (await me(b1)).done.filter((q) => q === "beta_announcement" || q === "final_wave"),
+  [STEP],
+);
+if (STEP === "beta_announcement") {
+  check("a start without a step is the first announcement", await viaX(b1, "announce", null), "announcedone");
+}
 
 // ---------------------------------------------------------------- wallet 2: two browsers at once
 const w2 = privateKeyToAccount(generatePrivateKey());
@@ -154,9 +214,9 @@ setX({ user: u2 });
 check("wallet 2 links X", await viaX(a), "connected");
 setX({ user: u2, liked: [POST], reposts: [POST], replies: [{ to: POST, conversation: POST }], delayMs: 1500 });
 const both = await Promise.all([viaX(a, "announce"), viaX(b, "announce")]);
-check("two verifies at once, two browsers", both, ["announcedone", "announcedone"]);
+check("two verifies at once, two browsers", both, [DONE, DONE]);
 check("wallet 2 credited once", (await me(a)).points, 150);
-check("its board entry", (await me(b)).done.filter((q) => q === "beta_announcement").length, 1);
+check("its board entry", (await me(b)).done.filter((q) => q === STEP).length, 1);
 
 // ---------------------------------------------------------------- reply paging
 const pages = async () => (await (await fetch(`${FAKE}/__stats`)).json()).replyPages;
@@ -185,7 +245,7 @@ check("nothing credited while unfinished", (await me(b3)).points, 100);
 
 setX({ user: u3, liked: [POST], reposts: [POST], replies: [...toComment(12), direct] });
 before = await pages();
-check("direct reply on the second page", await viaX(b3, "announce"), "announcedone");
+check("direct reply on the second page", await viaX(b3, "announce"), DONE);
 check("  pages read, stopped at the find", (await pages()) - before, 2);
 check("wallet 3 credited", (await me(b3)).points, 150);
 

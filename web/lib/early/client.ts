@@ -71,9 +71,11 @@ interface Me {
   followOpen: boolean;
   postOpen: boolean;
   xConnect: boolean;
+  /** The final wave's announcement on X, once its link is set on the server. */
+  finalWavePost: string | null;
 }
 
-const CLOSED: OpenSteps = { testnet: false, follow: false, post: false, connect: false };
+const CLOSED: OpenSteps = { testnet: false, follow: false, post: false, connect: false, finalWavePost: null };
 
 export function useEarly() {
   const [me, setMe] = useState<Me | null>(null);
@@ -96,7 +98,14 @@ export function useEarly() {
       .catch((e: Error) => {
         if (!alive.current) return;
         setError(e.message);
-        setMe({ account: null, testnetOpen: false, followOpen: false, postOpen: false, xConnect: false });
+        setMe({
+          account: null,
+          testnetOpen: false,
+          followOpen: false,
+          postOpen: false,
+          xConnect: false,
+          finalWavePost: null,
+        });
       });
     loadBoard();
     // A signed-in pass is read again with the board, so points, rank and
@@ -122,13 +131,22 @@ export function useEarly() {
       followOpen: m?.followOpen ?? false,
       postOpen: m?.postOpen ?? false,
       xConnect: m?.xConnect ?? false,
+      finalWavePost: m?.finalWavePost ?? null,
     }));
   }, []);
 
   return {
     loading: me === null,
     account: me?.account ?? null,
-    open: me ? { testnet: me.testnetOpen, follow: me.followOpen, post: me.postOpen, connect: me.xConnect } : CLOSED,
+    open: me
+      ? {
+          testnet: me.testnetOpen,
+          follow: me.followOpen,
+          post: me.postOpen,
+          connect: me.xConnect,
+          finalWavePost: me.finalWavePost ?? null,
+        }
+      : CLOSED,
     board,
     error,
     setAccount,

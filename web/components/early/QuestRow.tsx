@@ -3,9 +3,9 @@
 import Link from "next/link";
 import { useState } from "react";
 
-import { CheckIcon, XIcon } from "@/components/Icons";
+import { CheckIcon, ChevronDownIcon, XIcon } from "@/components/Icons";
 import { completeQuest, type SignIn } from "@/lib/early/client";
-import { ARTICLE_QUESTION, postText, X_STEPS, type Quest } from "@/lib/early/quests";
+import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type Quest } from "@/lib/early/quests";
 import { EXTRA_POSITION_WP } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
@@ -27,13 +27,18 @@ interface Props {
   state: QuestState;
   /** Open to the beta group only, and this visitor is signed out or outside it (QuestBoard). */
   betaOnly?: "signin" | "outside" | null;
-  /** The last stop draws no line onward. */
+  /** The last stop of its group draws no line onward. */
   last: boolean;
+  /** Its details and controls are showing; the board keeps one step open at a time. */
+  expanded: boolean;
+  onToggle: () => void;
   loading: boolean;
   account: Account | null;
   inviteUrl: string | null;
   /** X accounts are linked with Sign in with X. */
   connect: boolean;
+  /** The final wave's announcement on X, once its link is set. */
+  finalWavePost: string | null;
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
   auth: SignIn;
@@ -45,141 +50,162 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const CONNECT_URL = "/api/early/x/connect";
 
 /**
- * One stop on the route: a numbered stop on a line that runs down the steps,
- * solid up to the last step done; the step's title, why it counts and its
- * points; and under them, how to do it. On a phone the controls take the
- * points column's width too.
+ * One stop on the route: a numbered stop on a line that runs down its group,
+ * solid below each step done. Closed, the step is one line (its title, tags and
+ * points) that opens on a tap; open, it adds why the step counts and how to do
+ * it, under the title.
  */
-export function QuestRow({
-  quest,
-  step,
-  state,
-  betaOnly,
-  last,
-  loading,
-  account,
-  inviteUrl,
-  connect,
-  onAccount,
-  auth,
-}: Props) {
+export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggle, loading, ...rest }: Props) {
   const done = state === "done";
   const closed = state === "closed";
+  const panel = `step-${quest.id}`;
 
   return (
-    <li className="relative grid grid-cols-[44px_minmax(0,1fr)_auto] gap-x-4 px-5 py-7 sm:gap-x-7 sm:px-8">
+    <li className="relative">
+      {/* From inside this stop to inside the next one: the stops, drawn over it, hide both ends. */}
       {!last && (
         <span
           aria-hidden="true"
-          className={`absolute -bottom-7 left-[41px] top-[72px] border-l-2 sm:left-[53px] ${
+          className={`absolute -bottom-6 left-[37px] top-6 border-l-2 sm:left-[49px] ${
             done ? "border-solid border-brand-600" : "border-dotted border-paper-rule"
           }`}
         />
       )}
+      <h4>
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          aria-controls={panel}
+          className="grid w-full grid-cols-[36px_minmax(0,1fr)_auto_16px] items-center gap-x-4 px-5 py-3 text-left transition-colors hover:bg-paper-sunk focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand sm:gap-x-6 sm:px-8"
+        >
+          <Stop step={step} state={state} />
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className={`text-[15.5px] font-medium leading-snug sm:text-[16.5px] ${done ? "text-ink-500" : "text-ink"}`}>
+              {quest.title}
+            </span>
+            {done && <Tag tone="good">Done</Tag>}
+            {quest.isNew && !done && <Tag tone="brand">New</Tag>}
+            {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
+            {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
+            {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : "Soon"}</Tag>}
+          </span>
+          <span
+            className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
+          >
+            +{quest.points}
+            <span className="ml-1 text-[11px] text-ink-400">WP</span>
+          </span>
+          <ChevronDownIcon
+            className={`h-4 w-4 text-ink-400 transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
+          />
+        </button>
+      </h4>
 
-      <Stop step={step} state={state} />
-
-      <div className="min-w-0 pt-2.5">
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h3 className={`text-[17px] font-medium leading-snug sm:text-[18px] ${done ? "text-ink-700" : "text-ink"}`}>
-            {quest.title}
-          </h3>
-          {done && <Tag tone="good">Done</Tag>}
-          {quest.isNew && !done && <Tag tone="brand">New</Tag>}
-          {state === "current" && account && <Tag tone="brand">Next</Tag>}
-          {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
-          {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : "Soon"}</Tag>}
-        </div>
-        <p className={`mt-1.5 max-w-lg text-[14.5px] leading-relaxed ${done ? "text-ink-400" : "text-ink-500"}`}>
-          {quest.body}
-        </p>
-        {quest.id === "testnet" && (
-          <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
-            First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP.
-          </p>
-        )}
-      </div>
-
-      <div className="pt-2 text-right">
-        <div className={`num text-[20px] leading-none sm:text-[26px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}>
-          +{quest.points}
-        </div>
-        <div className="label mt-1.5 text-[10px]">
-          <span className="sm:hidden">WP</span>
-          <span className="hidden sm:inline">Writ Points</span>
-        </div>
-      </div>
-
-      <div className="col-[2/-1] mt-4 empty:hidden sm:col-[2/3]">
-        {loading ? null : done ? (
-          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
-            <CheckIcon className="h-4 w-4 text-good" />
-            {quest.id === "post_x" && account?.x
-              ? `Post verified from @${account.x}`
-              : quest.id === "testnet" && account && account.trades.counted > 0
-                ? `${account.trades.counted} position${account.trades.counted === 1 ? "" : "s"} counted · ${quest.points + account.trades.extra} WP from positions`
-                : "Added to your pass"}
+      {expanded && (
+        <div id={panel} className="grid grid-cols-[36px_minmax(0,1fr)] gap-x-4 px-5 pb-6 sm:gap-x-6 sm:px-8">
+          <div className="col-start-2 min-w-0 sm:pr-10">
+            <p className={`max-w-lg text-[14.5px] leading-relaxed ${done ? "text-ink-400" : "text-ink-500"}`}>
+              {quest.body}
+            </p>
             {quest.id === "testnet" && (
-              <Link href="/earn#test-positions" className="link text-ink-500">
-                Open the desk
-              </Link>
+              <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
+                First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP.
+              </p>
             )}
-          </p>
-        ) : closed ? (
-          <p className="text-[13.5px] text-ink-400">
-            {betaOnly === "outside"
-              ? "Open now to the beta group. This wallet is not in the group yet."
-              : betaOnly === "signin"
-                ? "Open now to the beta group. In the group? Sign in with that wallet to do this step."
-                : quest.id === "testnet"
-                  ? "Opens with the next testnet round."
-                  : "This step opens soon."}
-          </p>
-        ) : !account ? (
-          state === "current" ? (
-            <div>
-              <SignInButton
-                auth={auth}
-                className="btn-primary btn-sm"
-                connectLabel="Sign in to start"
-                // The board clips what passes its edge, and on a phone this button starts about 100px in.
-                panelClassName="w-72 max-w-[calc(100vw-128px)]"
-              />
-              {auth.error && <p className="mt-2 text-[13px] leading-snug text-bad">{auth.error}</p>}
+            <div className="mt-4 empty:hidden">
+              <Controls quest={quest} state={state} betaOnly={betaOnly} loading={loading} {...rest} />
             </div>
-          ) : null
-        ) : quest.id === "follow_x" ? (
-          <FollowStep account={account} connect={connect} onAccount={onAccount} />
-        ) : quest.id === "post_x" ? (
-          <PostStep account={account} inviteUrl={inviteUrl} onAccount={onAccount} />
-        ) : quest.id === "like_x" ? (
-          <LikeStep account={account} />
-        ) : quest.id === "repost_x" ? (
-          <RepostStep account={account} onAccount={onAccount} />
-        ) : quest.id === "read_options_rewritten" ? (
-          <ArticleStep account={account} onAccount={onAccount} />
-        ) : quest.id === "beta_announcement" ? (
-          <AnnouncementStep account={account} />
-        ) : quest.id === "testnet" ? (
-          <TestnetStep onAccount={onAccount} />
-        ) : null}
-      </div>
+          </div>
+        </div>
+      )}
     </li>
   );
 }
 
+type ControlsProps = Omit<Props, "step" | "last" | "expanded" | "onToggle">;
+
+/** How to do the step, or what it is waiting for. */
+function Controls({ quest, state, betaOnly, loading, account, inviteUrl, connect, finalWavePost, onAccount, auth }: ControlsProps) {
+  if (loading) return null;
+  if (state === "done") {
+    return (
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
+        <CheckIcon className="h-4 w-4 text-good" />
+        {quest.id === "post_x" && account?.x
+          ? `Post verified from @${account.x}`
+          : quest.id === "testnet" && account && account.trades.counted > 0
+            ? `${account.trades.counted} position${account.trades.counted === 1 ? "" : "s"} counted · ${quest.points + account.trades.extra} WP from positions`
+            : "Added to your pass"}
+        {quest.id === "testnet" && (
+          <Link href="/earn#test-positions" className="link text-ink-500">
+            Open the desk
+          </Link>
+        )}
+      </p>
+    );
+  }
+  if (state === "closed") {
+    return (
+      <p className="text-[13.5px] text-ink-400">
+        {betaOnly === "outside"
+          ? "Open now to the beta group. This wallet is not in the group yet."
+          : betaOnly === "signin"
+            ? "Open now to the beta group. In the group? Sign in with that wallet to do this step."
+            : quest.id === "testnet"
+              ? "Opens with the next testnet round."
+              : "This step opens soon."}
+      </p>
+    );
+  }
+  if (!account) {
+    return state === "current" ? (
+      <div>
+        <SignInButton
+          auth={auth}
+          className="btn-primary btn-sm"
+          connectLabel="Sign in to start"
+          // The board clips what passes its edge, and on a phone this button starts about 100px in.
+          panelClassName="w-72 max-w-[calc(100vw-128px)]"
+        />
+        {auth.error && <p className="mt-2 text-[13px] leading-snug text-bad">{auth.error}</p>}
+      </div>
+    ) : null;
+  }
+  switch (quest.id) {
+    case "follow_x":
+      return <FollowStep account={account} connect={connect} onAccount={onAccount} />;
+    case "post_x":
+      return <PostStep account={account} inviteUrl={inviteUrl} onAccount={onAccount} />;
+    case "like_x":
+      return <LikeStep account={account} />;
+    case "repost_x":
+      return <RepostStep account={account} onAccount={onAccount} />;
+    case "read_options_rewritten":
+      return <ArticleStep account={account} onAccount={onAccount} />;
+    case "beta_announcement":
+      return <AnnouncementStep account={account} step="beta_announcement" postUrl={BETA_POST_URL} />;
+    case "final_wave":
+      return finalWavePost ? <AnnouncementStep account={account} step="final_wave" postUrl={finalWavePost} /> : null;
+    case "testnet":
+      return <TestnetStep onAccount={onAccount} />;
+    default:
+      return null;
+  }
+}
+
 function Stop({ step, state }: { step: number; state: QuestState }) {
-  const base = "num relative flex h-11 w-11 items-center justify-center rounded-full text-[13px]";
+  const base = "num relative flex h-9 w-9 items-center justify-center rounded-full text-[12px]";
   if (state === "done") {
     return (
       <span className={`${base} bg-brand-600 text-brand-on`}>
-        <CheckIcon className="h-5 w-5" />
+        <CheckIcon className="h-[18px] w-[18px]" />
       </span>
     );
   }
   if (state === "current") {
     return (
-      <span className={`${base} border-2 border-brand bg-paper-sheet text-ink shadow-[0_0_0_5px_rgb(var(--brand)/0.14)]`}>
+      <span className={`${base} border-2 border-brand bg-paper-sheet text-ink shadow-[0_0_0_4px_rgb(var(--brand)/0.14)]`}>
         {pad(step)}
       </span>
     );
@@ -483,21 +509,21 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
 }
 
 /**
- * The beta announcement: like, repost and reply on X, then one check of all
- * three. Likes are private, so verifying signs in to X once more to read the
- * latest likes, as the like step does; the repost and the reply are found when
- * X sends the person back.
+ * An announcement step: like, repost and reply to the step's post on X, then
+ * one check of all three. Likes are private, so verifying signs in to X once
+ * more to read the latest likes, as the like step does; the repost and the
+ * reply are found when X sends the person back.
  */
-function AnnouncementStep({ account }: { account: Account }) {
+function AnnouncementStep({ account, step, postUrl }: { account: Account; step: AnnouncementId; postUrl: string }) {
   if (!account.x) return <ConnectFirst action="like, repost and reply" />;
   return (
     <div className="max-w-md">
       <div className="flex flex-wrap items-center gap-2">
-        <a href={BETA_POST_URL} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
           <XIcon className="h-3.5 w-3.5" />
           View announcement on X ↗
         </a>
-        <a href={`${CONNECT_URL}?check=announce`} className="btn-ink btn-sm">
+        <a href={`${CONNECT_URL}?check=announce&step=${step}`} className="btn-ink btn-sm">
           Verify
         </a>
       </div>

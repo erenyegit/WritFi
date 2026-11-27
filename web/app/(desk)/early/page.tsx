@@ -59,6 +59,10 @@ const X_NOTICES: Record<string, XNotice> = {
     text: `Beta announcement mission completed. +${questById("beta_announcement")?.points ?? 0} WP added to your pass.`,
     tone: "info",
   },
+  finalwavedone: {
+    text: `Final wave mission completed. +${questById("final_wave")?.points ?? 0} WP added to your pass.`,
+    tone: "info",
+  },
   announcenolike: {
     text: "We do not see your like among your 5 latest likes. Like the announcement, then verify right away.",
     tone: "error",

@@ -12,10 +12,21 @@ export type QuestId =
   | "repost_x"
   | "read_options_rewritten"
   | "beta_announcement"
+  | "final_wave"
   | "testnet";
+
+/** Where a step is done: on Writ itself, on X, or on the desk on GIWA Sepolia. The board lists the steps in these groups. */
+export type QuestGroup = "start" | "social" | "onchain";
+
+export const QUEST_GROUPS: readonly { id: QuestGroup; title: string; where: string }[] = [
+  { id: "start", title: "Start", where: "Writ" },
+  { id: "social", title: "Social", where: "X" },
+  { id: "onchain", title: "On-chain", where: "GIWA Sepolia" },
+];
 
 export interface Quest {
   id: QuestId;
+  group: QuestGroup;
   title: string;
   body: string;
   points: number;
@@ -26,36 +37,42 @@ export interface Quest {
 export const QUESTS: readonly Quest[] = [
   {
     id: "waitlist",
+    group: "start",
     title: "Join Early Access",
     body: "Sign in with your wallet and enter the board.",
     points: 100,
   },
   {
     id: "follow_x",
+    group: "social",
     title: "Follow us on X",
     body: `Follow @${X_HANDLE} for product updates and launch news.`,
     points: 100,
   },
   {
     id: "post_x",
+    group: "social",
     title: "Post about us on X",
     body: "Share your invite link with your followers, then paste the link to your post.",
     points: 100,
   },
   {
     id: "like_x",
+    group: "social",
     title: "Like our post on X",
     body: "Like our early access announcement.",
     points: 100,
   },
   {
     id: "repost_x",
+    group: "social",
     title: "Repost our post on X",
     body: "Repost our early access announcement to your followers.",
     points: 100,
   },
   {
     id: "read_options_rewritten",
+    group: "social",
     title: "Read Options, Rewritten",
     body: "Read our new article, like it on X, and answer one question.",
     points: 200,
@@ -63,13 +80,23 @@ export const QUESTS: readonly Quest[] = [
   },
   {
     id: "beta_announcement",
+    group: "social",
     title: "The First 50 Are In",
     body: "The first beta wave is live on GIWA Sepolia. Like, repost and reply to our announcement on X.",
     points: 50,
     isNew: true,
   },
   {
+    id: "final_wave",
+    group: "social",
+    title: "The Final 200 Are In",
+    body: "200 more from the leaderboard are in: our last early wave before public launch. Like, repost and reply to our announcement on X.",
+    points: 50,
+    isNew: true,
+  },
+  {
     id: "testnet",
+    group: "onchain",
     title: "Write your first option",
     body: "Open a position on the GIWA Sepolia desk with free test funds.",
     points: 200,
@@ -115,7 +142,16 @@ export const X_STEPS: readonly QuestId[] = [
   "repost_x",
   "read_options_rewritten",
   "beta_announcement",
+  "final_wave",
 ];
+
+/**
+ * The steps that ask for a like, a repost and a direct reply on one of our
+ * posts on X, all three checked in one go (confirmAnnouncement), each on a different post.
+ */
+export const ANNOUNCEMENT_STEPS = ["beta_announcement", "final_wave"] as const satisfies readonly QuestId[];
+export type AnnouncementId = (typeof ANNOUNCEMENT_STEPS)[number];
+export const isAnnouncementId = (id: unknown): id is AnnouncementId => ANNOUNCEMENT_STEPS.some((s) => s === id);
 
 /**
  * The article step's question. Its answer is checked on the server and kept
@@ -141,6 +177,20 @@ export interface OpenSteps {
   post: boolean;
   /** X accounts can be linked with Sign in with X, which also reads the person's likes. */
   connect: boolean;
+  /**
+   * The final wave's announcement on X, once the server has its link
+   * (EARLY_FINAL_WAVE_POST). Until then its step is not listed (listedQuests) and cannot be done.
+   */
+  finalWavePost: string | null;
+}
+
+/**
+ * The steps the pass lists. The final wave's step waits, unlisted, until the
+ * server has its post (EARLY_FINAL_WAVE_POST), so it does not show before its
+ * announcement does; a wallet that has it done keeps it listed.
+ */
+export function listedQuests(open: OpenSteps, done: readonly string[]): readonly Quest[] {
+  return QUESTS.filter((q) => q.id !== "final_wave" || !!open.finalWavePost || done.includes(q.id));
 }
 
 export function isStepOpen(id: QuestId, open: OpenSteps) {
@@ -150,6 +200,7 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   if (id === "like_x" || id === "read_options_rewritten") return open.connect;
   // The like is read by signing in to X; the repost and the reply are found with the site's own X keys.
   if (id === "beta_announcement") return open.connect && open.post;
+  if (id === "final_wave") return open.connect && open.post && !!open.finalWavePost;
   return true;
 }
 
