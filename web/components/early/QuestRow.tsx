@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { CheckIcon, XIcon } from "@/components/Icons";
 import { completeQuest, type SignIn } from "@/lib/early/client";
-import { ARTICLE_QUESTION, postText, X_STEPS, type Quest } from "@/lib/early/quests";
+import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type Quest } from "@/lib/early/quests";
 import { EXTRA_POSITION_WP } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
@@ -34,6 +34,8 @@ interface Props {
   inviteUrl: string | null;
   /** X accounts are linked with Sign in with X. */
   connect: boolean;
+  /** The final wave's announcement on X, once its link is set. */
+  finalWavePost: string | null;
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
   auth: SignIn;
@@ -60,6 +62,7 @@ export function QuestRow({
   account,
   inviteUrl,
   connect,
+  finalWavePost,
   onAccount,
   auth,
 }: Props) {
@@ -159,7 +162,9 @@ export function QuestRow({
         ) : quest.id === "read_options_rewritten" ? (
           <ArticleStep account={account} onAccount={onAccount} />
         ) : quest.id === "beta_announcement" ? (
-          <AnnouncementStep account={account} />
+          <AnnouncementStep account={account} step="beta_announcement" postUrl={BETA_POST_URL} />
+        ) : quest.id === "final_wave" && finalWavePost ? (
+          <AnnouncementStep account={account} step="final_wave" postUrl={finalWavePost} />
         ) : quest.id === "testnet" ? (
           <TestnetStep onAccount={onAccount} />
         ) : null}
@@ -483,21 +488,21 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
 }
 
 /**
- * The beta announcement: like, repost and reply on X, then one check of all
- * three. Likes are private, so verifying signs in to X once more to read the
- * latest likes, as the like step does; the repost and the reply are found when
- * X sends the person back.
+ * An announcement step: like, repost and reply to the step's post on X, then
+ * one check of all three. Likes are private, so verifying signs in to X once
+ * more to read the latest likes, as the like step does; the repost and the
+ * reply are found when X sends the person back.
  */
-function AnnouncementStep({ account }: { account: Account }) {
+function AnnouncementStep({ account, step, postUrl }: { account: Account; step: AnnouncementId; postUrl: string }) {
   if (!account.x) return <ConnectFirst action="like, repost and reply" />;
   return (
     <div className="max-w-md">
       <div className="flex flex-wrap items-center gap-2">
-        <a href={BETA_POST_URL} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
           <XIcon className="h-3.5 w-3.5" />
           View announcement on X ↗
         </a>
-        <a href={`${CONNECT_URL}?check=announce`} className="btn-ink btn-sm">
+        <a href={`${CONNECT_URL}?check=announce&step=${step}`} className="btn-ink btn-sm">
           Verify
         </a>
       </div>

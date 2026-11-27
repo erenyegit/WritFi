@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { allow, clientKey } from "@/lib/desk/ratelimit";
+import { isAnnouncementId } from "@/lib/early/quests";
 import { publicOrigin, rememberXAuth, sessionAddress } from "@/lib/early/session";
-import { articleAnswerRight } from "@/lib/early/store";
+import { articleAnswerRight, finalWavePostId } from "@/lib/early/store";
 import { authorizeUrl, newState, newVerifier, redirectUri, xConnectReady } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
@@ -12,8 +13,9 @@ export const dynamic = "force-dynamic";
  * sends the browser to X. X sends it back to /api/early/x/callback. With
  * ?check=like it checks the like step instead of linking an account, with
  * ?check=article&answer= the article step, whose answer goes along with it, and
- * with ?check=announce the beta announcement step (its like here, its repost
- * and reply found when X sends the person back).
+ * with ?check=announce&step= an announcement step (its like here, its repost
+ * and reply found when X sends the person back). Without a step, announce is
+ * the beta announcement.
  */
 export async function GET(req: NextRequest) {
   const origin = publicOrigin(req);
@@ -29,10 +31,14 @@ export async function GET(req: NextRequest) {
   const answer = check === "article" ? (params.get("answer") ?? "").slice(0, 8) : undefined;
   // The page checks the answer first; a wrong one here does not send anyone to X.
   if (check === "article" && !articleAnswerRight(answer)) return back("articlewrong");
+  const step = check === "announce" ? (params.get("step") ?? "beta_announcement") : undefined;
+  if (step !== undefined && !isAnnouncementId(step)) return back("failed");
+  // The final wave's step is closed until its post is set; nobody is sent to X for it before then.
+  if (step === "final_wave" && !finalWavePostId()) return back("off");
 
   const state = newState();
   const verifier = newVerifier();
   const res = NextResponse.redirect(authorizeUrl(state, verifier, redirectUri(origin), check), 303);
-  rememberXAuth(res, { state, verifier, address, check, answer });
+  rememberXAuth(res, { state, verifier, address, check, answer, step });
   return res;
 }

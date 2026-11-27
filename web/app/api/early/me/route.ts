@@ -2,7 +2,15 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { errorResponse, noStore } from "@/lib/early/errors";
 import { sessionAddress } from "@/lib/early/session";
-import { followQuestOpen, getAccount, postQuestOpen, testnetQuestOpen, xConnectOpen } from "@/lib/early/store";
+import {
+  finalWavePostId,
+  followQuestOpen,
+  getAccount,
+  postQuestOpen,
+  testnetQuestOpen,
+  xConnectOpen,
+} from "@/lib/early/store";
+import { X_URL } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
 
@@ -11,6 +19,7 @@ export async function GET(req: NextRequest) {
   try {
     const address = sessionAddress(req);
     const account = address ? await getAccount(address) : null;
+    const finalWave = finalWavePostId();
     return NextResponse.json(
       {
         account,
@@ -18,6 +27,7 @@ export async function GET(req: NextRequest) {
         followOpen: followQuestOpen(),
         postOpen: postQuestOpen(),
         xConnect: xConnectOpen(),
+        finalWavePost: finalWave ? `${X_URL}/status/${finalWave}` : null,
       },
       { headers: noStore },
     );

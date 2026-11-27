@@ -3,6 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import type { NextRequest, NextResponse } from "next/server";
 
 import { EarlyUnavailable } from "./errors";
+import { isAnnouncementId, type AnnouncementId } from "./quests";
 
 /**
  * Who is signed in, kept in one HMAC-signed, httpOnly cookie. Nothing about
@@ -108,6 +109,8 @@ export interface XAuth {
   check?: "like" | "article" | "announce";
   /** The article step's answer, checked again when X sends the person back. */
   answer?: string;
+  /** Which announcement step an announce check is for; a sign-in started without one is for beta_announcement. */
+  step?: AnnouncementId;
 }
 
 /** Holds a Sign in with X for ten minutes, signed like the session so it cannot be forged. */
@@ -123,7 +126,7 @@ export function readXAuth(req: NextRequest): XAuth | null {
   const [payload, mac] = raw?.split(".") ?? [];
   if (!payload || !mac || !equal(mac, sign(payload))) return null;
   try {
-    const { state, verifier, address, check, answer, e } = JSON.parse(
+    const { state, verifier, address, check, answer, step, e } = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
     );
     if (typeof e !== "number" || e * 1000 < Date.now()) return null;
@@ -134,6 +137,7 @@ export function readXAuth(req: NextRequest): XAuth | null {
       address,
       check: check === "like" || check === "article" || check === "announce" ? check : undefined,
       answer: typeof answer === "string" ? answer : undefined,
+      step: isAnnouncementId(step) ? step : undefined,
     };
   } catch {
     return null;

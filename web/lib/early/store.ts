@@ -9,6 +9,7 @@ import { ARTICLE_POST_ID, BETA_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
 
 import { getDb, type Query } from "./db";
 import { EarlyError } from "./errors";
+import { postIdFromSetting } from "./postLink";
 import {
   audienceTier,
   CODE_ALPHABET,
@@ -19,6 +20,7 @@ import {
   REFERRAL_BASE_WP,
   VERIFIED_BONUS_WP,
   X_STEPS,
+  type AnnouncementId,
   type QuestId,
 } from "./quests";
 import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
@@ -36,6 +38,32 @@ export const xConnectOpen = () => xConnectReady();
 /** The X steps are checked on X against the linked account, so they need both sets of X keys. */
 export const followQuestOpen = () => xConnectReady() && followCheckReady();
 export const postQuestOpen = () => xConnectReady() && postCheckReady();
+
+let finalWaveWarned = false;
+
+/**
+ * The final wave's announcement on X, from EARLY_FINAL_WAVE_POST: the link of
+ * the new announcement (the post quoting the first wave's) or its id, set once
+ * the post is live. Until then its step stays closed. The setting is read as
+ * text only, with no call to X: a link must name @Writ_Fi (or be X's i/status
+ * form, which names no account), and the id must not be a post another step
+ * already asks for, such as the quoted first-wave post. That catches a wrong
+ * link pasted by mistake; it does not check who wrote the post, so a bare id is
+ * taken as given.
+ */
+export function finalWavePostId(): string | null {
+  const raw = process.env.EARLY_FINAL_WAVE_POST ?? "";
+  if (!raw.trim()) return null;
+  const id = postIdFromSetting(raw, X_HANDLE);
+  if (id && ![X_POST_ID, ARTICLE_POST_ID, BETA_POST_ID].includes(id)) return id;
+  if (!finalWaveWarned) {
+    finalWaveWarned = true;
+    console.error(
+      "[early] EARLY_FINAL_WAVE_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays closed.",
+    );
+  }
+  return null;
+}
 
 /** Why linking an X account was refused, for the message the page shows. */
 export class XLinkError extends Error {
@@ -548,6 +576,7 @@ export async function confirmArticle(
 
 export type AnnouncementOutcome =
   | "announcedone"
+  | "finalwavedone"
   | "announcenolike"
   | "announcenorepost"
   | "announcenoreply"
@@ -568,41 +597,50 @@ const ANNOUNCE_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, AnnouncementOutc
   failed: "likefailed",
 };
 
+/** Each announcement step's post on X (null while it is not set), and the outcome that says the step is done. */
+const ANNOUNCEMENTS: Record<AnnouncementId, { post: () => string | null; done: AnnouncementOutcome }> = {
+  beta_announcement: { post: () => BETA_POST_ID, done: "announcedone" },
+  final_wave: { post: finalWavePostId, done: "finalwavedone" },
+};
+
 /**
- * The beta announcement step, back from Sign in with X: the linked X account
- * has liked the announcement (read from its own newest likes, like the like
- * step), reposted it (like the repost step) and replied to it directly
- * (repliedBy). All three are checked in one go and the step is credited only
- * when all three are there, so nothing is half credited; the outcome says what
- * is missing. The like comes first: when it is not there, the two searches are
- * not made, though the profile and likes read for it are already billed. One of
- * the wallet's daily checks on X covers the whole go; when X does not answer it
- * is given back to the wallet (the X API credit used is not).
+ * An announcement step, back from Sign in with X: the linked X account has
+ * liked the step's post (read from its own newest likes, like the like step),
+ * reposted it (like the repost step) and replied to it directly (repliedBy).
+ * All three are checked in one go and the step is credited only when all three
+ * are there, so nothing is half credited; the outcome says what is missing. The
+ * like comes first: when it is not there, the two searches are not made, though
+ * the profile and likes read for it are already billed. One of the wallet's
+ * daily checks on X covers the whole go; when X does not answer it is given
+ * back to the wallet (the X API credit used is not).
  */
 export async function confirmAnnouncement(
   wallet: string,
+  step: AnnouncementId,
   code: string,
   verifier: string,
   redirect: string,
 ): Promise<AnnouncementOutcome> {
+  const { post, done } = ANNOUNCEMENTS[step];
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, "beta_announcement")) return "announcedone";
-  if (!postQuestOpen()) return "off";
+  if (await credited(db.query, address, step)) return done;
+  const postId = post();
+  if (!postQuestOpen() || !postId) return "off";
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
     `select x_handle, x_id from early_users where address = $1`,
     [address],
   );
   if (!me?.x_id || !me.x_handle) return "likenox";
 
-  const read = await checkLike(db.query, address, me.x_id, BETA_POST_ID, code, verifier, redirect);
+  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
   if (read !== "yes") return ANNOUNCE_LIKE_OUTCOMES[read];
   let reposted: boolean;
   let replied: ReplyFound;
   try {
     [reposted, replied] = await Promise.all([
-      repostedBy(me.x_handle, me.x_id, BETA_POST_ID),
-      repliedBy(me.x_handle, me.x_id, BETA_POST_ID),
+      repostedBy(me.x_handle, me.x_id, postId),
+      repliedBy(me.x_handle, me.x_id, postId),
     ]);
   } catch (err) {
     console.error("[early] announcement check failed:", err instanceof Error ? err.message : err);
@@ -614,8 +652,8 @@ export async function confirmAnnouncement(
   if (!reposted && replied === "no") return "announcenoboth";
   if (!reposted) return "announcenorepost";
   if (replied === "no") return "announcenoreply";
-  await db.tx((q) => award(q, address, "beta_announcement", `@${me.x_handle}`));
-  return "announcedone";
+  await db.tx((q) => award(q, address, step, `@${me.x_handle}`));
+  return done;
 }
 
 /**
