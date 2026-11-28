@@ -77,6 +77,8 @@ export interface ExportRow {
   quests: string;
   joinedAt: string;
   hidden: boolean;
+  /** One of our test wallets (INTERNAL_WRITERS): hidden, and kept out of every count of users. */
+  internal: boolean;
   /** The X profile snapshot taken when the account linked X. */
   xFollowers: number | null;
   xVerified: boolean | null;

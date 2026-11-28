@@ -170,7 +170,8 @@ for (const r of rows) {
     points: Number(r.points) || 0,
     joinedAt: r.joined_at,
     joinedMs: Date.parse(r.joined_at),
-    hidden: r.held.trim().toLowerCase() === "yes",
+    // An internal test wallet (an export's internal column) is left out like a hidden account.
+    hidden: r.held.trim().toLowerCase() === "yes" || (r.internal ?? "").trim().toLowerCase() === "yes",
     x: r.x_handle || null,
     xFollowers: r.x_followers === "" ? null : Number(r.x_followers),
     xCreatedMs: r.x_created_at ? Date.parse(r.x_created_at) : null,

@@ -48,6 +48,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_MAX_OPEN` | 1 | Open positions, plus live quote slots, per cohort wallet. One to start. |
 | `BETA_FLOOR_USDC` | 250 | Maker free USDC the cohort's quotes never dip into. |
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
+| `INTERNAL_WRITERS` | none | Our own test wallets ([TESTBOTS.md](TESTBOTS.md)), comma separated. Quoted exactly like the cohort, with its limits and its `BETA_STATUS`, but not members of it. Their Early access accounts are created hidden: they earn Writ Points like any wallet, by the same paths, but never show on the board or in its count, and never count as anyone's referral. The export marks them `internal`, and `beta-count.mjs --internal` leaves them out. |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
 | `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP for the wallet's first position, then +50 WP for every position after it, puts and calls alike, open or settled (a reverted transaction writes none). Each position counts once, by chain, contract and position id (`early_trades`): right after the ticket opens it, from its `OptionWritten` log, and when Early access opens. Counts for one wallet take its `early_users` row lock, so they run one after the other. Wallets outside the cohort see the step as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
@@ -262,11 +263,27 @@ same task every two minutes as well:
 Until that task exists, the product text keeps telling people to settle from
 Portfolio after the fixing, which always works.
 
+## Internal test wallets
+
+The test bots ([TESTBOTS.md](TESTBOTS.md)) write through the same quote flow as
+the cohort, from the wallets in `INTERNAL_WRITERS`, and the same keeper settles
+them. They put their short expiries on a 5-minute grid, so the keeper sends at
+most one `settleMany` per step, about 0.000005 ETH each at recent gas prices:
+top the keeper up as it runs down (`keeperEth` on `/api/health`). They stop
+writing while the maker's free balance is under their reserve (1,500 USDC and
+0.2 BTC by default), so real users keep their room, and they pause with
+`BETA_STATUS` like the cohort. Removing a wallet from `INTERNAL_WRITERS` stops
+its quotes at the next deploy; its open positions settle as usual.
+
 ## Measuring
 
 ```bash
-node web/scripts/beta-count.mjs ~/dev/writ2-notes/beta/baseline.json --cohort ~/dev/writ2-notes/beta/<cohort>.json
+node web/scripts/beta-count.mjs ~/dev/writ2-notes/beta/baseline.json --cohort ~/dev/writ2-notes/beta/<cohort>.json --internal ~/.writ-testbots/addresses.txt
 ```
+
+`--internal` takes the test bots' addresses (any text, the `INTERNAL_WRITERS=`
+line included): their positions are left out of every count and reported on
+one line apart.
 
 It reads one block and reports the cohort, first positions by unique outside
 wallet (invited and not), positions written, expired, settled and still open,

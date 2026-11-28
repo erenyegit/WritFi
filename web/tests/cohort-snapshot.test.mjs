@@ -197,3 +197,19 @@ test("the same file gives the same snapshot, and a bigger cohort keeps everyone 
   assert.deepEqual(picked(wider).slice(0, 4), picked(first));
   assert.equal(picked(wider).length, 6);
 });
+
+test("an export's internal test wallet is left out like a hidden account", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "cohort-internal-"));
+  const I = w("1e"); // ours: the most points, not held, marked internal
+  const lines = [
+    `${HEADER},internal`,
+    `${row({ wallet: I, points: 9000, joined: "2026-10-30T07:00:00Z" })},yes`,
+    `${row({ wallet: B, points: 900, joined: "2026-10-30T09:00:00Z" })},`,
+    `${row({ wallet: A, points: 800, joined: "2026-10-30T10:00:00Z" })},`,
+  ];
+  const csv = path.join(dir, "export.csv");
+  writeFileSync(csv, lines.join("\n") + "\n");
+  writeFileSync(path.join(dir, "team.txt"), "");
+  const { json } = run(csv, dir, 1);
+  assert.deepEqual(json.members.map((m) => m.toLowerCase()), [B.toLowerCase()]);
+});

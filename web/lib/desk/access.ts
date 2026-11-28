@@ -7,12 +7,16 @@
  * which requests this server signs, or passes on to the other makers in the
  * RFQ. During the beta that is only a wallet that is signed in (Sign-In with
  * Ethereum on Early access, the `writ_early` session) and asks for itself, and
- * that is on one of two lists:
+ * that is on one of three lists:
  *
  * - TEST_WRITERS, the team and jury: short test expiries with strikes on either
  *   side of spot, as before.
  * - BETA_WRITERS, the cohort taken from a leaderboard snapshot: small positions
  *   out of the money, the short test expiry included, while BETA_STATUS=open.
+ * - INTERNAL_WRITERS, our own test wallets (web/scripts/testbots): quoted
+ *   exactly like the cohort, with its limits, open and closed with it, gated
+ *   site or not. They are not cohort members: they are counted apart, and
+ *   their Early access accounts are created hidden, with no points.
  *
  * The beta link (BETA_CODE) still opens the pages for the team and jury, but it
  * gives no right to a quote: a link can be forwarded, a signature cannot.
@@ -28,12 +32,13 @@ export type Tier = "team" | "cohort" | "public";
 export type AccessCode = "signin" | "wrong_wallet" | "not_selected" | "closed" | "not_started";
 
 export class AccessRefused extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code: AccessCode,
-  ) {
+  // Plain fields rather than parameter properties, so the unit tests can load this file as it is.
+  readonly status: number;
+  readonly code: AccessCode;
+  constructor(message: string, status: number, code: AccessCode) {
     super(message);
+    this.status = status;
+    this.code = code;
   }
 }
 
@@ -47,6 +52,14 @@ const list = (raw: string | undefined) =>
       .map((a) => a.trim().toLowerCase())
       .filter((a) => /^0x[0-9a-f]{40}$/.test(a)),
   );
+
+/**
+ * Our own test wallets. Quoted like the cohort but never counted with it, nor
+ * with users: they earn points like any wallet, but their accounts are hidden
+ * from the board and never count as anyone's referral.
+ */
+export const internalWriters = () => list(process.env.INTERNAL_WRITERS);
+export const isInternalWriter = (address: string) => internalWriters().has(address.toLowerCase());
 
 /** The cohort, as taken from the snapshot. Rank changes later do not touch it. */
 export const cohortWriters = () => list(process.env.BETA_WRITERS);
@@ -86,6 +99,11 @@ export function resolveTier(signedIn: string | null, writer: string): Tier {
   const w = writer.toLowerCase();
   const own = signedIn === w;
   if (own && isTestWriter(w)) return "team";
+  // A test wallet of ours, asking for itself: the cohort's quotes and limits, with the cohort's status.
+  if (own && isInternalWriter(w)) {
+    if (!cohortOpen()) throw closedToNew();
+    return "cohort";
+  }
   if (!betaGated()) return "public";
 
   if (!signedIn) {
@@ -104,21 +122,19 @@ export function resolveTier(signedIn: string | null, writer: string): Tier {
   if (!isCohortWriter(w)) {
     throw new AccessRefused("This wallet is not in the current beta group.", 403, "not_selected");
   }
-  if (!cohortOpen()) {
-    throw new AccessRefused(
-      "The beta is closed to new positions for now. Open positions still settle as usual.",
-      403,
-      "closed",
-    );
-  }
+  if (!cohortOpen()) throw closedToNew();
   return "cohort";
 }
+
+const closedToNew = () =>
+  new AccessRefused("The beta is closed to new positions for now. Open positions still settle as usual.", 403, "closed");
 
 /** Where the signed-in wallet stands, for Early access to show. */
 export type BetaState = "public" | "signin" | "team" | "eligible" | "closed" | "not_selected" | "not_started";
 
 export function betaState(signedIn: string | null): BetaState {
   if (signedIn && isTestWriter(signedIn)) return "team";
+  if (signedIn && isInternalWriter(signedIn)) return cohortOpen() ? "eligible" : "closed";
   if (!betaGated()) return "public";
   if (!signedIn) return "signin";
   if (cohortWriters().size === 0) return "not_started";
@@ -126,6 +142,6 @@ export function betaState(signedIn: string | null): BetaState {
   return cohortOpen() ? "eligible" : "closed";
 }
 
-/** The desk pages open for a signed-in wallet on either list, open or closed. */
+/** The desk pages open for a signed-in wallet on any of the lists, open or closed. */
 export const deskOpenFor = (signedIn: string | null) =>
-  !!signedIn && (isTestWriter(signedIn) || isCohortWriter(signedIn));
+  !!signedIn && (isTestWriter(signedIn) || isCohortWriter(signedIn) || isInternalWriter(signedIn));

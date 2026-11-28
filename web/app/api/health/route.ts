@@ -6,7 +6,7 @@ import { deployment } from "@/lib/deployments";
 import { readBook } from "@/lib/desk/book";
 import { publicClient } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
-import { betaGated, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
+import { betaGated, cohortId, cohortOpen, cohortWriters, internalWriters } from "@/lib/desk/access";
 import { outstanding } from "@/lib/desk/admission";
 import { cohortQuotesFrom } from "@/lib/desk/gate";
 import { findDue, keeperLastRun } from "@/lib/desk/keeper";
@@ -110,6 +110,8 @@ export async function GET(req: NextRequest) {
       cohort: cohortId(),
       open: cohortOpen(),
       members: cohortWriters().size,
+      // Our own test wallets (INTERNAL_WRITERS), quoted like the cohort and never counted with it.
+      internal: internalWriters().size,
       // Cohort quotes in this process: wallets' live nonce slots and the quotes signed on them.
       held: outstanding(),
       // After a restart, cohort quotes wait until earlier quotes have run out.

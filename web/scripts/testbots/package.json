@@ -1,0 +1,12 @@
+{
+  "name": "writ-testbots",
+  "private": true,
+  "description": "Writ's internal test wallets: write options on GIWA Sepolia through the site's own quote flow (docs/TESTBOTS.md).",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "viem": "2.55.8"
+  }
+}

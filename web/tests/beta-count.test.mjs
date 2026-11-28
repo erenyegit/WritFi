@@ -170,3 +170,16 @@ test("takes the invited wallets from a cohort snapshot and names it", async () =
   assert.match(out, /first position \| 2 \(invited 1, not on the list 1\) \|/);
   assert.match(out, /\| 9 \| `0x2{40}` \| no \|/);
 });
+
+test("internal test wallets are left out of every count and reported apart", async () => {
+  // B is ours: its open position #9 leaves the outside counts and the table.
+  const list = path.join(dir, "internal.txt");
+  writeFileSync(list, `INTERNAL_WRITERS=${B.toLowerCase()}\n`);
+  const out = await count([baseline([A, C, D]), "--internal", list]);
+  assert.match(out, /1 internal test wallets left out/);
+  assert.match(out, /first position \| 1 \(invited 1, not on the list 0\) \|/);
+  assert.match(out, /Outside positions written \| 3 \|/);
+  assert.match(out, /Not expired yet \| 0 \|/);
+  assert.ok(!/\| 9 \| `0x2{40}`/.test(out), "an internal position stays out of the outside table");
+  assert.match(out, /Internal test wallets, not counted above: 1 positions from 1 of 1 wallets \(0 settled, 1 open\)\./);
+});

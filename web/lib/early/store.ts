@@ -4,6 +4,7 @@ import { getAddress, parseEventLogs } from "viem";
 
 import { coreAbi } from "@/lib/abi";
 import { deployment } from "@/lib/deployments";
+import { isInternalWriter } from "@/lib/desk/access";
 import { publicClient } from "@/lib/desk/client";
 import { ARTICLE_POST_ID, BETA_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
 
@@ -105,22 +106,29 @@ async function xStepCredited(q: Query, address: string) {
 /**
  * First sign-in creates the account, which is the first step, and records
  * whose invite link brought the person. Later sign-ins change nothing, so the
- * inviter can never be changed.
+ * inviter can never be changed. One of our test wallets (INTERNAL_WRITERS)
+ * earns its points like anyone, but its account is hidden from the board from
+ * the start and takes no referrer, so it never adds to a user's referrals; an
+ * account it already had is hidden at its next sign-in.
  */
 export async function signIn(wallet: string, ref: string | null) {
   const address = wallet.toLowerCase();
-  const code = ref?.trim().toUpperCase() ?? "";
+  const internal = isInternalWriter(address);
+  const code = internal ? "" : (ref?.trim().toUpperCase() ?? "");
   const db = await getDb();
   await db.tx(async (q) => {
-    if ((await q(`select 1 from early_users where address = $1`, [address])).length) return;
+    if ((await q(`select 1 from early_users where address = $1`, [address])).length) {
+      if (internal) await q(`update early_users set hidden = true where address = $1 and not hidden`, [address]);
+      return;
+    }
     const referrer = isCode(code)
       ? ((await q<{ address: string }>(`select address from early_users where code = $1`, [code]))[0]?.address ?? null)
       : null;
     for (let attempt = 0; ; attempt++) {
       const created = await q(
-        `insert into early_users (address, code, referred_by) values ($1, $2, $3)
+        `insert into early_users (address, code, referred_by, hidden) values ($1, $2, $3, $4)
          on conflict do nothing returning address`,
-        [address, newCode(), referrer],
+        [address, newCode(), referrer, internal],
       );
       if (created.length) break;
       // Either a parallel sign-in created the account, or the code was taken.
@@ -808,6 +816,8 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
       [address],
     );
     if (!me?.referred_by || !me.x_id) return null;
+    // One of our test wallets never counts as anyone's referral: it would add to a user's points.
+    if (isInternalWriter(address)) return null;
     if ((await q(`select 1 from early_referral_rewards where referred = $1`, [address])).length) return null;
     const [inviter] = await q<{ address: string; x_id: string | null; referrals: number }>(
       `select address, x_id, referrals from early_users where address = $1 for update`,
@@ -1006,6 +1016,7 @@ export async function exportAll(): Promise<ExportRow[]> {
     quests: r.quests,
     joinedAt: new Date(r.joined_at).toISOString(),
     hidden: r.hidden,
+    internal: isInternalWriter(r.address),
     xFollowers: r.x_followers,
     xVerified: r.x_verified,
     xCreatedAt: r.x_created_at ? new Date(r.x_created_at).toISOString() : null,

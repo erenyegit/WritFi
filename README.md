@@ -154,9 +154,10 @@ file out; runtime values come from the platform.
   `web/.env.example` is read at runtime, including `BETA_CODE` (the beta link
   that shows the desk pages while `COMING_SOON` is on), `TEST_WRITERS` (short
   test positions for the wallets listed) and the `BETA_*` cohort settings
-  ([docs/BETA-RUNBOOK.md](docs/BETA-RUNBOOK.md)).
+  ([docs/BETA-RUNBOOK.md](docs/BETA-RUNBOOK.md)). `INTERNAL_WRITERS` lists our
+  own test wallets, run by `web/scripts/testbots` ([docs/TESTBOTS.md](docs/TESTBOTS.md)).
 - Tests: `pnpm test` runs the unit tests (the beta's limits, the cohort
-  snapshot, the beta count). `web/tests/integration/beta-access.mjs` checks the beta against a
+  snapshot, the beta count, the test bots' main flow and safeguards). `web/tests/integration/beta-access.mjs` checks the beta against a
   production build on a local fork; its header says how to run it.
 - Evidence: `node web/scripts/verify-run.mjs <tx hash> ...` reads openings and
   settlements from GIWA Sepolia with no key: what the writer locked, was paid

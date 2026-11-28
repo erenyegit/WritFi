@@ -169,7 +169,7 @@ export default function EarlyAdminPage() {
                     className={`border-t border-paper-line ${r.hidden ? "text-ink-300" : ""}`}
                   >
                     <td className="num px-4 py-3 text-ink-400">
-                      {r.rank ?? "held"}
+                      {r.rank ?? (r.internal ? "internal" : "held")}
                     </td>
                     <td className="px-4 py-3">
                       <a
@@ -440,6 +440,7 @@ function download(rows: ExportRow[]) {
     "steps",
     "joined_at",
     "held",
+    "internal",
   ];
   const lines = rows.map((r) =>
     [
@@ -459,6 +460,7 @@ function download(rows: ExportRow[]) {
       r.quests,
       r.joinedAt,
       r.hidden ? "yes" : "",
+      r.internal ? "yes" : "",
     ]
       .map(cell)
       .join(","),
