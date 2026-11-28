@@ -13,6 +13,7 @@ export type QuestId =
   | "read_options_rewritten"
   | "beta_announcement"
   | "final_wave"
+  | "explain_option"
   | "testnet";
 
 /** Where a step is done: on Writ itself, on X, or on the desk on GIWA Sepolia. The board lists the steps in these groups. */
@@ -32,6 +33,8 @@ export interface Quest {
   points: number;
   /** Marked New on its card until it is done. */
   isNew?: boolean;
+  /** A contest's prizes, shown in place of points: it credits nothing itself (contest.ts). */
+  prize?: string;
 }
 
 export const QUESTS: readonly Quest[] = [
@@ -93,6 +96,15 @@ export const QUESTS: readonly Quest[] = [
     body: "200 more from the leaderboard are in: our last early wave before public launch. Like, repost and reply to our announcement on X.",
     points: 50,
     isNew: true,
+  },
+  {
+    id: "explain_option",
+    group: "social",
+    title: "Explain a BTC option to a friend",
+    body: "Quote our challenge post on X with your own explanation and your invite link, then send us the link to your quote post.",
+    points: 0,
+    isNew: true,
+    prize: "Top 10 earn WP · Top 5 also share 300 USDC",
   },
   {
     id: "testnet",
@@ -182,15 +194,24 @@ export interface OpenSteps {
    * (EARLY_FINAL_WAVE_POST). Until then its step is not listed (listedQuests) and cannot be done.
    */
   finalWavePost: string | null;
+  /** The X contest, once its challenge post is set in /early/admin; null until then. */
+  contest: { post: string; closesAt: string | null; open: boolean } | null;
 }
 
 /**
  * The steps the pass lists. The final wave's step waits, unlisted, until the
- * server has its post (EARLY_FINAL_WAVE_POST), so it does not show before its
- * announcement does; a wallet that has it done keeps it listed.
+ * server has its post (EARLY_FINAL_WAVE_POST), and the X contest until its
+ * challenge post is set in /early/admin, so neither shows before its post does;
+ * a wallet that has one done keeps it listed.
  */
 export function listedQuests(open: OpenSteps, done: readonly string[]): readonly Quest[] {
-  return QUESTS.filter((q) => q.id !== "final_wave" || !!open.finalWavePost || done.includes(q.id));
+  return QUESTS.filter((q) => {
+    if (done.includes(q.id)) return true;
+    if (q.id === "final_wave") return !!open.finalWavePost;
+    // The contest shows once its challenge post is set, and stays (closed) after it closes.
+    if (q.id === "explain_option") return !!open.contest;
+    return true;
+  });
 }
 
 export function isStepOpen(id: QuestId, open: OpenSteps) {
@@ -201,6 +222,8 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   // The like is read by signing in to X; the repost and the reply are found with the site's own X keys.
   if (id === "beta_announcement") return open.connect && open.post;
   if (id === "final_wave") return open.connect && open.post && !!open.finalWavePost;
+  // An entry needs a linked X account; nothing is read from X.
+  if (id === "explain_option") return open.connect && !!open.contest?.open;
   return true;
 }
 

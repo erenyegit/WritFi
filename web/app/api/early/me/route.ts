@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { errorResponse, noStore } from "@/lib/early/errors";
 import { sessionAddress } from "@/lib/early/session";
 import {
+  contestState,
   finalWavePostId,
   followQuestOpen,
   getAccount,
@@ -20,6 +21,8 @@ export async function GET(req: NextRequest) {
     const address = sessionAddress(req);
     const account = address ? await getAccount(address) : null;
     const finalWave = finalWavePostId();
+    // The contest's settings live in the database: none while it is not reachable, which shows no contest.
+    const contest = await contestState().catch(() => null);
     return NextResponse.json(
       {
         account,
@@ -28,6 +31,7 @@ export async function GET(req: NextRequest) {
         postOpen: postQuestOpen(),
         xConnect: xConnectOpen(),
         finalWavePost: finalWave ? `${X_URL}/status/${finalWave}` : null,
+        contest: contest?.post ? contest : null,
       },
       { headers: noStore },
     );
