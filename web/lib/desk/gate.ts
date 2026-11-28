@@ -1,19 +1,22 @@
 /**
  * The one check every quote path runs before anything is signed or asked of
  * another maker: who is asking (the session, see access.ts) and what they may
- * be quoted (assertListed). For the beta cohort it then prices the quote,
- * checks it against the wallet's limit and the maker's book (admission.ts), and
- * signs it with the nonce admission picked. /api/quote and /api/rfq both go
- * through quoteFor, so the RFQ never fans out a request this server would not
- * sign itself.
+ * be quoted (assertListed). For the beta cohort and, once the site is public,
+ * for everyone, it then prices the quote, holds it against the maker's book
+ * (admission.ts), and signs it with the nonce admission picked. The capacity is
+ * one pool for every held quote, so two writers are never quoted the same room;
+ * the cohort's wallet limit is checked on top, the public has none. /api/quote
+ * and /api/rfq both go through quoteFor, so the RFQ never fans out a request
+ * this server would not sign itself.
  *
- * Cohort quotes come from this desk's maker only. The wallet limit rests on
- * its nonces and the capacity on its book; an outside maker's quote would carry
- * a nonce of its own, outside both.
+ * Held quotes come from this desk's maker only. The capacity rests on its book
+ * and the wallet limit on its nonces; an outside maker's quote would carry a
+ * nonce of its own, outside both. Outside makers (MAKER_ENDPOINTS) are asked
+ * for the team's quotes only.
  *
- * Fails closed: when the chain cannot be read to check the cohort's limits, or
- * the process has only just started, no cohort quote is made and the writer is
- * told to try again.
+ * Fails closed: when the chain cannot be read to check the book, or the process
+ * has only just started, no held quote is made and the writer is told to try
+ * again.
  */
 
 import type { NextRequest } from "next/server";
@@ -46,12 +49,13 @@ const startedAt = Math.floor(Date.now() / 1000 - process.uptime());
 const CLOCK_SLACK_S = 5;
 
 /**
- * Cohort quotes wait until the chain is past this time. Quotes signed before a
- * restart are not in this process's memory, so nothing here would count them;
- * every one of them runs out within one quote lifetime of the restart, the
- * longer of the two lifetimes (see config.ts).
+ * Held quotes (the cohort's, and the public's once the site is public) wait
+ * until the chain is past this time. Quotes signed before a restart are not in
+ * this process's memory, so nothing here would count them; every one of them
+ * runs out within one quote lifetime of the restart, the longer of the two
+ * lifetimes (see config.ts).
  */
-export const cohortQuotesFrom = () =>
+export const heldQuotesFrom = () =>
   startedAt + Math.max(deskConfig.quoteTtlSec, deskConfig.testQuoteTtlSec) + CLOCK_SLACK_S;
 
 /** The signed-in wallet, or null. A deployment without SESSION_SECRET has no sessions. */
@@ -72,23 +76,26 @@ const core = { abi: coreAbi, address: deskConfig.coreAddress } as const;
 const VIEW_CACHE_MS = 3_000;
 const viewCache = new Map<string, { at: number; value: Promise<View> }>();
 
-function viewFor(writer: `0x${string}`) {
-  const hit = viewCache.get(writer);
+function viewFor(writer: `0x${string}`, withPositions: boolean) {
+  const key = `${writer}|${withPositions ? 1 : 0}`;
+  const hit = viewCache.get(key);
   if (hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
   if (viewCache.size > 5_000) viewCache.clear();
-  const value = readView(writer);
-  viewCache.set(writer, { at: Date.now(), value });
+  const value = readView(writer, withPositions);
+  viewCache.set(key, { at: Date.now(), value });
   value.catch(() => {
-    if (viewCache.get(writer)?.value === value) viewCache.delete(writer);
+    if (viewCache.get(key)?.value === value) viewCache.delete(key);
   });
   return value;
 }
 
 /**
  * What a check needs, all read at one block: its timestamp, the maker's free
- * book, the writer's open positions, and which of the writer's slot nonces are used.
+ * book, which of the writer's slot nonces are used, and, for a wallet limit,
+ * the writer's open positions. Without a wallet limit they are not read, so a
+ * wallet with many positions costs no more to quote.
  */
-async function readView(writer: `0x${string}`): Promise<View> {
+async function readView(writer: `0x${string}`, withPositions: boolean): Promise<View> {
   const slots = noncesOf(writer);
   try {
     const block = await publicClient.getBlock();
@@ -114,7 +121,7 @@ async function readView(writer: `0x${string}`): Promise<View> {
           })
         : Promise.resolve([] as boolean[]),
     ]);
-    const positions = ids.length
+    const positions = withPositions && ids.length
       ? await publicClient.multicall({
           allowFailure: false,
           blockNumber,
@@ -134,12 +141,15 @@ async function readView(writer: `0x${string}`): Promise<View> {
 }
 
 /**
- * A cohort quote: priced first, so the hold carries the real premium; checked
- * and held in one step; then signed with the nonce the check picked.
+ * A held quote, the cohort's or the public's: priced first, so the hold carries
+ * the real premium; checked against the maker's capacity (and, for the cohort,
+ * the wallet's limit) and held in one step; then signed with the nonce the
+ * check picked.
  */
-async function cohortQuote(q: QuoteRequest, spot: number): Promise<SignedQuote> {
+async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public"): Promise<SignedQuote> {
   const writer = q.writer.toLowerCase() as `0x${string}`;
-  const [view, priced] = await Promise.allSettled([viewFor(writer), priceQuote(q, spot, undefined, "cohort")]);
+  const walletLimit = tier === "cohort";
+  const [view, priced] = await Promise.allSettled([viewFor(writer, walletLimit), priceQuote(q, spot, undefined, tier)]);
   // A quote the maker would refuse anyway says why: that is the writer's next
   // step. Otherwise an unreadable chain is the reason, whatever else failed with it.
   if (priced.status === "rejected" && priced.reason instanceof QuoteError) throw priced.reason;
@@ -147,10 +157,10 @@ async function cohortQuote(q: QuoteRequest, spot: number): Promise<SignedQuote> 
     throw view.reason instanceof LimitsUnavailable ? view.reason : new LimitsUnavailable(String(view.reason));
   }
   if (priced.status === "rejected") throw priced.reason;
-  const from = cohortQuotesFrom();
+  const from = heldQuotesFrom();
   if (view.value.at < from) {
     throw new LimitsUnavailable(
-      `just started: the chain is at ${view.value.at}, cohort quotes from ${from}, once quotes signed before the restart have run out`,
+      `just started: the chain is at ${view.value.at}, held quotes from ${from}, once quotes signed before the restart have run out`,
     );
   }
 
@@ -166,7 +176,9 @@ async function cohortQuote(q: QuoteRequest, spot: number): Promise<SignedQuote> 
       deadline: Number(terms.quoteDeadline),
     },
     view.value,
-    { floorUsdc: limits.floorUsdc, floorBtc: limits.floorBtc, maxOpen: limits.maxOpen },
+    // The floors keep room for the team and for assignment, for every held quote;
+    // the wallet limit is the cohort's only. The public has none, by decision.
+    { floorUsdc: limits.floorUsdc, floorBtc: limits.floorBtc, maxOpen: walletLimit ? limits.maxOpen : undefined },
     Date.now(),
     randomNonce,
   );
@@ -179,9 +191,10 @@ async function cohortQuote(q: QuoteRequest, spot: number): Promise<SignedQuote> 
 }
 
 /**
- * The answer to a quote request on either route: refused; for the cohort, a
- * quote within the beta's limits from this desk's maker; otherwise this desk's
- * quote, or on the RFQ the best of every maker's.
+ * The answer to a quote request on either route: refused; for the cohort and
+ * the public, a quote held against this desk's maker's capacity (the cohort's
+ * within its wallet limit too); for the team, this desk's quote, or on the RFQ
+ * the best of every maker's.
  */
 export async function quoteFor(
   req: NextRequest,
@@ -191,8 +204,8 @@ export async function quoteFor(
 ): Promise<SignedQuote | RfqResult> {
   const tier = resolveTier(signedIn(req), q.writer);
   assertListed(q, spot, Math.floor(Date.now() / 1000), tier);
-  if (tier === "cohort") {
-    const signed = await cohortQuote(q, spot);
+  if (tier === "cohort" || tier === "public") {
+    const signed = await heldQuote(q, spot, tier);
     return via === "rfq" ? { ...signed, competingBids: 1, makersAsked: 1 } : signed;
   }
   return via === "rfq" ? requestForQuote(q, spot, tier) : buildSignedQuote(q, spot, undefined, tier);
@@ -214,7 +227,7 @@ export function quoteFailure(err: unknown, fallback: string) {
   if (err instanceof LimitsUnavailable || err instanceof StaleView) {
     console.error("[gate] limits unavailable:", err.message);
     return NextResponse.json(
-      { error: "We could not check the beta's limits just now. Try again in a moment.", code: "limits_unavailable" },
+      { error: "We could not check the desk's capacity just now. Try again in a moment.", code: "limits_unavailable" },
       { status: 503, headers: noStore },
     );
   }

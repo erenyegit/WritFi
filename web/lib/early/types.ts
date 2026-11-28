@@ -32,8 +32,9 @@ export interface Account {
   gifts: number;
   /** Positions on the desk counted for Writ Points (tradePoints.ts). */
   trades: {
+    /** Positions counted, those past a day's limit included. */
     counted: number;
-    /** WP beyond the first-position step: EXTRA_POSITION_WP for each position after the first. */
+    /** WP beyond the first-position step: EXTRA_POSITION_WP for each credited position after the first. */
     extra: number;
   };
 }

@@ -262,6 +262,64 @@ same task every two minutes as well:
 Until that task exists, the product text keeps telling people to settle from
 Portfolio after the fixing, which always works.
 
+## Going public
+
+`COMING_SOON` is a build setting. Unsetting it (or setting anything but
+`true`) and redeploying makes the site public. What changes:
+
+- `/` is the landing page instead of the splash. Earn and Portfolio are open to
+  everyone, and the pages may be indexed.
+- Quotes go to any wallet, with no Early access sign-in: the `public` tier,
+  from this desk's maker only (outside makers in `MAKER_ENDPOINTS` are asked
+  for the team's quotes only).
+- **Capacity.** Every public quote is held against the maker's book like a
+  cohort quote (admission.ts): one pool for all held quotes, kept until each
+  quote's deadline, so two writers are never quoted the same room. The floors
+  (`BETA_FLOOR_USDC`, `BETA_FLOOR_BTC`) still keep room for the team and for
+  assignment. As in the beta, held quotes wait about a minute after every
+  restart (`beta.quotesFrom` on `/api/health`).
+- **No limits on Friday fixings, by decision.** The public has no size cap and
+  no per-wallet limit of this desk's on the Friday fixings: one wallet may write
+  as large and as many as the maker's capacity and the contract allow. The
+  cohort's limits (`BETA_MAX_QTY_BTC`, `BETA_MAX_OPEN`) are not applied to it.
+  This was decided on 2026-11-28, with the risk below in view.
+- **Short tests** are open to every wallet, out of the money, up to
+  `TEST_MAX_QTY_BTC` each, on GIWA Sepolia only, and on shared slots: the
+  quarter hours, UTC (testSlots.ts). The server refuses any other time, so a
+  different minute sent to the API gets no quote. One slot's positions settle
+  together. `PUBLIC_SHORT_TESTS=off` (runtime, no rebuild) stops them for the
+  public; the team keeps its own, on any minute.
+- **Writ Points.** The first position is still the 200 WP step, and every extra
+  position +50 WP, for up to 10 a UTC day per wallet, by the day each position
+  is counted (checked: right after the opening, when Early access opens, or on
+  Check my wallet), not the day it was opened. Past that a position is counted
+  with no WP, and never earns later.
+- Early access says the desk is open to everyone, and shows how to start.
+
+Before turning it off:
+
+1. **Maker.** With no size cap on Friday fixings, and the test BTC faucet giving
+   1 BTC every 8 hours, one covered call of about 0.07 BTC can reserve all of
+   today's free USDC until its fixing. The capacity check refuses whatever does
+   not fit, so nothing is oversold, but everyone else is then told the desk is
+   at capacity. Fund the maker for launch-day traffic (`depositMakerUsdc`, and
+   BTC for puts), and watch `maker.usdcFree` and `maker.btcFree` on
+   `/api/health` (`LOW_LIQUIDITY_*`).
+2. **Keeper.** Each due slot is one Pyth update and a `settleMany` per 40
+   positions. Top up the keeper's GIWA Sepolia ETH and watch `LOW_KEEPER_WEI` on
+   `/api/health`.
+3. **X.** More people means more paid X calls: Sign in with X, like checks and
+   searches. Check the spending alerts on the X developer app.
+4. Deploy as Deploying during the beta says, with `COMING_SOON` unset as a
+   build variable.
+
+Before the announcement, check on the live site: the public pages, a first
+opening from a wallet outside the cohort, and its settlement by the keeper on
+Pyth's price.
+
+To go back, set `COMING_SOON=true` and redeploy: the cohort gate and the beta
+limits apply again, and positions already open still settle.
+
 ## Measuring
 
 ```bash

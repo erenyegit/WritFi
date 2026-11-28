@@ -166,3 +166,40 @@ test("a read too old is refused, and a quote is forgotten only once no accepted 
   assert.equal(noncesOf(W("e"), NOW + (21 + FORGET_AFTER_S) * 1000).length, 0);
   assert.ok(FORGET_AFTER_S > MAX_VIEW_AGE_S);
 });
+
+// ------------------------------------------------------------- no wallet limit (the public)
+
+// The public's quotes are held against the same capacity, with no wallet limit.
+const open = (over = {}) => {
+  const { maxOpen, ...rest } = limits(over);
+  return rest;
+};
+
+test("without a wallet limit, two writers are not quoted the same room", () => {
+  // 750 USDC above the floor: one 600 USDC call fits, a second one does not.
+  go(call(W("a"), "C", 590, 10), view(), open());
+  assert.throws(() => go(call(W("b"), "C", 590, 10), view(), open()), refused("capacity"));
+});
+
+test("without a wallet limit, one wallet holds several questions until the capacity runs out, not a wallet limit", () => {
+  const w = W("a");
+  // 0.95 BTC above the floor: three puts of 0.3 fit, a fourth does not.
+  const nonces = ["A", "B", "C"].map((t) => go(put(w, t, 0.3, 0.01), view({ writerOpen: 5 }), open()).nonce);
+  assert.equal(new Set(nonces).size, 3, "each question has a slot of its own");
+  assert.throws(() => go(put(w, "D", 0.3, 0.01), view({ writerOpen: 5 }), open()), refused("capacity"));
+});
+
+test("without a wallet limit, a refreshed question stays on its slot and is held once", () => {
+  const w = W("a");
+  const nonces = [0, 1, 2].map(
+    (i) => go(call(w, "C", 590, 10, T + 20 + i), view({ at: T + i }), open(), NOW + i * 1000).nonce,
+  );
+  assert.equal(new Set(nonces).size, 1);
+  // Held once: 600 of the 750 above the floor, so a 140 USDC call from someone else still fits.
+  go(call(W("b"), "C", 130, 10, T + 22), view({ at: T + 2 }), open(), NOW + 2000);
+});
+
+test("the cohort's and the public's quotes share one capacity", () => {
+  go(call(W("a"), "C", 590, 10), view(), limits({ maxOpen: 1 }));
+  assert.throws(() => go(call(W("b"), "C", 590, 10), view(), open()), refused("capacity"));
+});

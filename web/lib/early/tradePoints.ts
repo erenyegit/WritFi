@@ -1,10 +1,12 @@
 /**
- * Writ Points for positions written on the desk during the beta. The first
- * position is the "Write your first option" step (its 200 WP, quests.ts); every
- * position after it adds EXTRA_POSITION_WP, puts and calls alike. A position
- * counts once, by chain, contract and position id (early_trades), so these
- * numbers follow from how many positions are counted, never from how often
- * anyone asked.
+ * Writ Points for positions written on the desk. The first position is the
+ * "Write your first option" step (its 200 WP, quests.ts); every position after
+ * it adds EXTRA_POSITION_WP, puts and calls alike, for up to
+ * EXTRA_POSITIONS_PER_DAY of them a UTC day (by the day each one is counted).
+ * Past that a position is still counted, as not credited, and never brings WP
+ * later. A position counts once, by chain, contract and position id
+ * (early_trades), so these numbers follow from how many positions are counted,
+ * never from how often anyone asked.
  *
  * No imports on purpose: the tests run this file directly, database part
  * included (tests/trade-count.test.mjs runs it on PGlite).
@@ -12,10 +14,13 @@
 
 export const EXTRA_POSITION_WP = 50;
 
-/** WP beyond the first-position step for a wallet with `counted` positions. */
-export const extraTradePoints = (counted: number) => EXTRA_POSITION_WP * Math.max(0, counted - 1);
+/** Extra positions a wallet is credited for in one UTC day; the rest are counted with no WP. */
+export const EXTRA_POSITIONS_PER_DAY = 10;
 
-/** What counting `added` more positions, on top of `before` already counted, adds. */
+/** WP beyond the first-position step for a wallet with `credited` positions credited. */
+export const extraTradePoints = (credited: number) => EXTRA_POSITION_WP * Math.max(0, credited - 1);
+
+/** What crediting `added` more positions, on top of `before` already credited, adds. */
 export const extraTradeDelta = (before: number, added: number) =>
   extraTradePoints(before + added) - extraTradePoints(before);
 
@@ -36,7 +41,13 @@ export const TRADE_SCHEMA = [
     primary key (chain_id, contract, position)
   )`,
   `create index if not exists early_trades_address on early_trades (address)`,
+  // false: counted past the day's EXTRA_POSITIONS_PER_DAY, with no WP. Rows from
+  // before the daily limit were all credited, which the default keeps.
+  `alter table early_trades add column if not exists credited boolean not null default true`,
 ];
+
+/** 00:00 UTC today, on the database's clock, the same one counted_at is set with. */
+const DAY_START = `(date_trunc('day', now() at time zone 'utc') at time zone 'utc')`;
 
 type Q = <T extends Record<string, unknown> = Record<string, unknown>>(text: string, params?: unknown[]) => Promise<T[]>;
 
@@ -47,6 +58,8 @@ export interface TradeCount {
   added: { position: string; points: number }[];
   /** WP this call added in all, the first-position step's included. */
   points: number;
+  /** Of the positions this call counted, those past the day's EXTRA_POSITIONS_PER_DAY, with no WP. */
+  capped: number;
 }
 
 /**
@@ -59,7 +72,9 @@ export interface TradeCount {
  * `firstStep` credits the first-position step once and returns the WP it
  * added (0 when it was already credited, as for a wallet that took it before
  * positions were counted here). Of the positions counted now, the wallet's
- * first ever brings that step; every other brings EXTRA_POSITION_WP.
+ * first ever brings that step; every other brings EXTRA_POSITION_WP while the
+ * wallet has fewer than EXTRA_POSITIONS_PER_DAY extra positions credited today
+ * (UTC, by the database's clock), and nothing after that.
  */
 export async function countTrades(
   q: Q,
@@ -80,15 +95,33 @@ export async function countTrades(
   if (!me) throw new Error("no early access account for this wallet");
 
   const ids = [...new Set(input.ids)].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
-  const added: string[] = [];
+  // What the wallet has so far, and its extra positions credited today: the
+  // credited rows counted since 00:00 UTC, less the first-position step's own
+  // row when that was counted today too.
+  const [had] = await q<{ before: number; extra_today: number }>(
+    `select count(*)::int as before,
+            (count(*) filter (where credited and counted_at >= ${DAY_START}))::int
+              - (case when min(counted_at) >= ${DAY_START} then 1 else 0 end) as extra_today
+       from early_trades where address = $1 and chain_id = $2 and contract = $3`,
+    [address, chainId, contract],
+  );
+  const before = had?.before ?? 0;
+  let extraLeft = Math.max(0, EXTRA_POSITIONS_PER_DAY - (had?.extra_today ?? 0));
+
+  const added: { position: string; first: boolean; credited: boolean }[] = [];
   for (const id of ids) {
+    const first = before + added.length === 0;
+    const credited = first || extraLeft > 0;
     const fromTx = input.tx && input.tx.ids.includes(id) ? input.tx.hash : null;
     const rows = await q(
-      `insert into early_trades (chain_id, contract, position, address, tx_hash) values ($1, $2, $3, $4, $5)
+      `insert into early_trades (chain_id, contract, position, address, tx_hash, credited)
+       values ($1, $2, $3, $4, $5, $6)
        on conflict do nothing returning position`,
-      [chainId, contract, id, address, fromTx],
+      [chainId, contract, id, address, fromTx, credited],
     );
-    if (rows.length) added.push(id);
+    if (!rows.length) continue;
+    if (!first && credited) extraLeft--;
+    added.push({ position: id, first, credited });
   }
 
   const mine = await q<{ position: string }>(
@@ -97,14 +130,14 @@ export async function countTrades(
     [address, chainId, contract],
   );
   const counted = mine.length;
-  const before = counted - added.length;
   const step = counted > 0 ? await input.firstStep(q, mine[0].position) : 0;
-  const extra = extraTradeDelta(before, added.length);
+  const extra = EXTRA_POSITION_WP * added.filter((a) => !a.first && a.credited).length;
   if (extra > 0) await q(`update early_users set points = points + $2 where address = $1`, [address, extra]);
 
   return {
     counted,
-    added: added.map((position, i) => ({ position, points: before + i === 0 ? step : EXTRA_POSITION_WP })),
+    added: added.map((a) => ({ position: a.position, points: a.first ? step : a.credited ? EXTRA_POSITION_WP : 0 })),
     points: step + extra,
+    capped: added.filter((a) => !a.credited).length,
   };
 }

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { AccountPanel } from "@/components/early/AccountPanel";
-import { BetaHero, BetaPanel, betaLive, betaOnlyFor, useBetaStatus } from "@/components/early/BetaPanel";
+import { BetaHero, BetaPanel, betaLive, betaOnlyFor, PublicHero, useBetaStatus } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
@@ -90,9 +90,14 @@ const X_NOTICES: Record<string, XNotice> = {
   announcefailed: { text: "We could not check X just now. Try again in a minute.", tone: "error" },
 };
 
+/** The site is public (COMING_SOON off, fixed at build): the desk is open to every wallet. */
+const PUBLIC_SITE = process.env.COMING_SOON !== "true";
+
 const RULES = [
   "Points measure early participation. They are not a token, have no cash value, and do not promise one.",
-  "We pick the first Writ Fi users from this board, and we review the accounts at the top before we do.",
+  PUBLIC_SITE
+    ? "We review the accounts at the top of the board."
+    : "We pick the first Writ Fi users from this board, and we review the accounts at the top before we do.",
   "One wallet and one X account per person. Duplicate or automated accounts are taken off the board.",
   "A friend counts once they join with your link and connect an X account at least 30 days old. Base referral WP applies to your first 10 qualified referrals; Signal Bonuses have no limit.",
 ];
@@ -151,6 +156,8 @@ export default function EarlyAccessPage() {
           <div className="eyebrow">Early access</div>
           {betaLive(beta) ? (
             <BetaHero />
+          ) : PUBLIC_SITE ? (
+            <PublicHero />
           ) : (
             <>
               <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Earn your place in Writ Fi.</h1>

@@ -193,8 +193,9 @@ export async function getAccount(wallet: string): Promise<Account | null> {
         order by created_at desc limit 5`,
       [address],
     ),
-    db.query<{ counted: number }>(
-      `select count(*)::int as counted from early_trades where address = $1 and chain_id = $2 and contract = $3`,
+    db.query<{ counted: number; credited: number }>(
+      `select count(*)::int as counted, (count(*) filter (where credited))::int as credited
+         from early_trades where address = $1 and chain_id = $2 and contract = $3`,
       [address, deployment.chainId, deployment.core.toLowerCase()],
     ),
     db.query<{ points: number }>(
@@ -214,7 +215,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     done: quests.map((r) => r.quest),
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
-    trades: { counted: trades.counted, extra: extraTradePoints(trades.counted) },
+    trades: { counted: trades.counted, extra: extraTradePoints(trades.credited) },
     gifts: gifts.points,
   };
 }

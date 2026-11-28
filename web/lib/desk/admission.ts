@@ -1,6 +1,10 @@
 /**
- * Per-wallet and capacity limits for the controlled beta, kept between signing
- * a quote and seeing its position on chain.
+ * The maker's capacity, shared by every quote held against its book, and the
+ * beta's per-wallet limit, kept between signing a quote and seeing its position
+ * on chain. The two are separate: the capacity check covers every held quote
+ * (the cohort's and, once the site is public, everyone's), so two writers are
+ * never quoted the same room; the wallet limit applies only when one is given
+ * (the cohort's maxOpen).
  *
  * A signed quote stays usable until its deadline, whatever this server does
  * afterwards, and an open ticket asks for a new one every few seconds. So the
@@ -64,8 +68,12 @@ export interface Limits {
   /** Never quote the maker below these. */
   floorUsdc: bigint;
   floorBtc: bigint;
-  /** Open positions plus live slots one wallet may have. */
-  maxOpen: number;
+  /**
+   * Open positions plus live slots one wallet may have: the cohort's limit.
+   * Without it (the public) only the capacity is checked: a refresh of the same
+   * question stays on its slot, and a new question gets a slot of its own.
+   */
+  maxOpen?: number;
 }
 
 export interface Admission {
@@ -188,19 +196,25 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   }
 
   // Which nonce: the one this question was quoted on; else a slot of its own
-  // while the wallet has room for one; else, at the limit, the latest slot.
+  // while the wallet has room for one (always, without a wallet limit); else,
+  // at the limit, the latest slot.
   const ours = mine.filter((m) => m.slot.maker === maker);
   const same = ours.find((m) => m.slot.entries.some((e) => e.ticket === ask.ticket && e.deadline >= view.at));
-  const count = view.writerOpen + mine.length;
   let pick: { slot: Slot; need: Need } | undefined;
-  if (count < limits.maxOpen) {
+  if (limits.maxOpen === undefined) {
     pick = same;
-  } else if (count === limits.maxOpen) {
-    const latest = (m: { slot: Slot }) => Math.max(...m.slot.entries.map((e) => e.deadline));
-    pick = same ?? ours.reduce<(typeof ours)[number] | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
-    if (!pick) throw walletLimit(limits.maxOpen);
   } else {
-    throw walletLimit(limits.maxOpen);
+    const count = view.writerOpen + mine.length;
+    if (count < limits.maxOpen) {
+      pick = same;
+    } else if (count === limits.maxOpen) {
+      const latest = (m: { slot: Slot }) => Math.max(...m.slot.entries.map((e) => e.deadline));
+      pick =
+        same ?? ours.reduce<(typeof ours)[number] | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
+      if (!pick) throw walletLimit(limits.maxOpen);
+    } else {
+      throw walletLimit(limits.maxOpen);
+    }
   }
 
   // The slot holds the larger of what it held and what this quote needs.
@@ -209,7 +223,7 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   const usdcHeld = heldUsdc - before.usdc + max(before.usdc, ask.usdc);
   if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < limits.floorUsdc) {
     throw new AdmissionRefused(
-      "The beta is at its capacity for this side right now. Try again in a few minutes, or try the other side.",
+      "The desk is at its capacity for this side right now. Try again in a few minutes, or try the other side.",
       "capacity",
     );
   }
