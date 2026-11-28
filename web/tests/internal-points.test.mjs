@@ -21,7 +21,8 @@ const USER = w("11"); // a user, as before
 const OURS = w("22"); // one of our test wallets
 const LATE = w("44"); // joined as a user through USER's link, listed as ours later
 const OTHER = w("55"); // a user who came through USER's link
-const POSITIONS = { [USER]: [101n, 102n], [OURS]: [201n, 202n] };
+const EARLY = w("66"); // ours, signed in before INTERNAL_WRITERS listed it
+const POSITIONS = { [USER]: [101n, 102n], [OURS]: [201n, 202n], [EARLY]: [301n] };
 const OLD_X = (id) => ({ id, username: `u${id}`, followers: 600, createdAt: "2020-01-01T00:00:00.000Z", verified: false });
 
 const abi = parseAbi(["function getWriterPositionIds(address writer) view returns (uint256[])"]);
@@ -111,4 +112,16 @@ test("ours never adds to a user's referrals, and a user's referral pays as befor
   await store.signIn(OTHER, userCode);
   assert.equal(await store.linkX(OTHER, OLD_X("9003")), "qualified");
   assert.equal(await pointsOf(USER), before + 170);
+});
+
+test("ours whose account was made before it was listed is hidden when its positions are next counted", async () => {
+  await store.signIn(EARLY, null);
+  assert.equal((await rowOf(EARLY)).hidden, false, "a user's account, as far as the server knew");
+  const total = (await store.leaderboard(10)).total;
+  process.env.INTERNAL_WRITERS = `${OURS},${LATE},${EARLY}`;
+  // While its session lasts the bot does not sign in again; it counts its positions at every start and after every write.
+  assert.equal((await store.syncTrades(EARLY)).counted, 1);
+  const row = await rowOf(EARLY);
+  assert.deepEqual([row.hidden, row.rank], [true, null]);
+  assert.equal((await store.leaderboard(10)).total, total - 1, "and off the board's count");
 });

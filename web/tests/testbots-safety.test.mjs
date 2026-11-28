@@ -6,7 +6,9 @@
 // cut short by a crash. No chain, no network.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -15,6 +17,7 @@ import { createCapacity, makerNeed } from "../scripts/testbots/lib/capacity.mjs"
 import { openJournal } from "../scripts/testbots/lib/journal.mjs";
 import { isLive, STALE_AFTER_MS, takeLock } from "../scripts/testbots/lib/lock.mjs";
 import { DEADLINE_MARGIN_S, GIVE_UP_AFTER_MS, judgePending, openPending, REBROADCAST_AFTER_MS } from "../scripts/testbots/lib/pending.mjs";
+import { serveStatus } from "../scripts/testbots/lib/status.mjs";
 
 const tmp = (name) => mkdtempSync(path.join(os.tmpdir(), `testbots-${name}-`));
 const USDC = (n) => BigInt(Math.round(n * 1e6));
@@ -235,4 +238,29 @@ test("a journal line cut short by a crash loses nothing written after it", () =>
   assert.deepEqual([...back.positions.keys()].sort(), ["1", "3"]);
   assert.equal(back.positions.get("3").state, "settled");
   assert.equal(back.positions.get("3").openTx, "0x" + "cd".repeat(32));
+});
+
+// ---------------------------------------------------------------- the status page
+
+test("the status page answers a malformed request with 400, and the bot goes on", async () => {
+  const probe = net.createServer().listen(0, "127.0.0.1");
+  await once(probe, "listening");
+  const { port } = probe.address();
+  probe.close();
+  const server = serveStatus({ host: "127.0.0.1", port, token: "t0k", snapshot: () => ({ ok: true }) });
+  await once(server, "listening");
+  // A raw request line, as anyone who can reach the port may send it: new URL() throws on this path.
+  const raw = (target) =>
+    new Promise((resolve, reject) => {
+      const s = net.connect(port, "127.0.0.1", () => s.end(`GET ${target} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n`));
+      let out = "";
+      s.on("data", (d) => (out += d)).on("end", () => resolve(out)).on("error", reject);
+    });
+  try {
+    assert.match(await raw("//x:99999/"), /^HTTP\/1\.1 400/);
+    assert.match(await raw("/status.json"), /^HTTP\/1\.1 401/);
+    assert.match(await raw("/status.json?token=t0k"), /^HTTP\/1\.1 200/);
+  } finally {
+    server.close();
+  }
 });

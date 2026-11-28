@@ -93,25 +93,38 @@ export function serveStatus({ host, port, token, snapshot }) {
   if (!port) return null;
   const local = host === "127.0.0.1" || host === "localhost" || host === "::1";
   if (!local && !token) throw new Error(`The status page on ${host} needs TESTBOTS_STATUS_TOKEN: it would be open to anyone.`);
+  // Whatever a request holds, the page answers it and never takes the bot down with it.
   const server = http.createServer((req, res) => {
-    const u = new URL(req.url, "http://x");
-    const given = u.searchParams.get("token") ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
-    if (token && given !== token) {
-      res.writeHead(401, { "content-type": "text/plain" });
-      return res.end("Add ?token=<TESTBOTS_STATUS_TOKEN>.\n");
+    try {
+      let u;
+      try {
+        u = new URL(req.url, "http://x");
+      } catch {
+        res.writeHead(400, { "content-type": "text/plain" });
+        return res.end("Bad request.\n");
+      }
+      const given = u.searchParams.get("token") ?? (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
+      if (token && given !== token) {
+        res.writeHead(401, { "content-type": "text/plain" });
+        return res.end("Add ?token=<TESTBOTS_STATUS_TOKEN>.\n");
+      }
+      const snap = snapshot();
+      if (u.pathname === "/status.json") {
+        res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+        return res.end(JSON.stringify(snap, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
+      }
+      if (u.pathname !== "/") {
+        res.writeHead(404);
+        return res.end();
+      }
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
+      res.end(page(snap));
+    } catch {
+      if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain" });
+      res.end("The status page failed; the bots run on.\n");
     }
-    const snap = snapshot();
-    if (u.pathname === "/status.json") {
-      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      return res.end(JSON.stringify(snap, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2));
-    }
-    if (u.pathname !== "/") {
-      res.writeHead(404);
-      return res.end();
-    }
-    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
-    res.end(page(snap));
   });
+  server.on("error", (err) => console.error(`status page: ${err.message}; the bots run on without it`));
   server.listen(port, host);
   return server;
 }

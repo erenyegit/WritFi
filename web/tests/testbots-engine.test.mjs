@@ -31,13 +31,13 @@ const KEYS = [
 const tmp = () => mkdtempSync(path.join(os.tmpdir(), "testbots-engine-"));
 
 /** One run of the bot on `dir`'s state: a restart is another start on the same dir. */
-function start(world, site, dir, { index = 0, reserveUsdc = 0, reserveBtc = 0, maxOpen = 30, owns = () => true } = {}) {
+function start(world, site, dir, { index = 0, reserveUsdc = 0, reserveBtc = 0, maxOpen = 30, owns = () => true, dryRun = false } = {}) {
   const wallets = [{ index, account: privateKeyToAccount(KEYS[index]) }];
   const journal = openJournal(dir);
   const pending = openPending(dir);
   const capacity = createCapacity({ reserveUsdc, reserveBtc, maxOpen });
   const engine = createEngine({
-    cfg: { align: 60, reserveUsdc, reserveBtc, maxOpen, dryRun: false, site: "fake", rpc: "fake", receiptWaitMs: 20, staggerMs: 0 },
+    cfg: { align: 60, reserveUsdc, reserveBtc, maxOpen, dryRun, site: "fake", rpc: "fake", receiptWaitMs: 20, staggerMs: 0 },
     wallets,
     pub: world.pub,
     walletFor: world.walletFor,
@@ -179,4 +179,19 @@ test("a lock lost in the middle of a tick stops the send itself", async () => {
   assert.equal(world.sent.length, 0);
   assert.equal(pending.get(me), null);
   assert.equal(engine.stopping, true);
+});
+
+test("a dry run sends nothing: no faucet claim, no approval, no write", async () => {
+  const world = createWorld();
+  const site = createFakeSite(world);
+  const { engine, me } = start(world, site, tmp(), { index: 1, dryRun: true });
+  world.fund(me, { approved: false }); // gas only: a live run claims test BTC first
+  await engine.tick();
+  world.fund(me, { btc: 100_000_000n, approved: false }); // then approves it
+  world.time += 700;
+  await engine.tick();
+  world.fund(me, { btc: 100_000_000n }); // then writes
+  world.time += 700;
+  await engine.tick();
+  assert.equal(world.sent.length, 0);
 });

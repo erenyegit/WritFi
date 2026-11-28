@@ -919,8 +919,13 @@ async function writtenIn(hash: `0x${string}`, address: string): Promise<bigint[]
  * touched.
  */
 export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): Promise<TradeCount> {
-  if (!testnetQuestOpen()) throw new EarlyError("This step opens with the next testnet round.", 409);
   const address = wallet.toLowerCase();
+  // One of our test wallets whose account was made before INTERNAL_WRITERS listed it: hidden here
+  // as well as at sign-in, as the bot counts its positions at every start and after every write.
+  if (isInternalWriter(address)) {
+    await (await getDb()).query(`update early_users set hidden = true where address = $1 and not hidden`, [address]);
+  }
+  if (!testnetQuestOpen()) throw new EarlyError("This step opens with the next testnet round.", 409);
   const db = await getDb();
   if (!(await db.query(`select 1 from early_users where address = $1`, [address])).length) {
     throw new EarlyError("Sign in first.", 401);

@@ -356,6 +356,7 @@ export function createEngine({ cfg, wallets, pub, walletFor, site, journal, pend
    * settles it.
    */
   async function send(b, name, call, extra = {}) {
+    if (cfg.dryRun) throw Object.assign(new Error(`dry run: ${name} not sent`), { step: name, wait: 600 });
     mustOwnLock(name);
     const data = encodeFunctionData({ abi: call.abi, functionName: call.functionName, args: call.args ?? [] });
     const prepared = await step(name, () => b.wallet.prepareTransactionRequest({ account: b.account, to: call.address, data }));

@@ -189,7 +189,7 @@ A second application from this repository, with Dockerfile
 | --- | --- |
 | `TESTBOTS_KEYSTORE_JSON` (secret) | The keystore file's content, as is or base64 |
 | `TESTBOTS_PASSPHRASE` (secret) | Its passphrase |
-| `TESTBOTS_STATUS_TOKEN` (secret) | Any long random string. The page then answers at `/?token=<it>` |
+| `TESTBOTS_STATUS_TOKEN` (secret) | A long random hex string, for example from `openssl rand -hex 32` (a `+` would read as a space in the link). The page then answers at `/?token=<it>` |
 | Persistent storage | A volume at `/data`, for the journal and the sessions |
 | Port | 4100, with a domain only if you want the page from outside |
 
