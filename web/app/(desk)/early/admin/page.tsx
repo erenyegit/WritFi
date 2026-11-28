@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { addressUrl } from "@/lib/addresses";
-import { exportRows, giftPoints, type GiftPlan } from "@/lib/early/client";
+import { contestAdmin, exportRows, giftPoints, setContestAdmin, type ContestAdmin, type GiftPlan } from "@/lib/early/client";
+import { contestCsv, safeHref } from "@/lib/early/entryLink";
 import type { ExportRow } from "@/lib/early/types";
 
 const TOKEN_KEY = "writ:early-admin";
@@ -259,6 +260,8 @@ export default function EarlyAdminPage() {
             accounts are off the public board and listed last.
           </p>
 
+          <ContestPanel token={token.trim()} />
+
           <GiftPanel token={token.trim()} onGiven={() => void load(token.trim())} />
         </>
       )}
@@ -405,6 +408,174 @@ function GiftPanel({ token, onGiven }: { token: string; onGiven: () => void }) {
       )}
     </section>
   );
+}
+
+/**
+ * The contest's planned close, offered when none is set yet: 29 Nov 2026,
+ * 21:00 UTC, which is 30 Nov 2026, 00:00 in Turkey (UTC+3). The field is in
+ * UTC, so midnight in Turkey is entered as 21:00 the day before.
+ */
+const CONTEST_CLOSE_DEFAULT = "2026-11-29T21:00";
+
+/** "2026-11-29T21:00" (UTC) for a datetime field, from an ISO time. */
+const toUtcField = (iso: string | null) => (iso ? new Date(iso).toISOString().slice(0, 16) : CONTEST_CLOSE_DEFAULT);
+const fmtUtc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * The X contest ("Explain a BTC option to a friend"): its challenge post and
+ * closing time, set here with no deploy, and every entry with its X account,
+ * wallet, link and time, with a CSV download. Entries stay as sent.
+ */
+function ContestPanel({ token }: { token: string }) {
+  const [contest, setContest] = useState<ContestAdmin | null>(null);
+  const [post, setPost] = useState("");
+  const [closes, setCloses] = useState(CONTEST_CLOSE_DEFAULT);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saved, setSaved] = useState(false);
+
+  const show = (c: ContestAdmin) => {
+    setContest(c);
+    setPost(c.post ?? "");
+    setCloses(toUtcField(c.closesAt));
+  };
+  const refresh = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      show(await contestAdmin(token));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  useEffect(() => {
+    if (token) void refresh();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token]);
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    setSaved(false);
+    try {
+      show(await setContestAdmin(token, { post: post.trim(), closesAt: closes ? `${closes}:00Z` : "" }));
+      setSaved(true);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const entries = contest?.entries ?? [];
+  return (
+    <section className="mt-14 max-w-4xl border-t border-paper-line pt-10">
+      <div className="eyebrow">Contest</div>
+      <h2 className="display mt-3 text-[26px] leading-tight">Explain a BTC option to a friend</h2>
+      <p className="mt-2 text-[14.5px] leading-relaxed text-ink-500">
+        Paste the challenge post and save; no deploy is needed. Early access pages opened or reloaded after that show
+        the step within ten seconds. A page already open shows it on its next refresh: every 30 seconds once signed in,
+        otherwise when reloaded. It takes entries until the closing time. Leave the post empty to hide it. One entry
+        per wallet and per X account, kept exactly as sent; only http(s) links are clickable.
+      </p>
+      <fieldset disabled={busy} className="contents">
+        <div className="mt-5 grid gap-3 sm:grid-cols-[minmax(0,1fr)_220px]">
+          <label className="text-[13px] text-ink-500">
+            Challenge post on X
+            <input
+              value={post}
+              onChange={(e) => setPost(e.target.value)}
+              placeholder="https://x.com/Writ_Fi/status/…"
+              inputMode="url"
+              className={`${field} font-mono text-[12.5px]`}
+            />
+          </label>
+          <label className="text-[13px] text-ink-500">
+            Closes (UTC)
+            <input type="datetime-local" value={closes} onChange={(e) => setCloses(e.target.value)} className={`${field} num`} />
+          </label>
+        </div>
+      </fieldset>
+      <div className="mt-4 flex flex-wrap items-center gap-2">
+        <button className="btn-ink btn-sm" disabled={busy || !token} onClick={save}>
+          {busy ? "Saving…" : "Save"}
+        </button>
+        <button className="btn-quiet btn-sm" disabled={busy || !token} onClick={refresh}>
+          Refresh entries
+        </button>
+        <button className="btn-quiet btn-sm" disabled={entries.length === 0} onClick={() => downloadEntries(entries)}>
+          Download CSV
+        </button>
+        {saved && <span className="text-[13px] text-good">Saved.</span>}
+      </div>
+      {error && <p className="mt-3 text-[13.5px] text-bad">{error}</p>}
+      {contest && (
+        <p className="mt-3 text-[13.5px] text-ink-500">
+          {contest.post
+            ? contest.open
+              ? `Shown on Early access and taking entries${contest.closesAt ? ` until ${fmtUtc(contest.closesAt)}` : ""}.`
+              : `Shown on Early access, closed${contest.closesAt ? ` since ${fmtUtc(contest.closesAt)}` : ""}.`
+            : "Not shown on Early access: no challenge post yet."}{" "}
+          {entries.length} entr{entries.length === 1 ? "y" : "ies"}.
+        </p>
+      )}
+      {entries.length > 0 && (
+        <div className="sheet mt-4 overflow-x-auto">
+          <table className="w-full min-w-[720px] text-left text-[13px]">
+            <thead>
+              <tr className="border-b border-paper-line text-ink-500">
+                <th className="label px-4 py-3">#</th>
+                <th className="label px-4 py-3">X</th>
+                <th className="label px-4 py-3">Wallet</th>
+                <th className="label px-4 py-3">Quote post</th>
+                <th className="label px-4 py-3">Sent (UTC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {entries.map((e, i) => (
+                <tr key={e.address} className="border-b border-paper-line last:border-0">
+                  <td className="num px-4 py-2.5 text-ink-400">{i + 1}</td>
+                  <td className="px-4 py-2.5">
+                    <a href={`https://x.com/${e.x}`} target="_blank" rel="noopener noreferrer" className="link">
+                      @{e.x}
+                    </a>
+                  </td>
+                  <td className="num px-4 py-2.5">
+                    <a href={addressUrl(e.address)} target="_blank" rel="noopener noreferrer" className="link">
+                      {e.address}
+                    </a>
+                  </td>
+                  <td className="max-w-[280px] px-4 py-2.5">
+                    {safeHref(e.url) ? (
+                      <a href={safeHref(e.url)!} target="_blank" rel="noopener noreferrer" className="link break-all">
+                        {e.url}
+                      </a>
+                    ) : (
+                      // Not a safe http(s) URL: shown as sent, not as a link.
+                      <span className="whitespace-pre-wrap break-all text-ink-700">{e.url}</span>
+                    )}
+                  </td>
+                  <td className="num whitespace-nowrap px-4 py-2.5 text-ink-500">{fmtUtc(e.submittedAt)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function downloadEntries(entries: ContestAdmin["entries"]) {
+  // The text of each entry as sent (entryLink.ts).
+  const blob = new Blob([contestCsv(entries)], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `writ-contest-entries-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
 function Stat({ label, value }: { label: string; value: number }) {

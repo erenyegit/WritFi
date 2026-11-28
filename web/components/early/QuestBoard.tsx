@@ -114,7 +114,8 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
 
         <div className="mx-auto w-[184px] sm:w-auto lg:mt-10">
           <ProgressDial
-            segments={quests.map((q, i) => ({ id: q.id, points: q.points, state: states[i] }))}
+            // A contest credits nothing itself, so it has no arc.
+            segments={quests.flatMap((q, i) => (q.points > 0 ? [{ id: q.id, points: q.points, state: states[i] }] : []))}
             earned={earned}
             total={total}
             caption="Base quests"
@@ -202,6 +203,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
                       inviteUrl={inviteUrl}
                       connect={open.connect}
                       finalWavePost={open.finalWavePost}
+                      contest={open.contest}
                       onAccount={onAccount}
                       auth={auth}
                     />

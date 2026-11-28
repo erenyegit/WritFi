@@ -4,6 +4,7 @@ import path from "node:path";
 import postgres from "postgres";
 
 import { EarlyUnavailable } from "./errors";
+import { CONTEST_SCHEMA } from "./contest";
 import { TRADE_SCHEMA } from "./tradePoints";
 
 /**
@@ -142,6 +143,7 @@ const SCHEMA = [
   // Positions counted for Writ Points: once each, by chain, contract and
   // position id, whoever asks and however often (tradePoints.ts).
   ...TRADE_SCHEMA,
+  ...CONTEST_SCHEMA,
   // Posts read from X once each: who wrote them and which invite codes they carry (see xpost.ts).
   `create table if not exists early_x_posts (
     post_id     text primary key,

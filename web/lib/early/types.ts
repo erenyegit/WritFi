@@ -37,6 +37,8 @@ export interface Account {
     /** WP beyond the first-position step: EXTRA_POSITION_WP for each credited position after the first. */
     extra: number;
   };
+  /** This wallet's entry in the X contest (contest.ts), as sent; null before it sends one. */
+  contest: { url: string; submittedAt: string } | null;
 }
 
 /** One qualified referral as its inviter sees it. */

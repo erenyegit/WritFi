@@ -7,6 +7,16 @@ import { deployment } from "@/lib/deployments";
 import { publicClient } from "@/lib/desk/client";
 import { ARTICLE_POST_ID, BETA_POST_ID, X_HANDLE, X_POST_ID } from "@/lib/site";
 
+import {
+  CONTEST_ID,
+  CONTEST_QUEST,
+  contestEntries,
+  ContestRefused,
+  contestSettings,
+  enterContest,
+  entryOf,
+  setContest,
+} from "./contest";
 import { getDb, type Query } from "./db";
 import { EarlyError } from "./errors";
 import { postIdFromSetting } from "./postLink";
@@ -170,7 +180,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   );
   if (!user) return null;
 
-  const [quests, [standing], [invites], [earned], recent, [trades], [gifts]] = await Promise.all([
+  const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry] = await Promise.all([
     db.query<{ quest: QuestId }>(`select quest from early_quests where address = $1 order by done_at`, [address]),
     db.query<{ rank: number; total: number }>(
       `select
@@ -202,6 +212,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
       `select coalesce(sum(points), 0)::int as points from early_quests where address = $1 and quest like 'gift:%'`,
       [address],
     ),
+    entryOf(db.query, address),
   ]);
 
   return {
@@ -212,11 +223,13 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     total: standing.total,
     referrals: { counted: user.referrals, joined: invites.joined, points: earned.points, recent: recent.map(toSignal) },
     x: user.x_id ? user.x_handle : null,
-    done: quests.map((r) => r.quest),
+    // A contest entry is not a credited step, but the step is done once it is sent.
+    done: [...quests.map((r) => r.quest), ...(entry ? [CONTEST_QUEST as QuestId] : [])],
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
     trades: { counted: trades.counted, extra: extraTradePoints(trades.credited) },
     gifts: gifts.points,
+    contest: entry ? { url: entry.url, submittedAt: entry.submittedAt.toISOString() } : null,
   };
 }
 
@@ -1013,4 +1026,101 @@ export async function exportAll(): Promise<ExportRow[]> {
     referralStatus: r.referral_status,
     referralWp: r.referral_wp,
   }));
+}
+
+// ------------------------------------------------------------------ the X contest (contest.ts)
+
+/** What the page needs to show the contest step: its challenge post, its closing time, whether it takes entries. */
+export interface ContestState {
+  post: string | null;
+  closesAt: string | null;
+  open: boolean;
+}
+
+const CONTEST_CACHE_MS = 10_000;
+let contestCache: { at: number; value: ContestState } | null = null;
+
+/**
+ * The contest as /api/early/me gives it to the page. Each server process keeps
+ * it for up to CONTEST_CACHE_MS, and a save in /early/admin clears its copy, so
+ * a page opened or reloaded after a change shows it within ten seconds, with no
+ * deploy. A page already open reads /api/early/me again only on its 30-second
+ * refresh while signed in (lib/early/client.ts), otherwise when reloaded.
+ */
+export async function contestState(): Promise<ContestState> {
+  if (contestCache && Date.now() - contestCache.at < CONTEST_CACHE_MS) return contestCache.value;
+  const db = await getDb();
+  const s = await contestSettings(db.query);
+  const value = { post: s.postUrl, closesAt: s.closesAt?.toISOString() ?? null, open: s.open };
+  contestCache = { at: Date.now(), value };
+  return value;
+}
+
+const CONTEST_STATUS: Record<string, number> = {
+  not_open: 409,
+  closed: 409,
+  already: 409,
+  x_taken: 409,
+  empty: 422,
+  too_long: 422,
+};
+
+/** A wallet's one entry: its X account must be linked, the link is kept as sent, and nothing replaces it. */
+export async function submitContestEntry(wallet: string, url: unknown) {
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  const [me] = await db.query<{ x_id: string | null; x_handle: string | null }>(
+    `select x_id, x_handle from early_users where address = $1`,
+    [address],
+  );
+  if (!me) throw new EarlyError("Sign in first.", 401);
+  if (!me.x_id || !me.x_handle) throw new EarlyError("Connect your X account first, then send your entry.", 409);
+  try {
+    await db.tx((q) => enterContest(q, { address, xId: me.x_id!, xHandle: me.x_handle!, url }));
+  } catch (err) {
+    if (err instanceof ContestRefused) throw new EarlyError(err.message, CONTEST_STATUS[err.reason] ?? 409);
+    // Two sends at once from one wallet: the key keeps one, and the other says so.
+    if (isUniqueViolation(err)) throw new EarlyError("You have already sent your entry. It cannot be changed.", 409);
+    throw err;
+  }
+}
+
+/** For /early/admin: the settings and every entry, wallets checksummed. */
+export async function contestForAdmin() {
+  const db = await getDb();
+  const [settings, entries] = await Promise.all([contestSettings(db.query), contestEntries(db.query)]);
+  return {
+    id: CONTEST_ID,
+    post: settings.postUrl,
+    closesAt: settings.closesAt?.toISOString() ?? null,
+    open: settings.open,
+    entries: entries.map((e) => ({
+      address: getAddress(e.address),
+      x: e.xHandle,
+      xId: e.xId,
+      url: e.url,
+      submittedAt: e.submittedAt.toISOString(),
+    })),
+  };
+}
+
+/**
+ * From /early/admin: the challenge post (a link naming @Writ_Fi, or its id;
+ * empty hides the step) and the closing time (ISO, UTC).
+ */
+export async function setContestForAdmin(body: { post?: unknown; closesAt?: unknown }) {
+  const raw = typeof body.post === "string" ? body.post.trim() : "";
+  let postUrl: string | null = null;
+  if (raw) {
+    const id = postIdFromSetting(raw, X_HANDLE);
+    if (!id) throw new EarlyError("The challenge post must be a link to one of our posts (x.com/Writ_Fi/status/…), or its id.", 400);
+    postUrl = `https://x.com/${X_HANDLE}/status/${id}`;
+  }
+  const closesRaw = typeof body.closesAt === "string" ? body.closesAt.trim() : "";
+  const closesAt = closesRaw ? new Date(closesRaw) : null;
+  if (closesRaw && Number.isNaN(closesAt!.getTime())) throw new EarlyError("The closing time is not a date.", 400);
+  const db = await getDb();
+  await setContest(db.query, { postUrl, closesAt });
+  contestCache = null;
+  return contestForAdmin();
 }

@@ -74,9 +74,18 @@ interface Me {
   xConnect: boolean;
   /** The final wave's announcement on X, once its link is set on the server. */
   finalWavePost: string | null;
+  /** The X contest, once its challenge post is set in /early/admin. */
+  contest: OpenSteps["contest"];
 }
 
-const CLOSED: OpenSteps = { testnet: false, follow: false, post: false, connect: false, finalWavePost: null };
+const CLOSED: OpenSteps = {
+  testnet: false,
+  follow: false,
+  post: false,
+  connect: false,
+  finalWavePost: null,
+  contest: null,
+};
 
 export function useEarly() {
   const [me, setMe] = useState<Me | null>(null);
@@ -106,6 +115,7 @@ export function useEarly() {
           postOpen: false,
           xConnect: false,
           finalWavePost: null,
+          contest: null,
         });
       });
     loadBoard();
@@ -140,6 +150,7 @@ export function useEarly() {
       postOpen: m?.postOpen ?? false,
       xConnect: m?.xConnect ?? false,
       finalWavePost: m?.finalWavePost ?? null,
+      contest: m?.contest ?? null,
     }));
   }, []);
 
@@ -153,6 +164,7 @@ export function useEarly() {
           post: me.postOpen,
           connect: me.xConnect,
           finalWavePost: me.finalWavePost ?? null,
+          contest: me.contest ?? null,
         }
       : CLOSED,
     board,
@@ -231,6 +243,45 @@ export function useSignIn(onAccount: (a: Account | null) => void) {
 }
 
 export type SignIn = ReturnType<typeof useSignIn>;
+
+/** Sends this wallet's one entry to the X contest: the link to its quote post. */
+export function submitContestEntry(url: string) {
+  return api<{ account: Account }>("/api/early/contest", {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  }).then((r) => r.account);
+}
+
+/** For /early/admin: the X contest's settings and every entry. */
+export interface ContestAdmin {
+  id: string;
+  post: string | null;
+  closesAt: string | null;
+  open: boolean;
+  entries: { address: string; x: string; xId: string; url: string; submittedAt: string }[];
+}
+
+export function contestAdmin(token: string) {
+  return fetch("/api/early/admin/contest", { cache: "no-store", headers: { authorization: `Bearer ${token}` } })
+    .then(async (r) => {
+      const body = (await r.json().catch(() => ({}))) as { contest?: ContestAdmin; error?: string };
+      if (!r.ok || !body.contest) throw new Error(body.error ?? `Request failed (${r.status}).`);
+      return body.contest;
+    });
+}
+
+export function setContestAdmin(token: string, input: { post: string; closesAt: string }) {
+  return fetch("/api/early/admin/contest", {
+    method: "POST",
+    cache: "no-store",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(input),
+  }).then(async (r) => {
+    const body = (await r.json().catch(() => ({}))) as { contest?: ContestAdmin; error?: string };
+    if (!r.ok || !body.contest) throw new Error(body.error ?? `Request failed (${r.status}).`);
+    return body.contest;
+  });
+}
 
 export function completeQuest(id: QuestId, body?: { url?: string; answer?: string }) {
   return api<{ account: Account }>(`/api/early/quests/${id}`, {

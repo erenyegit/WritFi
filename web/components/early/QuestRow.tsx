@@ -4,8 +4,9 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { CheckIcon, ChevronDownIcon, XIcon } from "@/components/Icons";
-import { completeQuest, type SignIn } from "@/lib/early/client";
-import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type Quest } from "@/lib/early/quests";
+import { completeQuest, submitContestEntry, type SignIn } from "@/lib/early/client";
+import { safeHref } from "@/lib/early/entryLink";
+import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type OpenSteps, type Quest } from "@/lib/early/quests";
 import { EXTRA_POSITION_WP, EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
@@ -39,6 +40,8 @@ interface Props {
   connect: boolean;
   /** The final wave's announcement on X, once its link is set. */
   finalWavePost: string | null;
+  /** The X contest, once its challenge post is set. */
+  contest: OpenSteps["contest"];
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
   auth: SignIn;
@@ -88,14 +91,23 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
             {quest.isNew && !done && <Tag tone="brand">New</Tag>}
             {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
             {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
-            {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : "Soon"}</Tag>}
+            {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : quest.prize ? "Closed" : "Soon"}</Tag>}
+            {quest.prize && (
+              <span className="basis-full text-[13px] font-normal leading-snug text-brand">{quest.prize}</span>
+            )}
           </span>
-          <span
-            className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
-          >
-            +{quest.points}
-            <span className="ml-1 text-[11px] text-ink-400">WP</span>
-          </span>
+          {quest.prize ? (
+            <span className={`label whitespace-nowrap ${done || (closed && !loading) ? "text-ink-400" : "text-ink-700"}`}>
+              Contest
+            </span>
+          ) : (
+            <span
+              className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
+            >
+              +{quest.points}
+              <span className="ml-1 text-[11px] text-ink-400">WP</span>
+            </span>
+          )}
           <ChevronDownIcon
             className={`h-4 w-4 text-ink-400 transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
           />
@@ -134,8 +146,29 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
 type ControlsProps = Omit<Props, "step" | "last" | "expanded" | "onToggle">;
 
 /** How to do the step, or what it is waiting for. */
-function Controls({ quest, state, betaOnly, loading, account, inviteUrl, connect, finalWavePost, onAccount, auth }: ControlsProps) {
+function Controls({
+  quest,
+  state,
+  betaOnly,
+  loading,
+  account,
+  inviteUrl,
+  connect,
+  finalWavePost,
+  contest,
+  onAccount,
+  auth,
+}: ControlsProps) {
   if (loading) return null;
+  if (quest.id === "explain_option" && account?.contest) return <ContestEntry entry={account.contest} />;
+  if (quest.id === "explain_option" && state === "closed" && contest && !contest.open) {
+    return (
+      <p className="text-[13.5px] text-ink-400">
+        Entries closed{contest.closesAt ? ` on ${fmtContestClose(contest.closesAt)}` : ""}. The team is picking the
+        winners.
+      </p>
+    );
+  }
   if (state === "done") {
     return (
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
@@ -195,11 +228,119 @@ function Controls({ quest, state, betaOnly, loading, account, inviteUrl, connect
       return <AnnouncementStep account={account} step="beta_announcement" postUrl={BETA_POST_URL} />;
     case "final_wave":
       return finalWavePost ? <AnnouncementStep account={account} step="final_wave" postUrl={finalWavePost} /> : null;
+    case "explain_option":
+      return contest ? (
+        <ContestStep account={account} contest={contest} inviteUrl={inviteUrl} onAccount={onAccount} />
+      ) : null;
     case "testnet":
       return <TestnetStep onAccount={onAccount} />;
     default:
       return null;
   }
+}
+
+/** "Sun 29 Nov, 21:00 UTC". */
+const fmtContestClose = (iso: string) =>
+  `${new Date(iso).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "UTC" })} UTC`;
+
+/** The entry as sent: it stays as it is, and the page says so. A link only when it is a safe http(s) URL. */
+function ContestEntry({ entry }: { entry: { url: string; submittedAt: string } }) {
+  const href = safeHref(entry.url);
+  return (
+    <div className="max-w-md">
+      <p className="flex items-center gap-2 text-[14px] font-medium text-ink">
+        <CheckIcon className="h-4 w-4 text-good" />
+        Entry submitted
+      </p>
+      {href ? (
+        <a href={href} target="_blank" rel="noopener noreferrer" className="link mt-1.5 block break-all text-[13.5px]">
+          {entry.url}
+        </a>
+      ) : (
+        <p className="mt-1.5 whitespace-pre-wrap break-all text-[13.5px] text-ink-700">{entry.url}</p>
+      )}
+      <p className="mt-2 text-[13px] text-ink-400">
+        Sent {fmtContestClose(entry.submittedAt)}. Entries cannot be changed. The team checks them when it picks the
+        winners.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * The X contest: the challenge post, the writer's invite link to put in the
+ * quote, and one link to send back. One entry, kept as sent (contest.ts).
+ */
+function ContestStep({
+  account,
+  contest,
+  inviteUrl,
+  onAccount,
+}: {
+  account: Account;
+  contest: NonNullable<OpenSteps["contest"]>;
+  inviteUrl: string | null;
+  onAccount: (a: Account) => void;
+}) {
+  const [url, setUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const step = useStep(onAccount);
+  if (!account.x) return <ConnectFirst action="enter" />;
+  const copy = async () => {
+    if (!inviteUrl) return;
+    try {
+      await navigator.clipboard.writeText(inviteUrl.replace("://www.", "://"));
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // the link is on screen to copy by hand
+    }
+  };
+  return (
+    <div className="max-w-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <a href={contest.post} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+          <XIcon className="h-3.5 w-3.5" />
+          View challenge on X ↗
+        </a>
+        <button type="button" className="btn-quiet btn-sm" onClick={copy} disabled={!inviteUrl}>
+          {copied ? "Copied" : "Copy my invite link"}
+        </button>
+      </div>
+      {inviteUrl && <p className="num mt-2 break-all text-[12.5px] text-ink-400">{inviteUrl.replace("://www.", "://")}</p>}
+      <ul className="mt-3 space-y-1 text-[13px] leading-snug text-ink-500">
+        <li>Follow @{X_HANDLE}, then quote the challenge post with your explanation and your invite link.</li>
+        {contest.closesAt && <li>Entries close {fmtContestClose(contest.closesAt)}.</li>}
+      </ul>
+      <form
+        className="mt-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          // Sent as typed: the entry is kept exactly as sent.
+          step.run(() => submitContestEntry(url));
+        }}
+      >
+        <label htmlFor="contest-url" className="label">
+          Your quote post URL
+        </label>
+        <input
+          id="contest-url"
+          value={url}
+          onChange={(e) => setUrl(e.target.value)}
+          placeholder={`https://x.com/${account.x}/status/…`}
+          inputMode="url"
+          className="mt-1.5 h-9 w-full min-w-0 rounded-md border border-paper-rule bg-paper-sunk px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400"
+        />
+        <p className="mt-3 text-[13px] leading-snug text-ink-700">
+          You can only submit once. Double-check your link before submitting.
+        </p>
+        <button type="submit" className="btn-ink btn-sm mt-2" disabled={step.busy || !url.trim()}>
+          {step.busy ? "Submitting…" : "Submit entry"}
+        </button>
+      </form>
+      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+    </div>
+  );
 }
 
 function Stop({ step, state }: { step: number; state: QuestState }) {
