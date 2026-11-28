@@ -410,7 +410,11 @@ function GiftPanel({ token, onGiven }: { token: string; onGiven: () => void }) {
   );
 }
 
-/** The contest's planned close, offered when none is set yet. */
+/**
+ * The contest's planned close, offered when none is set yet: 29 Nov 2026,
+ * 21:00 UTC, which is 30 Nov 2026, 00:00 in Turkey (UTC+3). The field is in
+ * UTC, so midnight in Turkey is entered as 21:00 the day before.
+ */
 const CONTEST_CLOSE_DEFAULT = "2026-11-29T21:00";
 
 /** "2026-11-29T21:00" (UTC) for a datetime field, from an ISO time. */
