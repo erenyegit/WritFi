@@ -6,7 +6,7 @@ import { useState } from "react";
 import { CheckIcon, ChevronDownIcon, XIcon } from "@/components/Icons";
 import { completeQuest, type SignIn } from "@/lib/early/client";
 import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type Quest } from "@/lib/early/quests";
-import { EXTRA_POSITION_WP } from "@/lib/early/tradePoints";
+import { EXTRA_POSITION_WP, EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
 
@@ -109,9 +109,17 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
               {quest.body}
             </p>
             {quest.id === "testnet" && (
-              <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
-                First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP.
-              </p>
+              <>
+                <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
+                  First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP, for up to{" "}
+                  {EXTRA_POSITIONS_PER_DAY} a day (UTC).
+                </p>
+                <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
+                  A position counts on the day it is checked, not the day it was opened: right after you open it on the
+                  desk while signed in here, or when you press Check my wallet. Positions checked together all count on
+                  that day.
+                </p>
+              </>
             )}
             <div className="mt-4 empty:hidden">
               <Controls quest={quest} state={state} betaOnly={betaOnly} loading={loading} {...rest} />

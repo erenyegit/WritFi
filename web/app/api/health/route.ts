@@ -8,7 +8,7 @@ import { publicClient } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
 import { betaGated, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
 import { outstanding } from "@/lib/desk/admission";
-import { cohortQuotesFrom } from "@/lib/desk/gate";
+import { heldQuotesFrom } from "@/lib/desk/gate";
 import { findDue, keeperLastRun } from "@/lib/desk/keeper";
 import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
 import { getSpot, pythSpotError } from "@/lib/desk/price";
@@ -112,8 +112,8 @@ export async function GET(req: NextRequest) {
       members: cohortWriters().size,
       // Cohort quotes in this process: wallets' live nonce slots and the quotes signed on them.
       held: outstanding(),
-      // After a restart, cohort quotes wait until earlier quotes have run out.
-      quotesFrom: new Date(cohortQuotesFrom() * 1000).toISOString(),
+      // After a restart, held quotes (the cohort's, and the public's) wait until earlier quotes have run out.
+      quotesFrom: new Date(heldQuotesFrom() * 1000).toISOString(),
     },
   };
 

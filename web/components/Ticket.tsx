@@ -10,6 +10,7 @@ import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "
 import { ApiError, getQuote, type Market, type SignedQuote } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
 import { syncTrades } from "@/lib/early/client";
+import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc,
@@ -134,7 +135,7 @@ export function Ticket({
    * (null when its id did not decode), and all the call added, which takes in
    * earlier positions counted at the same time.
    */
-  const [earned, setEarned] = useState<{ own: number | null; total: number } | null>(null);
+  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean } | null>(null);
   const requestId = useRef(0);
   /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
   const quotedAt = useRef(0);
@@ -287,6 +288,8 @@ export function Ticket({
         setEarned({
           own: id === null ? null : (r.added.positions.find((p) => p.position === String(id))?.points ?? 0),
           total: r.added.points,
+          // Counted past the day's limit of extra positions: no WP for it.
+          capped: (r.added.capped ?? 0) > 0,
         }),
       )
       .catch(() => setEarned(null));
@@ -349,6 +352,16 @@ export function Ticket({
             ? "Settlement happens by itself shortly after the fixing."
             : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
         </p>
+        {earned && earned.total === 0 && earned.capped && (
+          <p className="mt-3 text-[14.5px] text-ink">
+            Counted, with no WP: today&apos;s {EXTRA_POSITIONS_PER_DAY} extra positions have earned theirs. The limit
+            goes by the day a position is checked (UTC), not the day it was opened; positions checked from 00:00 UTC earn
+            again.{" "}
+            <Link href="/early#steps" className="link">
+              See your points
+            </Link>
+          </p>
+        )}
         {earned && earned.total > 0 && (
           <p className="mt-3 text-[14.5px] text-ink">
             {!earned.own

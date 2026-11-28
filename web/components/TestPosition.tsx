@@ -24,9 +24,9 @@ function testStrike(side: Side, place: Place, spot: number) {
 }
 
 /**
- * Short positions for a wallet the server lets open them: the beta group, out
- * of the money and small, and the team, who also get strikes in the money to
- * test assignment on purpose. Everything shown here follows from one offer:
+ * Short positions for a wallet the server lets open them: everyone once the
+ * site is public, and the beta group before that, out of the money and small;
+ * and the team, who also get strikes in the money to test assignment on purpose. Everything shown here follows from one offer:
  * the fixing time and the spot the strikes are set from stay put until the
  * writer asks for a new offer, so nothing changes under a ticket half way.
  */

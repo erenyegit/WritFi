@@ -109,11 +109,11 @@ export const getSettlementUpdate = (expiry: number, id: bigint) =>
     .then((r) => json<{ updates: `0x${string}`[] }>(r))
     .then((b) => b.updates);
 
-/** Short test positions: whether the signed-in wallet may open one, and on what expiry. */
+/** Short test positions: whether this wallet may open one, and on what expiry. */
 export interface TestMode {
   enabled: boolean;
-  /** "team" also gets strikes in the money; "cohort" is the beta group. */
-  tier?: "team" | "cohort";
+  /** "team" also gets strikes in the money; "cohort" is the beta group; "public", everyone once the site is public. */
+  tier?: "team" | "cohort" | "public";
   expiry?: number;
   /** After this the expiry is too close to quote; ask again for a new one. */
   quoteUntil?: number;
@@ -121,7 +121,7 @@ export interface TestMode {
   inTheMoney?: boolean;
 }
 
-/** Answered for the signed-in wallet only, and only when it is `writer`. */
+/** Answered for the signed-in wallet when it is `writer`; once the site is public, for any wallet. */
 export const getTestMode = (writer: `0x${string}`) =>
   fetch(`/api/test-mode?writer=${writer}`, { cache: "no-store" }).then((r) => json<TestMode>(r));
 

@@ -155,6 +155,13 @@ file out; runtime values come from the platform.
   that shows the desk pages while `COMING_SOON` is on), `TEST_WRITERS` (short
   test positions for the wallets listed) and the `BETA_*` cohort settings
   ([docs/BETA-RUNBOOK.md](docs/BETA-RUNBOOK.md)).
+- Going public: with `COMING_SOON` unset the site is public. `/` is the landing
+  page, Earn and Portfolio open to everyone, and any wallet is quoted with no
+  sign-in. Every quote is held against the maker's shared capacity, so two
+  writers are never quoted the same room. By decision, the public has no size
+  cap and no per-wallet limit on Friday fixings. Short tests are open to all,
+  on the quarter hours only (`PUBLIC_SHORT_TESTS=off` stops them for the
+  public). What to fund and watch first is in the runbook, under Going public.
 - Tests: `pnpm test` runs the unit tests (the beta's limits, the cohort
   snapshot, the beta count). `web/tests/integration/beta-access.mjs` checks the beta against a
   production build on a local fork; its header says how to run it.
@@ -202,7 +209,7 @@ steps for Writ Points, and invite friends with `writ.fi/r/<code>` links.
 | The First 50 Are In | 50 | The beta announcement post, all three checked in one go: the like read like the like step (one more Sign in with X, `like.read`, 5 newest likes), then the repost and a direct reply to the post (its `replied_to` is the post; a reply to a comment does not count) found with X's recent search from the linked account (by user id, seven days back). The reply search reads the account's replies in the conversation newest first, at most 3 pages of 10; when more are left unread it says the check could not finish, not that there is no reply. When the like is missing the two searches are not made |
 | The Final 200 Are In | 50 | The final beta wave's announcement (the new post quoting the first wave's), checked exactly like The First 50 Are In, on a different post. That post is read at runtime from `EARLY_FINAL_WAVE_POST` (its link or id), so it can be set once the post is live; until then the step is not listed on the page and cannot be verified. The setting is read as text only, with no X call: a link must name @Writ_Fi (or be the `x.com/i/status/` form, which names no account), and the id must not be a post another step already uses, such as the quoted first-wave post. Who wrote the post is not checked: X opens a status link whatever account it names, and a bare id is taken as given |
 | Write your first option | 200 | `getWriterPositionIds` on the market; closed until `EARLY_TESTNET_QUEST=on` |
-| Every additional position | +50 each | Same switch. Counted once per position (chain, contract, position id) in `early_trades`: right after an opening from its own `OptionWritten` log, and from `getWriterPositionIds` when Early access opens. Puts and calls alike; approvals, faucet claims, settlements and failed transactions write no position |
+| Every additional position | +50 each, up to 10 a day | Same switch. Counted once per position (chain, contract, position id) in `early_trades`: right after an opening from its own `OptionWritten` log, and from `getWriterPositionIds` when Early access opens. Puts and calls alike; approvals, faucet claims, settlements and failed transactions write no position. A wallet is credited for at most 10 extra positions a UTC day, by the day each one is counted (checked), not the day it was opened: positions opened on different days and checked together all count on that day. Past that a position is counted with no WP (`credited` false) and never earns later. Positions counted before the limit stay credited |
 | Bring the Signal | see below | Per qualified referral, scored once from the friend's X profile snapshot |
 
 An X account is linked to a wallet with Sign in with X (OAuth 2.0 with PKCE,

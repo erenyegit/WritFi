@@ -6,8 +6,8 @@ import { readBook, type Book } from "./book";
 import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
 import { priceOption, YEAR_SEC } from "./pricing";
-import { betaLimits, type Tier } from "./access";
-import { isTestExpiry, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
+import { betaGated, betaLimits, type Tier } from "./access";
+import { isPublicTestExpiry, isTestExpiry, publicShortTests, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
 
 /** A request the maker will not quote, with the reason in plain words. */
 export class QuoteError extends Error {
@@ -69,13 +69,23 @@ export const notionalUsdc = (strike: bigint, qty: bigint) => ceilDiv(strike * qt
  * - the team (TEST_WRITERS): also a short test expiry up to its size cap, at a
  *   strike within TEST_STRIKE_BAND of spot on either side (see testMode.ts);
  * - the beta cohort: the same short expiry, out of the money only, and every
- *   position up to the beta size cap.
+ *   position up to the beta size cap;
+ * - once the site is public, everyone: a short expiry too, on the shared
+ *   quarter-hour slots only (testSlots.ts), out of the money, up to the test
+ *   size cap (publicShortTests, testMode.ts). The public's Friday fixings have
+ *   no size cap and no wallet limit of this desk's: a deliberate decision. The
+ *   maker's capacity (admission.ts) and the contract still bound them.
  * The RFQ checks this before asking any maker, so an outside maker's signed
  * answer to something unlisted is never shown. Returns whether it is a test.
  */
 export function assertListed(req: QuoteRequest, spot: number, now: number, tier: Tier = "public"): boolean {
   const test = !isGridExpiry(req.expiry);
-  if (test && !((tier === "team" || tier === "cohort") && isTestExpiry(req.expiry, now))) {
+  const publicTest = tier === "public" && !betaGated() && publicShortTests();
+  const testListed = tier === "team" || tier === "cohort" || publicTest;
+  if (test && publicTest && isTestExpiry(req.expiry, now) && !isPublicTestExpiry(req.expiry, now)) {
+    throw new QuoteError("A short test fixes on the quarter hour (UTC): use the fixing time the desk offers.");
+  }
+  if (test && !(testListed && (publicTest ? isPublicTestExpiry(req.expiry, now) : isTestExpiry(req.expiry, now)))) {
     throw new QuoteError("Expiry must be one of the listed 08:00 UTC fixings.");
   }
 
