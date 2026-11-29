@@ -56,8 +56,9 @@ after the services start.
 
 ## Starting assumptions ("öneri" in the design note)
 
-These are defaults for this isolated testnet prototype only, open to team
-approval:
+These are defaults for this isolated testnet prototype only. The team
+approved them for the first internal preview demo (29 Nov 2026); they stay
+open for later changes:
 
 - Lot 0.01 BTC, tick 1 USDC/BTC; call collateral 2 x K x 0.01, put K x 0.01.
 - Session band: sell floor `max(1, ceil(0.5 M))`, buy cap `floor(min(2 M, M + max(0.5 M, 0.005 I)))`.

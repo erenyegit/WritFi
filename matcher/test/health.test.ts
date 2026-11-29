@@ -133,11 +133,11 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   assert.match(noTrader.out, /\[SKIP\] trader\s+TRADER_URL not set: the terminal was not checked/);
   assert.match(noTrader.out, /not met: trader SKIP\.\nResult: NOT HEALTHY \(exit 1\)\./);
 
-  await s.anvilRpc("anvil_setBalance", [filler, "0x470DE4DF820000"]); // 0.02 ETH: a warning is not a pass
+  await s.anvilRpc("anvil_setBalance", [filler, "0x5543DF729C000"]); // 0.0015 ETH: a warning is not a pass
   const lowGas = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
   await s.anvilRpc("anvil_setBalance", [filler, "0x21E19E0C9BAB2400000"]);
   assert.equal(lowGas.code, 1);
-  assert.match(lowGas.out, /\[WARN\] filler gas .*0\.02 ETH/);
+  assert.match(lowGas.out, /\[WARN\] filler gas .*0\.0015 ETH/);
   assert.match(lowGas.out, /not met: filler gas WARN/);
   wss.close();
 });

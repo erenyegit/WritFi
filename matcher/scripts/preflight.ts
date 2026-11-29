@@ -155,9 +155,10 @@ for (const name of KEY_VARS) {
   const dup = [...addressOf].filter(([other, addr]) => other !== name && role(other) !== role(name) && addr === address).map(([other]) => other).join(", ") || undefined;
   try {
     const [bal, nonce] = await Promise.all([pub.getBalance({ address }), pub.getTransactionCount({ address })]);
-    const low = bal < 10n ** 16n; // 0.01 ETH
+    // 0.001 ETH: about 120 fills at the cost measured on GIWA Sepolia (30 Nov 2026).
+    const low = bal < 10n ** 15n;
     const level: Level = dup || low ? "WARN" : "PASS";
-    report(label, level, `${address} · ${formatEther(bal)} ETH · nonce ${nonce}${low ? " · below 0.01 ETH" : ""}${dup ? ` · same address as ${dup}` : ""}`);
+    report(label, level, `${address} · ${formatEther(bal)} ETH · nonce ${nonce}${low ? " · below 0.001 ETH" : ""}${dup ? ` · same address as ${dup}` : ""}`);
   } catch (err) {
     report(label, "FAIL", `${address}: ${why(err)}`);
   }

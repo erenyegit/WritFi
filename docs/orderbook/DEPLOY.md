@@ -17,10 +17,10 @@ print addresses only.
 
 ### 0. Get the code to the server
 
-Coolify builds from GitHub, and this code exists only in the local checkout
-(branch `orderbook-v1`, not pushed). The path is a separate branch in the
-same private repository (`erenyegit/WritFi`). The desk's app keeps building
-from its own branch, so nothing reaches it.
+Coolify builds from GitHub. The code is on branch `orderbook-v1` of the
+private repository (`erenyegit/WritFi`). The desk's app keeps building from
+its own branch, so nothing reaches it. Steps 1 and 2 below describe how the
+branch was made; they are needed again only for later changes.
 
 1. Commit only the orderbook files on `orderbook-v1`:
    - `contracts/src/orderbook/`, `contracts/test/orderbook/` and
@@ -61,8 +61,17 @@ own terminal, for example with `cast wallet new`.
 
 - **Deployer:** what the step 4 dry run reports, plus a margin for the
   listings in step 7.
-- **Filler and keeper:** the health check (step 9) warns below 0.05 ETH and
-  fails below 0.01 ETH. Fund at least that, and more for long test runs.
+- **Filler and keeper:** the preflight fails below 0.001 ETH. The health check
+  (step 9) fails below 0.001 ETH and warns below 0.002 ETH. Fund at least
+  0.002 ETH each, and more for long test runs.
+
+Costs measured on GIWA Sepolia on 30 Nov 2026 (gas about 0.001 gwei, L1 data
+fee included as an upper bound):
+- a fill: about 0.000008 ETH;
+- a settlement record: about 0.000005 ETH;
+- the contract deploy: about 0.00024 ETH.
+
+So 0.001 ETH is about 120 fills.
 - **Maker:** a little, for a handful of transactions.
 
 ### 3. Preflight from the server, before any deploy
@@ -79,6 +88,10 @@ temporary settings:
 
 Deploy it and read the log. Any other shell on that server with Node ≥ 22.18
 and a checkout of the branch works too.
+
+Use Writ's existing Pyth access as `PYTH_API_KEY`. The three `hermes` lines
+are then the O2 measurement: can a signed proof from 1 h, 24 h and 7 days ago
+be fetched from this server with that key?
 
 Every check is either **required** or **informational**:
 - A required check must be PASS; anything else is shown as FAIL.
@@ -281,6 +294,40 @@ The off-chain cancel evidence is the matcher's log: one `[event]` JSON line
 per order step (`order_accepted`, `order_closed` with its reason, and
 `fill_matched` / `fill_confirmed` with the transaction), time-ordered,
 without signatures.
+
+#### First demo: P1 with MetaMask (no expiry wait)
+
+Do this on a short series listed for P1, with `MAKER_P1_SERIES` set (step 7).
+1. Take a snapshot of the test wallet.
+2. Record the screen without a cut. In the run, buy 3 lots GTC at or above
+   the maker's 1-lot ask: 1 lot fills and 2 rest. Then cancel the 2 lots,
+   and close the 1 lot before expiry with Close.
+3. Run the report. Its Trades table carries the two explorer links (buy and
+   close). The cancel is in the matcher log as `order_closed` with reason
+   `user`.
+
+#### Settlement on one short series: T and T + 5 min with real proofs
+
+1. Before T, take a snapshot of the accounts that hold the series.
+2. At T, the keeper fetches the Hermes proof itself and records the normal
+   price on chain. The series is final at once, and the keeper settles the
+   accounts.
+3. After T + 5 min (allow a minute), run the preflight on the server with
+   `ORDERBOOK_ADAPTER` and the series' two anchors:
+
+   ```bash
+   node matcher/scripts/preflight.ts --anchors <T>,<T+300>
+   ```
+
+   `T` is printed by `list-series.ts` (`T=…`). Both anchors must show
+   `verified <price>` on the `adapter` line: that is the real proof at T and
+   at exactly 5 minutes after, for the same series, checked by its adapter.
+4. Run the report with `PYTH_API_KEY` and `KEEPER_ADDRESS` (the keeper
+   address from `/health`). It must say VERIFIED:
+   - the normal price equals Hermes' first tick at T;
+   - the recording and the settlement transactions were sent by the keeper;
+   - each account's free balance includes its settled amount
+     (`expected.json`).
 
 No outside invitation until the relayer (zero-ETH onboarding and emergency
 revoke) is built and tested.

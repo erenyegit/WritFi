@@ -176,7 +176,10 @@ if (status) {
       if (!address) continue; // reported as not run below
       try {
         const bal = await pub.getBalance({ address: address as Address });
-        report(label, bal < 5n * 10n ** 16n ? (bal < 10n ** 16n ? "FAIL" : "WARN") : "PASS", `${address} · ${formatEther(bal)} ETH (warn below 0.05, fail below 0.01)`);
+        // Measured on GIWA Sepolia (30 Nov 2026): a fill costs about 0.000008 ETH and a
+        // settlement record about 0.000005 ETH, L1 data fee included. 0.001 ETH is
+        // about 120 fills, 0.002 about 250.
+        report(label, bal < 2n * 10n ** 15n ? (bal < 10n ** 15n ? "FAIL" : "WARN") : "PASS", `${address} · ${formatEther(bal)} ETH (warn below 0.002, fail below 0.001)`);
       } catch (err) {
         report(label, "FAIL", `${address}: ${why(err)}`);
       }

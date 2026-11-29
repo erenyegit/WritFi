@@ -86,7 +86,8 @@ for (const p of plan) {
 }
 
 console.log(`index ${idx.value.toFixed(2)} (${idx.source}) · chain time ${new Date(now * 1000).toISOString()}`);
-for (const p of plan) console.log(`${p.skipped ? "skip" : "list"}  ${p.name}  ${p.kind}${p.skipped ? `  (${p.skipped})` : ""}`);
+// T in unix seconds too: the preflight's --anchors T,T+300 check needs it.
+for (const p of plan) console.log(`${p.skipped ? "skip" : "list"}  ${p.name}  ${p.kind}  T=${p.expiry}${p.skipped ? `  (${p.skipped})` : ""}`);
 
 if (!flag("broadcast")) {
   console.log("\ndry run: nothing sent. Add --broadcast to list these series.");
@@ -100,5 +101,5 @@ for (const p of plan) {
   const hash = await wallet.writeContract({ address: clearing, abi: clearingAbi, functionName: "listSeries", args: [BigInt(p.expiry), BigInt(p.strike), p.isCall] } as any);
   const r = await pub.waitForTransactionReceipt({ hash });
   const ev = parseEventLogs({ abi: clearingAbi, logs: r.logs, eventName: "SeriesListed" })[0] as any;
-  console.log(`listed ${p.name} as series ${ev?.args?.seriesId} (${hash})`);
+  console.log(`listed ${p.name} as series ${ev?.args?.seriesId} T=${p.expiry} (${hash})`);
 }

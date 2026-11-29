@@ -18,7 +18,9 @@ import { after, before, describe, test } from "node:test";
 import { clearingAbi, tokenAbi } from "../shared/abi.ts";
 import { USDC } from "../shared/orders.ts";
 import { MATCHER_ROOT } from "../src/config.ts";
-import { Stack, sleep, type Actor } from "./harness.ts";
+import { privateKeyToAccount } from "viem/accounts";
+
+import { KEYS, Stack, sleep, type Actor } from "./harness.ts";
 
 function run(args: string[], env: Record<string, string>): Promise<{ code: number; out: string }> {
   return new Promise((done) => {
@@ -167,6 +169,25 @@ describe("R27 evidence report on a settled scenario", () => {
     const mismatch = await run(["report", snap, "--expect", write("o6.json", full()), "--md", mdFile], { ...env, CLEARING_ADDRESS: s.token });
     assert.equal(mismatch.code, 1);
     assert.match(readFileSync(mdFile, "utf8"), /NOT VERIFIED: the snapshot does not match the current settings/);
+  });
+
+  test("R27g settlement transactions: their sender is shown; with KEEPER_ADDRESS it must be the keeper", async () => {
+    const keeper = privateKeyToAccount(KEYS[9]).address; // the harness matcher's keeper key
+    const expect = write("g1.json", full());
+    const ok = await run(["report", snap, "--expect", expect], { ...env, KEEPER_ADDRESS: keeper });
+    assert.equal(ok.code, 0, ok.out);
+    assert.match(ok.out, new RegExp(`- ${ser.name} · normal · .* · sent by the keeper ${keeper} · `));
+    assert.match(ok.out, new RegExp(`- ${ser.name} · buyer settled \\+10\\.000000 · .* · sent by the keeper ${keeper} · `));
+
+    const shown = await run(["report", snap, "--expect", expect], env);
+    assert.equal(shown.code, 0, shown.out);
+    assert.match(shown.out, new RegExp(`· sent by ${keeper} · `), "without KEEPER_ADDRESS the sender is still shown");
+
+    const other = privateKeyToAccount(KEYS[3]).address;
+    const wrong = await run(["report", snap, "--expect", expect], { ...env, KEEPER_ADDRESS: other });
+    assert.equal(wrong.code, 1);
+    assert.match(wrong.out, new RegExp(`NOT the keeper: sent by ${keeper}`));
+    assert.match(wrong.out, new RegExp(`normal: sent by ${keeper}, not the keeper ${other}`));
   });
 
   test("R27f an unreachable RPC or missing settings: the earlier VERIFIED markdown report is replaced before any call", async () => {

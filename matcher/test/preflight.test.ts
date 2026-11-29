@@ -192,7 +192,7 @@ test("R24d a missing, shared or unfunded matcher key, or no adapter yet: shown f
 
   const empty = await run({ ...base(), KEEPER_PRIVATE_KEY: "0x" + "7".repeat(64) });
   assert.equal(empty.code, 1);
-  assert.match(empty.out, /\[FAIL\] key keeper .*below 0\.01 ETH/);
+  assert.match(empty.out, /\[FAIL\] key keeper .*below 0\.001 ETH/);
 
   // Before the contract deploy (step 3): required checks pass, the adapter is listed as not checked.
   const pre = await run(base(), ["--anchors", ANCHORS.join(",")]);

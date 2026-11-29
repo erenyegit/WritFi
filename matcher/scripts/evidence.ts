@@ -4,8 +4,10 @@
  * since the snapshot: balance changes per account against the expected
  * values, every trade, deposit, withdrawal, cancel and session event with an
  * explorer link, and each settlement (kind, price, minutes after T, the
- * keeper's transaction, the per-account settlement). With PYTH_API_KEY set,
- * every settlement price is also checked against Hermes' tick at the anchor.
+ * keeper's transaction and its sender, the per-account settlement). With
+ * PYTH_API_KEY set, every settlement price is also checked against Hermes'
+ * tick at the anchor; with KEEPER_ADDRESS set (the keeper address from the
+ * matcher's /health), every settlement transaction must come from it.
  *
  *   RPC_URL=… CLEARING_ADDRESS=0x… TOKEN_ADDRESS=0x… ACCOUNTS=alice=0x…,bob=0x…
  *     node matcher/scripts/evidence.ts snapshot <before.json>
@@ -26,7 +28,7 @@
  */
 import { readFileSync, writeFileSync } from "node:fs";
 
-import { createPublicClient, formatEther, http, parseAbi, type Address } from "viem";
+import { createPublicClient, formatEther, getAddress, http, parseAbi, type Address } from "viem";
 
 import { clearingAbi, tokenAbi } from "../shared/abi.ts";
 import { CHAIN_ID, instrumentName } from "../shared/orders.ts";
@@ -316,9 +318,22 @@ for (const l of logs.filter((x) => acctEvents.includes(x.eventName) && mine(x.ar
 if (!evs.length) out(`- none`);
 json.account_events = evs;
 
-// Settlement; with PYTH_API_KEY every price must equal Hermes' tick at its anchor.
+// Settlement; with PYTH_API_KEY every price must equal Hermes' tick at its
+// anchor, and with KEEPER_ADDRESS every settlement transaction must be the keeper's.
 out(`\n## Settlement`);
 const hermesRequested = !!env.PYTH_API_KEY;
+const keeperAddr = (env.KEEPER_ADDRESS ?? "").trim();
+if (keeperAddr && !isAddr(keeperAddr)) problems.push(`KEEPER_ADDRESS ${JSON.stringify(keeperAddr)} is not an address`);
+const senders = new Map<string, string>();
+/** Who sent a settlement transaction; checked against KEEPER_ADDRESS when given. */
+async function sentBy(hash: string, what: string): Promise<string> {
+  if (!senders.has(hash)) senders.set(hash, getAddress((await pub.getTransaction({ hash: hash as any })).from));
+  const from = senders.get(hash)!;
+  if (!keeperAddr || !isAddr(keeperAddr)) return ` · sent by ${from}`;
+  if (from.toLowerCase() === keeperAddr.toLowerCase()) return ` · sent by the keeper ${from}`;
+  problems.push(`${what}: sent by ${from}, not the keeper ${keeperAddr}`);
+  return ` · NOT the keeper: sent by ${from}`;
+}
 const touched = new Set<number>([...logs.filter((x) => x.eventName === "Trade").map((x) => Number(x.args.seriesId))]);
 for (const a of accounts) for (const id of Object.keys(before.accounts[a.label].positions ?? {})) touched.add(Number(id));
 const settlements: unknown[] = [];
@@ -344,8 +359,9 @@ for (const l of logs.filter((x) => (x.eventName === "SeriesFinalized" || x.event
     }
   }
   const extra = l.eventName === "SeriesFinalized" ? ` · deficit ${fmt(l.args.deficit)}, vault ${fmt(l.args.vaultDraw)}, minted ${fmt(l.args.minted)}` : "";
-  settlements.push({ series: s.name, kind, price1e8: price1e8.toString(), minutes_after_expiry: ((t - s.expiry) / 60).toFixed(1), tx: link(l.transactionHash) });
-  out(`- ${s.name} · ${kind} · ${(Number(price1e8) / 1e8).toFixed(8)} · ${((t - s.expiry) / 60).toFixed(1)} min after T${extra}${hermes} · ${link(l.transactionHash)}`);
+  const by = await sentBy(l.transactionHash, `${s.name} ${kind}`);
+  settlements.push({ series: s.name, kind, price1e8: price1e8.toString(), minutes_after_expiry: ((t - s.expiry) / 60).toFixed(1), sender: senders.get(l.transactionHash), tx: link(l.transactionHash) });
+  out(`- ${s.name} · ${kind} · ${(Number(price1e8) / 1e8).toFixed(8)} · ${((t - s.expiry) / 60).toFixed(1)} min after T${extra}${hermes}${by} · ${link(l.transactionHash)}`);
 }
 // A series finalized before the snapshot but settled to these accounts after it:
 // its price is outside this range, so it cannot be checked here. Say so.
@@ -359,8 +375,9 @@ for (const id of new Set(logs.filter((x) => x.eventName === "AccountSettled" && 
 for (const l of logs.filter((x) => x.eventName === "AccountSettled" && mine(x.args.account))) {
   const s = await ser(Number(l.args.seriesId));
   const t = await timeOf(l.blockNumber);
-  settlements.push({ series: s.name, account: who(l.args.account), delta: fmt(l.args.delta), minutes_after_expiry: ((t - s.expiry) / 60).toFixed(1), tx: link(l.transactionHash) });
-  out(`- ${s.name} · ${who(l.args.account)} settled ${l.args.delta >= 0n ? "+" : ""}${fmt(l.args.delta)} · ${((t - s.expiry) / 60).toFixed(1)} min after T · ${link(l.transactionHash)}`);
+  const by = await sentBy(l.transactionHash, `${s.name} settlement of ${who(l.args.account)}`);
+  settlements.push({ series: s.name, account: who(l.args.account), delta: fmt(l.args.delta), minutes_after_expiry: ((t - s.expiry) / 60).toFixed(1), sender: senders.get(l.transactionHash), tx: link(l.transactionHash) });
+  out(`- ${s.name} · ${who(l.args.account)} settled ${l.args.delta >= 0n ? "+" : ""}${fmt(l.args.delta)} · ${((t - s.expiry) / 60).toFixed(1)} min after T${by} · ${link(l.transactionHash)}`);
 }
 if (!settlements.length) out(`- none in this range`);
 json.settlements = settlements;
