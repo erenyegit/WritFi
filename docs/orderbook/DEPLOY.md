@@ -80,13 +80,14 @@ This checks from the server itself that Pyth (index), Hermes (settlement
 proofs, including 7 days back) and Deribit (IV) answer with the key, that
 the marks come out valid, and that the clock is right.
 
-In Coolify, create the matcher app (section "Services" below) with these two
-temporary settings:
-- start command `node matcher/scripts/preflight.ts; sleep 600`;
-- env `RPC_URL`, `PYTH_API_KEY`, `FILLER_PRIVATE_KEY`, `KEEPER_PRIVATE_KEY`,
-  plus `HERMES_URL` and `DERIBIT_URL` if they are not the defaults.
+In Coolify, create the matcher app (section "Services" below: Dockerfile build
+pack, `matcher/Dockerfile`). Give it these runtime env values:
+- `PREFLIGHT=1`: the container then runs the preflight once instead of the
+  matcher, and waits 10 minutes so the log can be read;
+- `RPC_URL`, `PYTH_API_KEY`, `FILLER_PRIVATE_KEY`, `KEEPER_PRIVATE_KEY`;
+- `HERMES_URL` and `DERIBIT_URL`, only if they are not the defaults.
 
-Deploy it and read the log. Any other shell on that server with Node ≥ 22.18
+Deploy it and read the container log. Any other shell on that server with Node ≥ 22.18
 and a checkout of the branch works too.
 
 Use Writ's existing Pyth access as `PYTH_API_KEY`. The three `hermes` lines
@@ -199,9 +200,12 @@ and places the P1 pair.
 
 ### 8. Start the three services
 
-Set the matcher's start command back to `node matcher/src/main.ts`, then
-start the apps in this order: matcher (wait for `GET /health`), maker,
-trader. Commands and env are under "Services" below.
+Remove `PREFLIGHT` from the matcher app (the container then runs the matcher)
+and add its remaining env from "Services" below. Then start the apps in this
+order:
+1. matcher (wait for `GET /health`);
+2. maker;
+3. trader.
 
 ### 9. Health check
 
@@ -347,23 +351,34 @@ Commit the three folders, `docs/orderbook/`, `pnpm-workspace.yaml` and
 fails. The lockfile change only adds the three packages' entries: no existing
 line changes, so the desk's resolved dependencies stay the same.
 
-Give the matcher and the maker the explicit build command below. With an empty
-build command, Nixpacks runs the root `build` script, which is the desk's web
-build.
+Each app has its own Dockerfile. In Coolify:
+- build pack **Dockerfile**;
+- base directory `/`;
+- Dockerfile location as in the table below.
 
-The runtime must be Node 22.18 or later. Node 26 is what was tested; the
-matcher and maker run TypeScript through Node's type stripping, with no build
-step. With Nixpacks, set `NIXPACKS_NODE_VERSION` to the newest major the
-builder offers (22 or later). Whatever the builder, confirm the version with
-the preflight's `runtime` line; if it cannot reach 22.18, use a Node 24 base
-image instead. The lockfile was written by pnpm 11.0.9, so the commands below
-pin that version.
+The images use Node 24 and pnpm 11.0.9 (the lockfile's version). The matcher
+and maker run TypeScript through Node's type stripping, with no build step.
 
-| App | Install | Build | Start |
+Do not use Nixpacks. It installs Node 22.11, while pnpm 11 needs 22.13 and the
+matcher needs 22.18; the first preview build failed on exactly that.
+
+The root `.dockerignore` (the desk's) applies. It drops `contracts/`, `docs/`,
+`.env*` and `node_modules`; none of them is needed at runtime. All three
+images were rehearsed without Docker: the same files in a clean folder, the
+same frozen install, then the entry command and the terminal build.
+
+| App | Dockerfile location | Port | Runs |
 | --- | --- | --- | --- |
-| Matcher | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/matcher` | `echo no build step` | `node matcher/src/main.ts` |
-| Maker | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/maker` | `echo no build step` | `node maker/src/maker.ts` |
-| Trader | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/trader` | `npx --yes pnpm@11.0.9 --filter @writ-orderbook/trader build` | `npx --yes pnpm@11.0.9 --filter @writ-orderbook/trader start` (port 3100) |
+| Matcher | `/matcher/Dockerfile` | 8790 | `node matcher/src/main.ts` (with `PREFLIGHT=1`: the preflight once, then 10 min of waiting) |
+| Maker | `/maker/Dockerfile` | none | `node maker/src/maker.ts` |
+| Trader | `/trader/Dockerfile` | 3100 | `next start` |
+
+Health checks, if enabled:
+- matcher: `GET /health` on 8790;
+- trader: `GET /` on 3100;
+- maker: off, because it serves nothing.
+
+Auto deploy can stay off ("Manual deployments only").
 
 ### Matcher
 
@@ -414,7 +429,9 @@ How the maker behaves on its own:
 
 ### Trader
 
-The build-time env ends up in the browser bundle, so it holds no secrets:
+These values are build-time env: in Coolify, mark them "Available during
+build", since the Dockerfile reads them as build arguments. They end up in the
+browser bundle, so none of them may be a secret:
 `NEXT_PUBLIC_MATCHER_URL`, `NEXT_PUBLIC_RPC_URL`,
 `NEXT_PUBLIC_CLEARING`, `NEXT_PUBLIC_TOKEN`, `NEXT_PUBLIC_TEAM_MAKER` (the
 maker's address), `NEXT_PUBLIC_EXPLORER`, `NEXT_PUBLIC_LOCAL=0`.
