@@ -1,0 +1,277 @@
+import { createWalletClient, encodeAbiParameters, http, keccak256, type Hex } from "viem";
+import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+
+import { clearingAbi } from "../shared/abi.ts";
+import { CHAIN_ID, type Address } from "../shared/orders.ts";
+import { giwa, isRevertError, isTransportError, safeError, type Chain } from "./chain.ts";
+import type { Config } from "./config.ts";
+import type { Db } from "./db.ts";
+import type { Engine } from "./engine.ts";
+
+const FEED_ID = "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43";
+const FALLBACK_AFTER = 300;
+const DEADLINE_AFTER = 7 * 86_400;
+const PAGE = 100;
+
+export interface Proof {
+  data: Hex;
+  update: Hex;
+  publishTime: number;
+  requestedAt: number;
+}
+
+/**
+ * Settlement keeper. For each series, by chain time:
+ *   T <= now < D   fetch the first tick at T and call recordNormal (finalizes)
+ *   F <= now < D   fetch the first tick at F and call recordFallback (stored only)
+ *   now >= D       finalizeAfterDeadline (fallback if recorded, else cancel)
+ *   finalized      settleAccounts in pages of 100 holders until none is left
+ * Every call is idempotent on chain (a repeat reverts harmlessly and is
+ * simulated first, so it is not sent). Accepted proofs are archived with feed
+ * id, anchor, publish time and hash. The keeper restarts from chain state.
+ */
+export class Keeper {
+  private timer: NodeJS.Timeout | null = null;
+  private busy = false;
+  private account: PrivateKeyAccount;
+  private wallet;
+  /** Local test hook: pause the settleAccounts phase. */
+  holdSettle = false;
+  /** Local test hook: proofs of these kinds are "unavailable" (normal / fallback). */
+  failKinds = new Set<string>();
+  lastError: string | null = null;
+  attempts = new Map<string, number>();
+  /** Next time (wall clock, ms) a failed proof fetch may be retried: 2, 4, 8 … 60 s. */
+  private retryAt = new Map<string, number>();
+  /** Series whose every holder has been processed (re-checked after a restart). */
+  private done = new Set<number>();
+
+  private cfg: Config;
+  private engine: Engine;
+  private chain: Chain;
+  private db: Db;
+
+  constructor(cfg: Config, engine: Engine, chain: Chain, db: Db, key: Hex) {
+    this.cfg = cfg;
+    this.engine = engine;
+    this.chain = chain;
+    this.db = db;
+    this.account = privateKeyToAccount(key);
+    this.wallet = createWalletClient({ account: this.account, chain: { ...giwa, rpcUrls: { default: { http: [cfg.rpcUrl] } } } as any, transport: http(cfg.rpcUrl) });
+  }
+
+  static async ensureSchema(db: Db) {
+    await db.pg.exec(`
+      create table if not exists proofs (
+        id bigserial primary key,
+        series_id integer not null,
+        kind text not null,
+        anchor bigint not null,
+        feed_id text not null,
+        publish_time bigint not null,
+        update_hex text not null,
+        update_hash text not null,
+        requested_at bigint not null,
+        submitted_at bigint,
+        tx_hash text,
+        unique (series_id, kind)
+      );
+    `);
+  }
+
+  get address(): Address {
+    return this.account.address;
+  }
+
+  start(intervalMs = 2_000) {
+    this.timer = setInterval(() => void this.tick(), intervalMs);
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  async tick() {
+    if (this.busy) return;
+    this.busy = true;
+    this.lastError = null;
+    try {
+      const block = await this.chain.client.getBlock({ blockTag: "latest" });
+      const now = Number(block.timestamp);
+      for (const s of [...this.engine.series.values()]) {
+        const fresh = await this.chain.getSeries(s.id);
+        this.engine.series.set(s.id, fresh);
+        if (fresh.state === 0) await this.drive(fresh, now);
+        else if (!this.holdSettle && !this.done.has(fresh.id)) await this.settle(fresh.id);
+      }
+    } catch (err) {
+      this.lastError = safeError(err);
+      if (!isTransportError(err)) console.error("[keeper]", this.lastError);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  private async drive(s: { id: number; expiry: number; hasFallback?: boolean }, now: number) {
+    const T = s.expiry;
+    const F = T + FALLBACK_AFTER;
+    const D = T + DEADLINE_AFTER;
+    if (now >= D) {
+      await this.send("finalizeAfterDeadline", [BigInt(s.id)]);
+      return;
+    }
+    if (now >= T) {
+      const done = await this.tryRecord(s.id, "normal", T);
+      if (done) return;
+    }
+    if (now >= F && !s.hasFallback) await this.tryRecord(s.id, "fallback", F);
+  }
+
+  private async tryRecord(seriesId: number, kind: "normal" | "fallback", anchor: number): Promise<boolean> {
+    const key = `${seriesId}:${kind}`;
+    if (Date.now() < (this.retryAt.get(key) ?? 0)) return false;
+    const n = (this.attempts.get(key) ?? 0) + 1;
+    this.attempts.set(key, n);
+    this.retryAt.set(key, Date.now() + Math.min(60_000, 1_000 * 2 ** Math.min(n, 6)));
+    const proof = await (this.failKinds.has(kind) ? Promise.reject(new Error(`${kind} proof unavailable (test hook)`)) : this.fetchProof(anchor)).catch((e) => {
+      this.lastError = `${kind} proof for series ${seriesId}: ${safeError(e)}`;
+      return null;
+    });
+    if (!proof) return false;
+    const fn = kind === "normal" ? "recordNormal" : "recordFallback";
+    // Archive first (write-ahead): if the transaction lands and the process dies or
+    // the receipt is lost, the proof that was submitted is still on record.
+    await this.db.pg.query(
+      `insert into proofs (series_id, kind, anchor, feed_id, publish_time, update_hex, update_hash, requested_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8)
+       on conflict (series_id, kind) do update set publish_time = excluded.publish_time, update_hex = excluded.update_hex,
+         update_hash = excluded.update_hash, requested_at = excluded.requested_at where proofs.tx_hash is null`,
+      [seriesId, kind, anchor, FEED_ID, proof.publishTime, proof.update, keccak256(proof.update), proof.requestedAt],
+    );
+    const hash = await this.send(fn, [BigInt(seriesId), proof.data]);
+    if (!hash) return false;
+    await this.db.pg.query("update proofs set submitted_at = $3, tx_hash = $4 where series_id = $1 and kind = $2", [
+      seriesId,
+      kind,
+      Math.floor(Date.now() / 1000),
+      hash,
+    ]);
+    return kind === "normal";
+  }
+
+  /** The first BTC/USD tick at or after `anchor`, as the adapter's `data`. */
+  async fetchProof(anchor: number): Promise<Proof> {
+    const requestedAt = Math.floor(Date.now() / 1000);
+    if (this.cfg.proofSource === "hermes") {
+      const { update, publishTime } = await fetchHermesUpdate(this.cfg.hermesUrl, this.cfg.pythApiKey, anchor);
+      return { data: encodeAbiParameters([{ type: "bytes[]" }], [[update]]), update, publishTime, requestedAt };
+    }
+    if (this.cfg.proofSource === "mock") {
+      // Local only (MockTickAdapter): a tick at the anchor from the pinned index.
+      const idx = this.engine.feeds.index?.value;
+      if (!idx) throw new Error("mock proof needs an index");
+      const price = BigInt(Math.round(idx * 1e8));
+      const data = encodeAbiParameters(
+        [{ type: "uint64" }, { type: "uint64" }, { type: "uint64" }, { type: "uint64" }],
+        [BigInt(anchor), BigInt(anchor - 1), price, price / 1000n],
+      );
+      return { data, update: data, publishTime: anchor, requestedAt };
+    }
+    throw new Error("no proof source configured");
+  }
+
+  /** Accounts that may hold a position in the series: every side of every confirmed fill. */
+  holders(seriesId: number): Address[] {
+    const set = new Set<string>();
+    for (const f of this.engine.fills.values()) {
+      if (f.seriesId !== seriesId || f.status === "reverted") continue; // matched ones may have landed
+      const t = this.engine.orders.get(f.takerId);
+      if (t) set.add(t.order.account.toLowerCase());
+      for (const l of f.legs) {
+        const m = this.engine.orders.get(l.makerId);
+        if (m) set.add(m.order.account.toLowerCase());
+      }
+    }
+    return [...set] as Address[];
+  }
+
+  private async settle(seriesId: number) {
+    const pending: Address[] = [];
+    for (const a of this.holders(seriesId)) {
+      const [pos, done] = await Promise.all([
+        this.chain.client.readContract({ address: this.cfg.clearing, abi: clearingAbi, functionName: "position", args: [BigInt(seriesId), a] }),
+        this.chain.client.readContract({ address: this.cfg.clearing, abi: clearingAbi, functionName: "accountSettled", args: [BigInt(seriesId), a] }),
+      ]);
+      if ((pos as bigint) !== 0n && !done) pending.push(a);
+    }
+    if (pending.length === 0) {
+      // Not done while a fill of this series is unresolved: it may add holders.
+      if (![...this.engine.fills.values()].some((f) => f.seriesId === seriesId && f.status === "matched")) this.done.add(seriesId);
+      return;
+    }
+    for (let i = 0; i < pending.length; i += PAGE) {
+      const page = pending.slice(i, i + PAGE);
+      const hash = await this.send("settleAccounts", [BigInt(seriesId), page]);
+      if (!hash) return;
+      for (const a of page) await this.engine.refreshAccount(a);
+    }
+  }
+
+  /** Simulate, send, wait. Returns the hash on success, null when the call would revert. */
+  private async send(functionName: string, args: unknown[]): Promise<Hex | null> {
+    try {
+      await this.chain.client.simulateContract({ address: this.cfg.clearing, abi: clearingAbi as any, functionName, args, account: this.account } as any);
+    } catch (err: any) {
+      // A revert (not yet in its window, already recorded, proof outside the window)
+      // is expected. Anything else is surfaced and retried on the next tick.
+      if (isRevertError(err)) return null;
+      this.lastError = `${functionName}: ${safeError(err)}`;
+      if (isTransportError(err)) throw err;
+      console.error("[keeper]", this.lastError);
+      return null;
+    }
+    const hash = await this.wallet.writeContract({ address: this.cfg.clearing, abi: clearingAbi as any, functionName, args, chain: undefined, account: this.account } as any);
+    const r = await this.chain.client.waitForTransactionReceipt({ hash, pollingInterval: 250 });
+    return r.status === "success" ? hash : null;
+  }
+
+  status() {
+    return { address: this.address, proof_source: this.cfg.proofSource, hold_settle: this.holdSettle, last_error: this.lastError, attempts: Object.fromEntries(this.attempts) };
+  }
+}
+
+export const KEEPER_CHAIN_ID = CHAIN_ID;
+
+/**
+ * The signed Hermes update for the first BTC/USD tick at or after `anchor`
+ * (hex), and that tick's publish time. Shared by the keeper and the preview
+ * preflight check, so both exercise the same request.
+ */
+export async function fetchHermesUpdate(
+  hermesUrl: string,
+  apiKey: string,
+  anchor: number,
+): Promise<{ update: Hex; publishTime: number; price1e8: bigint | null }> {
+  const res = await fetch(`${hermesUrl}/v2/updates/price/${anchor}?ids[]=${FEED_ID}&encoding=hex&parsed=true`, {
+    headers: { Authorization: `Bearer ${apiKey}` },
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (res.status === 401 || res.status === 403) throw new Error(`hermes ${res.status}: access refused`);
+  if (res.status === 404) throw new Error("hermes 404: no update for that time");
+  if (!res.ok) throw new Error(`hermes ${res.status}`);
+  const body = (await res.json()) as any;
+  const raw = String(body?.binary?.data?.[0] ?? "");
+  if (!/^(0x)?[0-9a-fA-F]+$/.test(raw)) throw new Error("hermes: no update in the answer");
+  const update = (raw.startsWith("0x") ? raw : `0x${raw}`) as Hex;
+  const pp = body.parsed?.[0]?.price;
+  const publishTime = Number(pp?.publish_time ?? 0);
+  // The tick price in 1e8 units, scaled the way the adapter scales it.
+  let price1e8: bigint | null = null;
+  if (pp?.price != null && pp?.expo != null) {
+    const raw = BigInt(pp.price);
+    const e = Number(pp.expo);
+    price1e8 = e >= -8 ? raw * 10n ** BigInt(e + 8) : raw / 10n ** BigInt(-8 - e);
+  }
+  return { update, publishTime, price1e8 };
+}

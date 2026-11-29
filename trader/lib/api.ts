@@ -1,0 +1,99 @@
+import { cfg, wsUrl } from "./config";
+
+export class ApiError extends Error {
+  code: number;
+  constructor(code: number, message: string) {
+    super(message);
+    this.code = code;
+  }
+}
+
+let rpcId = 0;
+export async function rpc<T = any>(method: string, params: unknown = {}, token?: string): Promise<T> {
+  const res = await fetch(cfg.matcherUrl, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
+  });
+  const body = await res.json();
+  if (body.error) throw new ApiError(body.error.code, body.error.message);
+  return body.result as T;
+}
+
+type Handler = (data: any) => void;
+
+/** One WebSocket with channel subscriptions and automatic resubscribe. */
+export class Channels {
+  private ws: WebSocket | null = null;
+  private handlers = new Map<string, Set<Handler>>();
+  private closed = false;
+  private loginParams: (() => Promise<unknown>) | null = null;
+  onStatus: (up: boolean) => void = () => {};
+
+  /** Private channels need a logged-in socket; re-signed on every reconnect. */
+  setLogin(fn: (() => Promise<unknown>) | null) {
+    this.loginParams = fn;
+    if (fn && this.ws?.readyState === WebSocket.OPEN) void this.sendLogin();
+  }
+
+  private authed = false;
+
+  private async sendLogin() {
+    if (!this.loginParams || this.ws?.readyState !== WebSocket.OPEN) return;
+    const params = await this.loginParams();
+    this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: -1, method: "private/login", params }));
+  }
+
+  private subscribePrivate() {
+    const priv = [...this.handlers.keys()].filter((c) => c.startsWith("0x"));
+    if (priv.length && this.ws?.readyState === WebSocket.OPEN)
+      this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "public/subscribe", params: { channels: priv } }));
+  }
+
+  connect() {
+    this.closed = false;
+    const ws = new WebSocket(wsUrl());
+    this.ws = ws;
+    ws.onopen = () => {
+      this.onStatus(true);
+      const chans = [...this.handlers.keys()].filter((c) => !c.startsWith("0x"));
+      if (chans.length) ws.send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "public/subscribe", params: { channels: chans } }));
+      void this.sendLogin();
+    };
+    ws.onmessage = (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id === -1 && msg.result?.token) {
+        this.authed = true;
+        this.subscribePrivate();
+        return;
+      }
+      if (msg.method !== "subscription") return;
+      const set = this.handlers.get(msg.params.channel);
+      set?.forEach((h) => h(msg.params.data));
+    };
+    ws.onclose = () => {
+      this.authed = false;
+      this.onStatus(false);
+      if (!this.closed) setTimeout(() => this.connect(), 1_000);
+    };
+  }
+
+  close() {
+    this.closed = true;
+    this.ws?.close();
+  }
+
+  subscribe(channel: string, h: Handler): () => void {
+    const key = channel.startsWith("0x") ? channel.toLowerCase() : channel;
+    let set = this.handlers.get(key);
+    if (!set) {
+      set = new Set();
+      this.handlers.set(key, set);
+      const isPrivate = key.startsWith("0x");
+      if (this.ws?.readyState === WebSocket.OPEN && (!isPrivate || this.authed))
+        this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "public/subscribe", params: { channels: [key] } }));
+    }
+    set.add(h);
+    return () => set!.delete(h);
+  }
+}

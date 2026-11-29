@@ -1,0 +1,80 @@
+import { Api } from "./api.ts";
+import { Chain } from "./chain.ts";
+import type { Config } from "./config.ts";
+import { Db } from "./db.ts";
+import { Engine } from "./engine.ts";
+import { Feeds } from "./feeds.ts";
+import { Indexer } from "./indexer.ts";
+import { Keeper } from "./keeper.ts";
+import { Submitter } from "./submitter.ts";
+
+export interface Matcher {
+  cfg: Config;
+  db: Db;
+  chain: Chain;
+  feeds: Feeds;
+  engine: Engine;
+  submitter: Submitter;
+  indexer: Indexer;
+  keeper: Keeper | null;
+  api: Api;
+  stop(): Promise<void>;
+}
+
+/** Wire the single-process service: sequencer, submitter, indexer, feeds and API. */
+export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; listen?: boolean } = {}): Promise<Matcher> {
+  const db = await Db.open(cfg.dataDir);
+  const chain = new Chain(cfg);
+  const feeds = new Feeds(cfg, opts.nowFn);
+  feeds.start();
+  if (cfg.indexSource !== "manual") await feeds.refreshIndex().catch(() => undefined);
+  const engine = new Engine(db, chain, feeds, cfg.clearing);
+  engine.fault = cfg.local ? (process.env.MATCHER_FAULT ?? "") : "";
+  await engine.loadSeries();
+  await engine.rebuild();
+  // Fault injection for crash tests exists only on a local chain.
+  const submitter = new Submitter(engine, chain, db, { fault: cfg.local ? (process.env.MATCHER_FAULT ?? "") : "" });
+  engine.on((topic) => {
+    if (topic === "fill") submitter.kick();
+  });
+  const indexer = new Indexer(engine, chain, db, cfg.deployBlock);
+  await indexer.init();
+  await indexer.tick();
+  // Resolve what was in flight before the restart in the background; the API and
+  // the indexer run meanwhile, and nothing new is sent until it is done.
+  void submitter.recover().catch((err) => console.error("[recover]", err));
+  await Keeper.ensureSchema(db);
+  const keeper = cfg.keeperKey && cfg.proofSource !== "none" ? new Keeper(cfg, engine, chain, db, cfg.keeperKey) : null;
+  const api = new Api(cfg, engine, submitter, indexer, keeper);
+  if (opts.listen !== false) await api.listen(cfg.port);
+  indexer.start();
+  keeper?.start();
+  const sweep = setInterval(() => {
+    void engine
+      .sweepExpired()
+      .then(() => engine.uncross())
+      .then(() => engine.retryDeferredReserve())
+      .catch((err) => console.error("[sweep]", (err as Error).message));
+  }, 1_000);
+
+  return {
+    cfg,
+    db,
+    chain,
+    feeds,
+    engine,
+    submitter,
+    indexer,
+    keeper,
+    api,
+    async stop() {
+      clearInterval(sweep);
+      keeper?.stop();
+      indexer.stop();
+      submitter.stop();
+      feeds.stop();
+      if (opts.listen !== false) await api.close();
+      await db.close();
+    },
+  };
+}

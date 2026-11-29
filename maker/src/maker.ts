@@ -1,0 +1,280 @@
+/**
+ * Reference team maker: an ordinary API client with its own balance and its
+ * own session key. Quotes 2 levels a side on the weekly and short demo series
+ * around the matcher's mark, pulls everything when the mark is not valid, and
+ * keeps the P1 demo series on fixed, never-refreshed quotes.
+ *
+ * It survives a matcher restart and the end of its API login: a token the
+ * matcher no longer accepts is replaced by a new login signed with the same
+ * session key, and the call is repeated. The session key itself is renewed
+ * on chain when less than a day is left (a failed renewal is logged and the
+ * key used while it lasts). A revoked key stops quoting until the owner
+ * removes the session file and restarts the maker; a revoke is never undone
+ * here.
+ *
+ *   node src/maker.ts            quote all series
+ *   node src/maker.ts --p1-only  only the fixed P1 quotes
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { createPublicClient, createWalletClient, http } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
+
+import { clearingAbi, tokenAbi } from "../../matcher/shared/abi.ts";
+import {
+  CHAIN_ID,
+  ORDER_TYPES,
+  TIF,
+  USDC,
+  eip712Domain,
+  loginMessage,
+  orderToJson,
+  type Address,
+  type Hex,
+  type Order,
+} from "../../matcher/shared/orders.ts";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const depFile = process.env.DEPLOYMENT_FILE ?? resolve(here, "../../matcher/.local/deployment.json");
+const dep = existsSync(depFile) ? JSON.parse(readFileSync(depFile, "utf8")) : {};
+const RPC = process.env.RPC_URL ?? dep.rpcUrl ?? "http://127.0.0.1:8545";
+const MATCHER = process.env.MATCHER_URL ?? "http://127.0.0.1:8790";
+const clearing = (process.env.CLEARING_ADDRESS ?? dep.clearing) as Address;
+const token = (process.env.TOKEN_ADDRESS ?? dep.token) as Address;
+const mainKey = (process.env.MAKER_PRIVATE_KEY ?? dep.makerKey) as Hex;
+const p1Only = process.argv.includes("--p1-only");
+const DEPOSIT = 500_000n * USDC;
+const INTERVAL_MS = Number(process.env.MAKER_INTERVAL_MS || 5_000);
+const SESSION_DAYS = 6;
+
+const chain = { id: CHAIN_ID, name: "GIWA Sepolia", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
+const pub = createPublicClient({ chain, transport: http(RPC) });
+const main = privateKeyToAccount(mainKey);
+const wallet = createWalletClient({ account: main, chain, transport: http(RPC) });
+
+const sessionFile = process.env.MAKER_SESSION_FILE ? resolve(process.env.MAKER_SESSION_FILE) : resolve(here, "../.local/session.json");
+function loadSessionKey(): Hex {
+  if (existsSync(sessionFile)) {
+    const s = JSON.parse(readFileSync(sessionFile, "utf8"));
+    if (s.clearing === clearing) return s.key;
+  }
+  const key = generatePrivateKey();
+  mkdirSync(dirname(sessionFile), { recursive: true });
+  writeFileSync(sessionFile, JSON.stringify({ clearing, key }));
+  return key;
+}
+const session = privateKeyToAccount(loadSessionKey());
+
+/** A JSON-RPC error answer from the matcher, with its code. */
+class RpcFailure extends Error {
+  code: number;
+  constructor(method: string, code: number, message: string) {
+    super(`${method}: ${message}`);
+    this.code = code;
+  }
+}
+const LOGIN_REQUIRED = -32001;
+
+async function rpc(method: string, params: unknown = {}, auth?: string) {
+  const res = await fetch(MATCHER, {
+    method: "POST",
+    headers: { "content-type": "application/json", ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = (await res.json()) as any;
+  if (body.error) throw new RpcFailure(method, Number(body.error.code), String(body.error.message));
+  return body.result;
+}
+
+const c = { address: clearing, abi: clearingAbi } as const;
+
+/**
+ * Deposit the maker's inventory once, as much of it as the wallet holds.
+ * Returns true when there is nothing more to do. Quoting does not wait for it:
+ * the matcher checks every order against the balance anyway.
+ */
+async function fund(): Promise<boolean> {
+  const bal = (await pub.readContract({ ...c, functionName: "balance", args: [main.address] })) as bigint;
+  if (bal >= DEPOSIT / 2n) return true;
+  const inWallet = (await pub.readContract({ address: token, abi: tokenAbi, functionName: "balanceOf", args: [main.address] })) as bigint;
+  const amount = inWallet < DEPOSIT ? inWallet : DEPOSIT;
+  if (amount === 0n) {
+    console.error(`[maker] no tUSDC in the wallet to deposit; quoting with the clearing balance (${bal / USDC} tUSDC)`);
+    return true;
+  }
+  await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ address: token, abi: tokenAbi, functionName: "approve", args: [clearing, amount] }) });
+  await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ ...c, functionName: "deposit", args: [amount] }) });
+  console.log(`[maker] deposited ${amount / USDC} tUSDC`);
+  return true;
+}
+
+/**
+ * The session key stays authorized: renewed on chain when less than a day is
+ * left. If the renewal fails (no gas, RPC down) while the key still works,
+ * that is logged and the key is used until it ends; the next login tries
+ * again.
+ */
+async function ensureSession() {
+  const [exp, revoked] = (await pub.readContract({ ...c, functionName: "sessions", args: [main.address, session.address] })) as [bigint, boolean];
+  if (revoked) throw new Error(`maker session key was revoked; quoting stopped. Remove ${sessionFile} and restart the maker to authorize a new key`);
+  const now = Date.now() / 1000;
+  if (Number(exp) >= now + 86_400) return;
+  const expiry = BigInt(Math.floor(now) + SESSION_DAYS * 86_400);
+  try {
+    await pub.waitForTransactionReceipt({ hash: await wallet.writeContract({ ...c, functionName: "authorizeSession", args: [session.address, expiry] }) });
+    console.log(`[maker] session key authorized until ${new Date(Number(expiry) * 1000).toISOString()}`);
+  } catch (err) {
+    if (Number(exp) <= now + 60) throw new Error(`session key renewal failed and the key has ended: ${(err as Error).message}`);
+    console.error(`[maker] WARNING session key renewal failed; the key ends ${new Date(Number(exp) * 1000).toISOString()}: ${(err as Error).message}`);
+  }
+}
+
+let login: { token: string; issuedAt: number; expiresAt: number } | null = null;
+let loggingIn: Promise<string> | null = null;
+
+async function logIn(): Promise<string> {
+  await ensureSession();
+  const ts = Date.now();
+  const signature = await session.signMessage({ message: loginMessage(main.address, session.address, ts) });
+  const r = await rpc("private/login", { account: main.address, signer: session.address, timestamp: ts, signature });
+  login = { token: r.token, issuedAt: ts, expiresAt: Number(r.expires_at) };
+  console.log(`[maker] logged in until ${new Date(login.expiresAt).toISOString()}`);
+  return login.token;
+}
+
+/** A token that is still good: renewed a fifth of its life (at most 10 minutes) before it ends. */
+async function authToken(): Promise<string> {
+  if (login) {
+    const margin = Math.min(10 * 60_000, (login.expiresAt - login.issuedAt) / 5);
+    if (Date.now() < login.expiresAt - margin) return login.token;
+  }
+  loggingIn ??= logIn().finally(() => {
+    loggingIn = null;
+  });
+  return loggingIn;
+}
+
+/**
+ * A private call. If the matcher no longer knows the token (it restarted, or
+ * the login ran out), log in again and repeat the call once. The matcher
+ * checks the login before anything else, so the first attempt did nothing.
+ */
+async function priv(method: string, params: unknown = {}) {
+  const used = await authToken();
+  try {
+    return await rpc(method, params, used);
+  } catch (err) {
+    if (!(err instanceof RpcFailure) || err.code !== LOGIN_REQUIRED) throw err;
+    console.log(`[maker] ${method}: login not accepted, logging in again`);
+    if (login?.token === used) login = null;
+    return rpc(method, params, await authToken());
+  }
+}
+
+let counter = 0;
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+async function place(inst: any, isBuy: boolean, lots: number, price: number) {
+  // Stay under the matcher's 10 orders per second per account.
+  await pause(130);
+  const epoch = (await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "epoch", args: [main.address] })) as bigint;
+  const order: Order = {
+    account: main.address,
+    signer: session.address,
+    seriesId: BigInt(inst.series_id),
+    isBuy,
+    lots: BigInt(lots),
+    limitPrice: BigInt(Math.max(1, Math.round(price))),
+    tif: TIF.GTC,
+    reduceOnly: false,
+    nonce: BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000),
+    epoch,
+    expiry: BigInt(Math.min(inst.cutoff, Math.floor(Date.now() / 1000) + 86_400)),
+  };
+  const signature = await session.signTypedData({ domain: eip712Domain(clearing), types: ORDER_TYPES, primaryType: "Order", message: order });
+  const r = await priv("private/order", { order: orderToJson(order), signature });
+  if (r.status === "rejected") {
+    console.log(`[maker] rejected ${inst.instrument_name} ${isBuy ? "bid" : "ask"} ${lots}@${order.limitPrice}: ${r.reason}`);
+    // The key is no longer accepted (expired or revoked): the next login checks it on chain.
+    if (r.reason === "session_invalid") {
+      login = null;
+      throw new Error("session key not accepted; checking it before the next quote");
+    }
+  }
+  return r;
+}
+
+const lastMark = new Map<string, number>();
+
+async function quoteAll() {
+  const instruments = (await rpc("public/get_all_instruments")) as any[];
+  const open = (await priv("private/get_open_orders")) as any[];
+  const now = Math.floor(Date.now() / 1000);
+  // P1 demo series: MAKER_P1_SERIES (ids, comma separated) on the preview,
+  // the local deployment file otherwise.
+  const p1Series: number[] = process.env.MAKER_P1_SERIES
+    ? process.env.MAKER_P1_SERIES.split(",").map((x) => Number(x.trim())).filter((x) => Number.isInteger(x))
+    : (dep.series ?? []).filter((s: any) => s.role === "p1_demo").map((s: any) => s.id);
+  for (const inst of instruments) {
+    if (inst.state !== "open" || now >= inst.cutoff - 10) continue;
+    const mine = open.filter((o) => o.instrument_name === inst.instrument_name);
+    const t = await rpc("public/get_ticker", { instrument_name: inst.instrument_name });
+    if (p1Series.includes(inst.series_id)) {
+      // P1: one sell lot near mark, a funded 3-lot bid below; placed once, never refreshed.
+      // Orders that are not part of that pair (the normal ladder, from before
+      // MAKER_P1_SERIES was set) are cancelled first.
+      const p1Pair = (o: any) => (o.direction === "sell" && o.amount_lots === 1) || (o.direction === "buy" && o.amount_lots === 3);
+      if (mine.some((o) => !p1Pair(o))) {
+        await priv("private/cancel_all", { instrument_name: inst.instrument_name });
+        mine.length = 0;
+      }
+      if (mine.length === 0 && t.mark_status === "ok" && t.band) {
+        const ask = Math.max(t.band.floor, Math.round(t.mark_price));
+        const bid = Math.max(t.band.floor, Math.round(t.mark_price * 0.9));
+        await place(inst, false, 1, ask);
+        await place(inst, true, 3, bid);
+        console.log(`[maker] P1 ${inst.instrument_name}: ask 1 @ ${ask}, bid 3 @ ${bid}`);
+      }
+      continue;
+    }
+    if (p1Only) continue;
+    if (t.mark_status !== "ok" || !t.band) {
+      if (mine.length) await priv("private/cancel_all", { instrument_name: inst.instrument_name });
+      lastMark.delete(inst.instrument_name);
+      continue;
+    }
+    const m = t.mark_price as number;
+    const prev = lastMark.get(inst.instrument_name);
+    if (mine.length > 0 && prev && Math.abs(m - prev) / Math.max(prev, 1) < 0.05) continue;
+    // Forget the old centre first: if this requote is cut short (restart,
+    // refused login), the partial ladder is replaced on the next round.
+    lastMark.delete(inst.instrument_name);
+    if (mine.length) await priv("private/cancel_all", { instrument_name: inst.instrument_name });
+    if (m < 2) continue;
+    const half = Math.max(1, Math.round(m * 0.06));
+    const levels = [
+      { bid: m - half, ask: m + half, lots: 5 },
+      { bid: m - 2 * half, ask: m + 2 * half, lots: 10 },
+    ];
+    for (const l of levels) {
+      if (l.bid >= 1 && l.bid >= t.band.floor) await place(inst, true, l.lots, l.bid);
+      if (l.ask >= t.band.floor) await place(inst, false, l.lots, l.ask);
+    }
+    lastMark.set(inst.instrument_name, m);
+  }
+}
+
+console.log(`[maker] team maker ${main.address} quoting via session ${session.address}${p1Only ? " (P1 only)" : ""}`);
+// Every step is retried on the next round: the matcher or the RPC may be down
+// at start or restart for a while.
+let funded = false;
+for (;;) {
+  if (!funded) funded = await fund().catch((err) => (console.error("[maker] deposit:", (err as Error).message), false));
+  try {
+    await quoteAll();
+  } catch (err) {
+    console.error("[maker]", (err as Error).message);
+  }
+  await pause(INTERVAL_MS);
+}

@@ -1,5 +1,8 @@
 packages:
   - web
+  - matcher
+  - maker
+  - trader
 
 allowBuilds:
   bufferutil: true

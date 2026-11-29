@@ -1,0 +1,376 @@
+# Deploying the orderbook preview (GIWA Sepolia)
+
+The owner runs every step below. Nothing in this repo deploys, funds keys or
+changes Coolify by itself.
+
+The preview shares nothing with the existing Writ desk. Its keys, contracts
+(including a new adapter instance), Coolify apps and database volume are all
+its own. The desk's `web/`, root `Dockerfile`, environment, contracts and
+database stay as they are.
+
+Secrets live in a file outside the repo (for example `~/writ-preview.env`,
+`chmod 600`). Load it with `set -a; . ~/writ-preview.env; set +a`. Never put a
+key in a command line, a commit, a chat or a log; both check scripts below
+print addresses only.
+
+## Runbook, in order
+
+### 0. Get the code to the server
+
+Coolify builds from GitHub, and this code exists only in the local checkout
+(branch `orderbook-v1`, not pushed). The path is a separate branch in the
+same private repository (`erenyegit/WritFi`). The desk's app keeps building
+from its own branch, so nothing reaches it.
+
+1. Commit only the orderbook files on `orderbook-v1`:
+   - `contracts/src/orderbook/`, `contracts/test/orderbook/` and
+     `contracts/script/DeployOrderbook.s.sol`;
+   - `matcher/`, `maker/`, `trader/` and `docs/orderbook/`;
+   - `pnpm-workspace.yaml` and `pnpm-lock.yaml`.
+
+   Leave out the `web/` changes and `web/components/motion/Grain.tsx` (desk
+   and grain work), and `reports/`. Check `git diff --cached --stat` before
+   committing.
+2. Push with the branch named explicitly:
+   `git push -u origin orderbook-v1`. The local branch tracks `origin/main`,
+   so a bare `git push` could aim at `main`.
+3. In Coolify, point the three new apps at `orderbook-v1`. Make sure the
+   desk's app is not set to that branch.
+
+Facts behind this path:
+- The lockfile change only adds entries.
+- The desk's Docker install (`pnpm install --frozen-lockfile` with only
+  `web/package.json` in the image) was rehearsed with these workspace and
+  lockfile files and succeeds. The orderbook folders are skipped because
+  they are not in that image. Nothing changes for the desk until this branch
+  is merged.
+
+### 1. Create new keys
+
+Use one new key per role and never reuse a desk key. Generate them in your
+own terminal, for example with `cast wallet new`.
+
+| Role | Env var | Pays gas for | Notes |
+| --- | --- | --- | --- |
+| Deployer / owner | `ORDERBOOK_DEPLOYER_PRIVATE_KEY` (deploy), `OWNER_PRIVATE_KEY` (series) | the deploy, series listings, maker inventory transfer | Lists series and funds the vault. It cannot mint or change an open series. It is also the treasury (5,000,000 tUSDC genesis) unless `ORDERBOOK_TREASURY` is set. |
+| Filler | `FILLER_PRIVATE_KEY` (matcher); its address as `ORDERBOOK_FILLER_ADDRESS` (deploy) | every fill | The only address allowed to call `fill`. |
+| Keeper | `KEEPER_PRIVATE_KEY` (matcher) | settlement calls | No role on chain; settlement calls are permissionless. |
+| Team maker | `MAKER_PRIVATE_KEY` (maker) | approve, deposit, session key renewals | Its tUSDC comes from the treasury in step 6. |
+
+### 2. Fund the keys with GIWA Sepolia ETH
+
+- **Deployer:** what the step 4 dry run reports, plus a margin for the
+  listings in step 7.
+- **Filler and keeper:** the health check (step 9) warns below 0.05 ETH and
+  fails below 0.01 ETH. Fund at least that, and more for long test runs.
+- **Maker:** a little, for a handful of transactions.
+
+### 3. Preflight from the server, before any deploy
+
+This checks from the server itself that Pyth (index), Hermes (settlement
+proofs, including 7 days back) and Deribit (IV) answer with the key, that
+the marks come out valid, and that the clock is right.
+
+In Coolify, create the matcher app (section "Services" below) with these two
+temporary settings:
+- start command `node matcher/scripts/preflight.ts; sleep 600`;
+- env `RPC_URL`, `PYTH_API_KEY`, `FILLER_PRIVATE_KEY`, `KEEPER_PRIVATE_KEY`,
+  plus `HERMES_URL` and `DERIBIT_URL` if they are not the defaults.
+
+Deploy it and read the log. Any other shell on that server with Node ≥ 22.18
+and a checkout of the branch works too.
+
+Every check is either **required** or **informational**:
+- A required check must be PASS; anything else is shown as FAIL.
+- Informational lines carry "(informational)": the owner, deployer and maker
+  keys (not needed on the matcher server), the Deribit/Pyth index comparison,
+  and the adapter before step 5.
+
+The last lines sum it up, for example `Required: 12 of 12 passed.`, then the
+informational lines that were not PASS, then the result:
+- `Result: required checks passed (exit 0)` only when every required check
+  passed;
+- otherwise `Result: NOT READY (exit 1)`, listing what was not met.
+
+A required check that could not run (because an earlier one failed) counts as
+not met. The required lines:
+
+| Line | Must show |
+| --- | --- |
+| `runtime` | Node 22.18 or later |
+| `rpc` | chain 91342 |
+| `key filler`, `key keeper` | the expected addresses and their ETH; no "same address" warning |
+| `pyth index` | a BTC/USD price published at most 10 s ago |
+| `hermes 1 h ago`, `24 h ago`, `7 d ago` | a tick 0–60 s after each anchor |
+| `deribit iv` | expiries with a usable smile |
+| `mark weekly`, `mark short` | `status ok` (the short one with `deribit_front`, or `deribit_interpolated` when today's 08:00 UTC expiry is less than 45 min away) |
+| `clock` | PASS (server clock within 15 s of the chain and 3 s of Deribit) |
+
+Here `adapter` is SKIP (informational), because the contracts do not exist
+yet. Stop unless the result line says `required checks passed`. Without Pyth and Deribit from this server the preview has no
+valid mark, and without Hermes nothing settles.
+
+### 4. Deploy the contracts: new token, new adapter, clearing
+
+From `contracts/`, with these in the environment:
+- `ORDERBOOK_DEPLOYER_PRIVATE_KEY`;
+- `ORDERBOOK_FILLER_ADDRESS`;
+- `ORDERBOOK_VAULT_FUNDING` (whole tUSDC, for example `100000`).
+
+Every name starts with `ORDERBOOK_` on purpose. Forge also loads
+`contracts/.env`, which holds the desk's own deploy settings, and none of them
+may leak into this deploy. Leave `ORDERBOOK_REUSE_ADAPTER` unset, so a new
+adapter instance is deployed.
+
+```bash
+forge script script/DeployOrderbook.s.sol --rpc-url giwa_sepolia
+```
+
+That is the dry run. It prints, first:
+- `deployer (owner)`, `filler` and `treasury`: they must be your step 1
+  addresses;
+- `adapter new instance`;
+- the vault funding;
+- the gas estimate (about 8.7 M gas).
+
+The script refuses any chain other than 91342, and a filler equal to the
+deployer. When everything matches, run the same command with `--broadcast`
+added.
+
+```bash
+forge script script/DeployOrderbook.s.sol --rpc-url giwa_sepolia --broadcast
+```
+
+Write down `ORDERBOOK_TOKEN`, `ORDERBOOK_CLEARING`, `ORDERBOOK_ADAPTER` and
+`ORDERBOOK_DEPLOY_BLOCK`. Explorer source verification (`forge
+verify-contract`) is optional.
+
+### 5. Preflight again, with the new adapter
+
+Add `ORDERBOOK_ADAPTER=<address from step 4>` to the temporary matcher app and
+deploy it again. `adapter` is now a required check: it must be PASS with
+`verified <price>` for each of the three anchors, and the result line must say
+`required checks passed`. That proves the new adapter instance accepts the
+proofs the keeper will fetch.
+
+### 6. Maker inventory
+
+Move tUSDC (6 decimals) from the treasury to the maker, for example
+1,000,000, with a plain transfer of `1000000000000` base units on
+`ORDERBOOK_TOKEN`. The maker deposits 500,000 of it by itself.
+
+### 7. List series
+
+Run this from any machine, with `OWNER_PRIVATE_KEY`, `RPC_URL`,
+`CLEARING_ADDRESS=<ORDERBOOK_CLEARING>` and `PYTH_API_KEY` in the environment.
+The script is a dry run by default; check its plan first.
+
+```bash
+node matcher/scripts/list-series.ts --weekly --short 45
+```
+
+Then send the listings by running it again with `--broadcast`:
+
+```bash
+node matcher/scripts/list-series.ts --weekly --short 45 --broadcast
+```
+
+The script applies the listing floor (no call below half the index) and skips
+any series already on chain. Short series expire 45 minutes after listing, so
+for a later session list only `--short 45`, right before the session.
+
+For P1, list a second short series (for example `--short 50`), and put the id
+of its at-the-money strike in the maker's `MAKER_P1_SERIES`. The script prints
+the ids. Then restart the maker: it cancels its normal quotes on that series
+and places the P1 pair.
+
+### 8. Start the three services
+
+Set the matcher's start command back to `node matcher/src/main.ts`, then
+start the apps in this order: matcher (wait for `GET /health`), maker,
+trader. Commands and env are under "Services" below.
+
+### 9. Health check
+
+Run this from any machine. It needs no key and is read-only.
+
+```bash
+MATCHER_URL=https://<matcher domain> TRADER_URL=https://<trader domain> node matcher/scripts/health.ts
+```
+
+Give both URLs. Every check is required: the run ends with `All 12 checks
+PASS. Result: healthy (exit 0)` only when every line is PASS. A WARN, a SKIP
+(for example no `TRADER_URL`) or a check that could not run gives `Result:
+NOT HEALTHY (exit 1)` with the list of what was not met.
+
+| Line | Checks |
+| --- | --- |
+| `health` | the matcher is not on a local chain |
+| `feeds` | Pyth index at most 10 s old; IV fetched within 2 min |
+| `submitter` | nothing recovering or stuck |
+| `keeper` | Hermes proofs, no error |
+| `series` | open series with a valid Pyth/Deribit mark |
+| `book` | the maker quotes both sides |
+| `websocket` | a snapshot through the proxy on `/ws` |
+| `dev hooks` | refused |
+| `chain` | clearing has code; the indexer keeps up |
+| `filler gas`, `keeper gas` | ETH balances |
+| `trader` | the bundle was built for this matcher URL |
+
+### 10. P1–P7 with MetaMask
+
+Run them as in `reports/Writ_Trader_Testnet_Fable_Guncel.md`. Before each
+session, take a snapshot of the test wallets and write the expected values
+down; afterwards, produce the report. Both commands are read-only and need no
+key.
+
+```bash
+RPC_URL=… CLEARING_ADDRESS=… TOKEN_ADDRESS=… ACCOUNTS=alice=0x…,bob=0x… node matcher/scripts/evidence.ts snapshot before.json
+```
+
+```bash
+RPC_URL=… CLEARING_ADDRESS=… TOKEN_ADDRESS=… ACCOUNTS=alice=0x…,bob=0x… node matcher/scripts/evidence.ts report before.json --expect expected.json --md report.md
+```
+
+`expected.json` gives every account in `ACCOUNTS` both values:
+- `free`: clearing balance minus locked, in tUSDC as a string with at most 6
+  decimals, for example `"24983.000000"`;
+- `positions`: the complete set of non-zero positions, as series id to lots
+  (long positive). Use `{}` for flat. A position the file does not list must
+  be 0.
+
+The report:
+- reads all state at one block per run;
+- refuses a snapshot taken for another chain, clearing, token or account
+  list;
+- compares amounts exactly in token units (6 decimals, no rounding or
+  tolerance).
+
+It lists, since the snapshot:
+- each account's balance changes against `expected.json`;
+- every trade, deposit, withdrawal, on-chain cancel, session and epoch event,
+  with its explorer link;
+- each settlement: kind, price, minutes after T, the keeper's transaction and
+  the per-account settlement. With `PYTH_API_KEY` set, it also checks that
+  the price equals Hermes' first tick at the anchor (T, or T + 5 min for a
+  fallback).
+
+For P3 and P7 (settlement), run the report with `PYTH_API_KEY`: without it,
+the settlement lines say `Hermes check not requested`, and the price is not
+verified. Take the snapshot before the series expires. If a series was
+finalized before the snapshot, its price is outside the report; with the key
+set, that is NOT VERIFIED.
+
+It ends with a verdict:
+- `VERIFIED` (exit 0) only when expectations were given, every one matched,
+  and every requested Hermes check succeeded.
+- Otherwise `NOT VERIFIED` (exit 1), with the list of what did not match or
+  could not be checked. That covers:
+  - an account without expectations, or an unknown account or field;
+  - a missing `free` or `positions`;
+  - an amount with more than 6 decimals;
+  - no `--expect`;
+  - a failed or disagreeing Hermes check.
+
+With `--md`, the file is first overwritten with a NOT VERIFIED placeholder, so
+a failed run never leaves an earlier VERIFIED report behind.
+
+Count a P-test as passed only on `VERIFIED`.
+
+The off-chain cancel evidence is the matcher's log: one `[event]` JSON line
+per order step (`order_accepted`, `order_closed` with its reason, and
+`fill_matched` / `fill_confirmed` with the transaction), time-ordered,
+without signatures.
+
+No outside invitation until the relayer (zero-ETH onboarding and emergency
+revoke) is built and tested.
+
+To stop the preview, stop the three apps. The contracts are testnet-only and
+stay; nothing on the desk changes.
+
+## Services (Coolify)
+
+All three apps build from the **repository root** (base directory `/`). The
+maker and the trader import `matcher/shared/`, so a build from `maker/` or
+`trader/` alone cannot start. Do not use the root `Dockerfile`; it builds the
+existing desk.
+
+Commit the three folders, `docs/orderbook/`, `pnpm-workspace.yaml` and
+`pnpm-lock.yaml` together; without the lockfile changes `--frozen-lockfile`
+fails. The lockfile change only adds the three packages' entries: no existing
+line changes, so the desk's resolved dependencies stay the same.
+
+Give the matcher and the maker the explicit build command below. With an empty
+build command, Nixpacks runs the root `build` script, which is the desk's web
+build.
+
+The runtime must be Node 22.18 or later. Node 26 is what was tested; the
+matcher and maker run TypeScript through Node's type stripping, with no build
+step. With Nixpacks, set `NIXPACKS_NODE_VERSION` to the newest major the
+builder offers (22 or later). Whatever the builder, confirm the version with
+the preflight's `runtime` line; if it cannot reach 22.18, use a Node 24 base
+image instead. The lockfile was written by pnpm 11.0.9, so the commands below
+pin that version.
+
+| App | Install | Build | Start |
+| --- | --- | --- | --- |
+| Matcher | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/matcher` | `echo no build step` | `node matcher/src/main.ts` |
+| Maker | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/maker` | `echo no build step` | `node maker/src/maker.ts` |
+| Trader | `npx --yes pnpm@11.0.9 install --frozen-lockfile --filter @writ-orderbook/trader` | `npx --yes pnpm@11.0.9 --filter @writ-orderbook/trader build` | `npx --yes pnpm@11.0.9 --filter @writ-orderbook/trader start` (port 3100) |
+
+### Matcher
+
+It needs a public HTTPS domain and one persistent volume for `DATA_DIR`.
+
+| Env | Value |
+| --- | --- |
+| `RPC_URL` | GIWA Sepolia RPC |
+| `CLEARING_ADDRESS`, `TOKEN_ADDRESS`, `DEPLOY_BLOCK` | `ORDERBOOK_CLEARING`, `ORDERBOOK_TOKEN`, `ORDERBOOK_DEPLOY_BLOCK` from step 4 |
+| `FILLER_PRIVATE_KEY`, `KEEPER_PRIVATE_KEY` | secrets |
+| `PYTH_API_KEY` | secret; index and settlement proofs |
+| `HERMES_URL`, `DERIBIT_URL` | optional |
+| `INDEX_SOURCE=pyth`, `IV_SOURCE=deribit`, `PROOF_SOURCE=hermes` | required outside a local chain |
+| `PORT`, `DATA_DIR` | for example `8790`, `/data/matcher` |
+| `HOST` | `0.0.0.0` (the default `127.0.0.1` cannot be reached from the proxy or the maker container) |
+| `LOGIN_TTL_S` | optional; API login lifetime, default `86400` (5–86400) |
+
+The matcher refuses to start outside a local chain with any other index, IV or
+proof source. The `dev/*` methods answer only on a local chain and only to a
+loopback peer, even with `HOST=0.0.0.0`.
+
+HTTP JSON-RPC and the WebSocket (`/ws`) share one port; `GET /health` is the
+health check. The terminal runs in the browser, so `NEXT_PUBLIC_MATCHER_URL`
+must be the matcher's public HTTPS address, and the proxy must pass WebSocket
+upgrades on `/ws`. The maker can use the internal address Coolify gives the
+matcher, or the same public URL.
+
+### Maker
+
+It needs one small persistent volume.
+
+| Env | Value |
+| --- | --- |
+| `RPC_URL`, `MATCHER_URL`, `CLEARING_ADDRESS`, `TOKEN_ADDRESS` | as above |
+| `MAKER_PRIVATE_KEY` | secret |
+| `MAKER_SESSION_FILE` | on the volume, for example `/data/maker/session.json`. Without a volume every redeploy authorizes a new session key, and an account allows 5 live keys. |
+| `MAKER_INTERVAL_MS` | optional, default `5000` |
+| `MAKER_P1_SERIES` | for P1 only: the series id(s) the maker quotes on fixed, never-refreshed P1 terms (a 1-lot ask near the mark and a funded 3-lot bid below it); set it, then restart the maker |
+
+How the maker behaves on its own:
+- It logs in again when the matcher restarts or its login ends.
+- It renews its session key on chain when less than a day is left and pays
+  that gas. A failed renewal is logged as a WARNING, and the key is used
+  until it ends.
+- If its deposit fails, it keeps quoting with what is already deposited.
+- A revoked key stops it. It logs the reason and does not authorize another
+  key until the session file is removed and the maker is restarted.
+
+### Trader
+
+The build-time env ends up in the browser bundle, so it holds no secrets:
+`NEXT_PUBLIC_MATCHER_URL`, `NEXT_PUBLIC_RPC_URL`,
+`NEXT_PUBLIC_CLEARING`, `NEXT_PUBLIC_TOKEN`, `NEXT_PUBLIC_TEAM_MAKER` (the
+maker's address), `NEXT_PUBLIC_EXPLORER`, `NEXT_PUBLIC_LOCAL=0`.
+
+`next start` listens on every interface by default. A production build writes
+about 100 MB to `trader/.next`.
