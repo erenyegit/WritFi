@@ -243,7 +243,7 @@ describe("R4 manual-exit quote", () => {
     const q = (direction: string) => s.rpc("private/get_exit_quote", { instrument_name: ser.name, direction }, u.token);
 
     await s.order(w, ser, { isBuy: true, lots: 2, price: 90 }); // session bid
-    assert.deepEqual((await q("sell")).levels, [{ price: 90, lots: 2 }]);
+    assert.deepEqual((await q("sell")).levels, [{ price: 90, lots: 2, team_lots: 0 }]);
     // Mark goes stale: the session bid cannot fill, so it is not offered.
     await s.feed([{ name: ser.name, mark: 100 }], 60_000, { indexAge: 15 });
     const stale = await q("sell");
@@ -252,10 +252,10 @@ describe("R4 manual-exit quote", () => {
     assert.equal(stale.mark_status, "index_stale");
     // A main-key bid is executable without a mark.
     await s.order(mm, ser, { isBuy: true, lots: 1, price: 80, main: true });
-    assert.deepEqual((await q("sell")).levels, [{ price: 80, lots: 1 }]);
+    assert.deepEqual((await q("sell")).levels, [{ price: 80, lots: 1, team_lots: 0 }]);
     // With a fresh mark at 40 (cap 80), the session bid at 90 is outside its own band.
     await s.feed([{ name: ser.name, mark: 40 }]);
-    assert.deepEqual((await q("sell")).levels, [{ price: 80, lots: 1 }]);
+    assert.deepEqual((await q("sell")).levels, [{ price: 80, lots: 1, team_lots: 0 }]);
     // The user's own order is never offered, and an exit stops at it (self-match):
     // levels behind it are not reachable.
     await s.feed([{ name: ser.name, mark: 100 }]);
@@ -358,7 +358,7 @@ describe("R9-R10 exit quote and reserve enforcement", () => {
     assert.equal(q.blocked_by_own_order, 95);
     await s.rpc("private/cancel", { nonce: own.nonce.toString() }, u.token);
     const q2 = await s.rpc("private/get_exit_quote", { instrument_name: ser.name, direction: "sell" }, u.token);
-    assert.deepEqual(q2.levels, [{ price: 90, lots: 1 }]);
+    assert.deepEqual(q2.levels, [{ price: 90, lots: 1, team_lots: 0 }]);
     assert.equal(q2.blocked_by_own_order, null);
   });
 

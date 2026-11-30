@@ -2,6 +2,9 @@ import { readFileSync, existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { getAddress, isAddress } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+
 import type { Address, Hex } from "../shared/orders.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -33,6 +36,11 @@ export interface Config {
   deribitUrl: string;
   /** Local anvil only: dev helpers such as funding gas. */
   local: boolean;
+  /**
+   * The team maker's account. Book levels report how many of their lots are
+   * its orders, so the terminal can label that depth. Null: nothing labelled.
+   */
+  teamMaker: Address | null;
 }
 
 export interface LocalDeployment {
@@ -63,6 +71,16 @@ function isLocalRpc(url: string): boolean {
   }
 }
 
+/** TEAM_MAKER_ADDRESS if set (must be an address); on a local chain, the deployment's maker. */
+function teamMakerFrom(value: string | undefined, localMakerKey: Hex | undefined): Address | null {
+  if (value) {
+    // Strict: an all-lowercase address or a correct EIP-55 checksum; a mistyped checksummed value is refused.
+    if (!isAddress(value)) throw new Error("TEAM_MAKER_ADDRESS is not an address (or its checksum is wrong)");
+    return getAddress(value) as Address;
+  }
+  return localMakerKey ? (privateKeyToAccount(localMakerKey).address as Address) : null;
+}
+
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const env = process.env;
   const dep = readLocalDeployment(env.DEPLOYMENT_FILE ? resolve(env.DEPLOYMENT_FILE) : LOCAL_DEPLOYMENT_FILE);
@@ -86,6 +104,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     hermesUrl: env.HERMES_URL || "https://pyth.dourolabs.app/hermes",
     deribitUrl: env.DERIBIT_URL || "https://www.deribit.com",
     local,
+    teamMaker: teamMakerFrom(env.TEAM_MAKER_ADDRESS, local ? dep?.makerKey : undefined),
     ...overrides,
   };
   if (!cfg.clearing || !cfg.token) throw new Error("CLEARING_ADDRESS and TOKEN_ADDRESS are required (or run the local deploy)");

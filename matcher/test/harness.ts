@@ -171,6 +171,7 @@ export class Stack {
       env: {
         ...process.env,
         MATCHER_FAULT: "",
+        TEAM_MAKER_ADDRESS: "",
         ...extraEnv,
         DEPLOYMENT_FILE: resolve(this.dir, "deployment.json"),
         DATA_DIR: resolve(this.dir, "db"),

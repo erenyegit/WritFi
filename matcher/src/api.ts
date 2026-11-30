@@ -468,6 +468,7 @@ export class Api {
         if (!m) continue;
         const mine = t.order.account.toLowerCase() === acct ? t : m.order.account.toLowerCase() === acct ? m : null;
         if (!mine) continue;
+        const other = mine === t ? m : t;
         // Confirmed legs report what the chain filled; a leg clipped to zero never traded.
         const lots = f.status === "confirmed" ? Number(l.filled ?? l.lots) : Number(l.lots);
         if (f.status === "confirmed" && lots === 0) continue;
@@ -478,6 +479,7 @@ export class Api {
           instrument_name: t.instrument,
           direction: mine.order.isBuy ? "buy" : "sell",
           liquidity: mine === t ? "taker" : "maker",
+          counterparty_team_maker: this.engine.isTeam(other.order.account),
           lots,
           price: Number(l.price),
           order_id: mine.id,

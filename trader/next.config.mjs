@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { privateKeyToAccount } from "viem/accounts";
 
 // Local runs read the anvil deployment written by matcher/scripts/local-deploy.ts.
 // Only public values reach the browser: addresses and URLs, never a key.
@@ -18,8 +17,6 @@ const config = {
     NEXT_PUBLIC_RPC_URL: process.env.NEXT_PUBLIC_RPC_URL ?? dep?.rpcUrl ?? "http://127.0.0.1:8545",
     NEXT_PUBLIC_CLEARING: process.env.NEXT_PUBLIC_CLEARING ?? dep?.clearing ?? "",
     NEXT_PUBLIC_TOKEN: process.env.NEXT_PUBLIC_TOKEN ?? dep?.token ?? "",
-    NEXT_PUBLIC_TEAM_MAKER:
-      process.env.NEXT_PUBLIC_TEAM_MAKER ?? (dep?.makerKey ? privateKeyToAccount(dep.makerKey).address : ""),
     NEXT_PUBLIC_EXPLORER: process.env.NEXT_PUBLIC_EXPLORER ?? "https://sepolia-explorer.giwa.io",
   },
 };

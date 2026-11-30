@@ -97,12 +97,21 @@ export class Engine {
   readonly chain: Chain;
   readonly feeds: Feeds;
   readonly clearing: Address;
+  /** Lowercased team maker account, or null; its resting lots are reported per level. */
+  readonly teamMaker: string | null;
 
-  constructor(db: Db, chain: Chain, feeds: Feeds, clearing: Address) {
+  constructor(db: Db, chain: Chain, feeds: Feeds, clearing: Address, teamMaker: Address | null = null) {
     this.db = db;
     this.chain = chain;
     this.feeds = feeds;
     this.clearing = clearing;
+    this.teamMaker = teamMaker ? teamMaker.toLowerCase() : null;
+  }
+
+  /** Whether an account is the team maker; null when no team maker is set (unknown, not "no"). */
+  isTeam(account: string | undefined): boolean | null {
+    if (this.teamMaker === null) return null;
+    return !!account && account.toLowerCase() === this.teamMaker;
   }
 
   on(l: Listener) {
@@ -744,6 +753,7 @@ export class Engine {
     const s = this.series.get(seriesId)!;
     const mv = this.feeds.markFor(s.expiry, s.strike, s.isCall);
     const levels = new Map<number, number>();
+    const team = new Map<number, number>();
     let skipped = 0;
     let blockedByOwnOrder: number | null = null;
     // Walk the counter side in matching priority: an exit stops at the user's own
@@ -774,8 +784,10 @@ export class Engine {
       }
       const p = Number(m.order.limitPrice);
       levels.set(p, (levels.get(p) ?? 0) + Number(rem));
+      if (this.isTeam(m.order.account)) team.set(p, (team.get(p) ?? 0) + Number(rem));
     }
-    const out = [...levels.entries()].map(([price, lots]) => ({ price, lots }));
+    const known = this.teamMaker !== null;
+    const out = [...levels.entries()].map(([price, lots]) => ({ price, lots, team_lots: known ? (team.get(price) ?? 0) : null }));
     out.sort((a, b) => (exitIsBuy ? a.price - b.price : b.price - a.price));
     return {
       levels: out,
@@ -924,20 +936,29 @@ export class Engine {
 
   // ------------------------------------------------------------------ views
 
+  /**
+   * Aggregated resting depth. `team_lots` is the part of a level's lots that
+   * belongs to the team maker, so the terminal can label it; null when no team
+   * maker is set. No other account is identified.
+   */
   book(seriesId: number) {
     const lv = (isBuy: boolean) => {
-      const m = new Map<string, bigint>();
+      const m = new Map<string, { lots: bigint; team: bigint }>();
       for (const r of this.orders.values()) {
         if (r.status !== "open" || r.seriesId !== seriesId || r.order.isBuy !== isBuy || r.order.tif !== TIF.GTC) continue;
         const rem = this.remaining(r);
         if (rem <= 0n) continue;
         const k = r.order.limitPrice.toString();
-        m.set(k, (m.get(k) ?? 0n) + rem);
+        const cur = m.get(k) ?? { lots: 0n, team: 0n };
+        cur.lots += rem;
+        if (this.isTeam(r.order.account)) cur.team += rem;
+        m.set(k, cur);
       }
-      const levels = [...m.entries()].map(([p, l]) => ({ price: Number(p), lots: Number(l) }));
+      const known = this.teamMaker !== null;
+      const levels = [...m.entries()].map(([p, l]) => ({ price: Number(p), lots: Number(l.lots), team_lots: known ? Number(l.team) : null }));
       levels.sort((a, b) => (isBuy ? b.price - a.price : a.price - b.price));
       let cum = 0;
-      return levels.map((x) => ({ ...x, cumulative: (cum += x.lots) }));
+      return levels.map((x) => ({ price: x.price, lots: x.lots, cumulative: (cum += x.lots), team_lots: x.team_lots }));
     };
     return { bids: lv(true), asks: lv(false) };
   }
@@ -978,6 +999,8 @@ export class Engine {
       taker_direction: t?.order.isBuy ? "buy" : "sell",
       legs: f.legs.map((l) => ({
         maker: this.orders.get(l.makerId)?.order.account,
+        // The team maker is on this leg, as its maker or as the fill's taker; null when no team maker is set.
+        team_maker: this.teamMaker === null ? null : !!(this.isTeam(this.orders.get(l.makerId)?.order.account) || this.isTeam(t?.order.account)),
         maker_order_id: l.makerId,
         lots: Number(l.filled ?? l.lots),
         planned_lots: Number(l.lots),

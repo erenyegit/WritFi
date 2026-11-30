@@ -59,7 +59,8 @@ type Ticker = {
   best_ask_price: number | null;
   best_ask_amount: number;
 };
-type Level = { price: number; lots: number; cumulative: number };
+/** team_lots: the part of the level that is the team maker's; null or absent when the matcher does not identify it. */
+type Level = { price: number; lots: number; cumulative: number; team_lots?: number | null };
 type Session = { signer: import("viem/accounts").PrivateKeyAccount; expiry: number };
 
 const btc = (lots: number) => (lots / 100).toFixed(2);
@@ -71,6 +72,16 @@ const fmtExpiry = (t: number) => {
   return d.getUTCHours() === 8 && d.getUTCMinutes() === 0 ? `${day} 08:00` : `${day} ${d.toISOString().slice(11, 16)}`;
 };
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
+/**
+ * The team maker label, always from the matcher: "team maker" for a level that
+ * is all its own, with its size when only part is; "unknown" when the matcher
+ * does not say (no team maker set, or an older matcher).
+ */
+const TEAM = "team\u00a0maker";
+const teamLabel = (lv: { lots: number; team_lots?: number | null }) =>
+  lv.team_lots == null ? "unknown" : lv.team_lots === 0 ? "" : lv.team_lots >= lv.lots ? TEAM : `${TEAM} ${btc(lv.team_lots)}`;
+const teamFlag = (v: boolean | null | undefined) => (v == null ? "unknown" : v ? TEAM : "");
+const wrap = { whiteSpace: "normal" } as const;
 
 let nonceCounter = 0;
 const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000);
@@ -780,6 +791,7 @@ export default function Terminal() {
                     <th className="l">Price</th>
                     <th>Size BTC</th>
                     <th>Total</th>
+                    <th className="l">Maker</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -788,10 +800,11 @@ export default function Terminal() {
                       <td className="l num ask">{lv.price}</td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
+                      <td className="l dim" style={wrap}>{teamLabel(lv)}</td>
                     </tr>
                   ))}
                   <tr>
-                    <td colSpan={3} className="spread num">
+                    <td colSpan={4} className="spread num">
                       {book.asks[0] && book.bids[0] ? `spread ${book.asks[0].price - book.bids[0].price}` : "no two-sided market"} · mark{" "}
                       {tk?.mark_price != null ? usd(tk.mark_price) : "—"} ({tk?.mark_status ?? "—"})
                     </td>
@@ -801,19 +814,27 @@ export default function Terminal() {
                       <td className="l num bid">{lv.price}</td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
+                      <td className="l dim" style={wrap}>{teamLabel(lv)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
               <h3 style={{ marginTop: 8 }}>Recent trades</h3>
               <table>
+                <thead>
+                  <tr>
+                    <th className="l">Price</th>
+                    <th>Size BTC</th>
+                    <th className="l">Party</th>
+                  </tr>
+                </thead>
                 <tbody>
                   {marketTrades.slice(0, 12).map((t) =>
                     t.legs.map((l: any, i: number) => (
                       <tr key={`${t.fill_id}-${i}`}>
                         <td className={`l num ${t.taker_direction === "buy" ? "bid" : "ask"}`}>{l.price}</td>
                         <td className="num">{btc(l.lots)}</td>
-                        <td className="dim">{String(l.maker).toLowerCase() === cfg.teamMaker ? "team maker" : ""}</td>
+                        <td className="l dim" style={wrap}>{teamFlag(l.team_maker)}</td>
                       </tr>
                     )),
                   )}
@@ -1098,6 +1119,7 @@ export default function Terminal() {
                   <th>Price</th>
                   <th>Size BTC</th>
                   <th>Role</th>
+                  <th className="l">Counterparty</th>
                   <th>Status</th>
                   <th className="l">Transaction</th>
                 </tr>
@@ -1111,6 +1133,7 @@ export default function Terminal() {
                     <td className="num">{t.price}</td>
                     <td className="num">{btc(t.lots)}</td>
                     <td>{t.liquidity}</td>
+                    <td className="l dim">{teamFlag(t.counterparty_team_maker)}</td>
                     <td>{t.status}</td>
                     <td className="l num">
                       {t.tx_hash ? cfg.local ? short(t.tx_hash) : <a href={`${cfg.explorer}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)}</a> : "pending"}
@@ -1143,7 +1166,7 @@ export default function Terminal() {
                 <span className="num">{usd(Number(balance.balance))}</span>
               </div>
               <div className="dim" style={{ marginTop: 8 }}>
-                Faucet and test subsidies are not trading profit. This test economy is not presented as fully collateralized.
+                Faucet and test subsidies are not trading profit. Test USDC has no value, and this test economy is not a mainnet risk engine.
               </div>
             </div>
           )}
@@ -1182,7 +1205,10 @@ export default function Terminal() {
                 {manualExit.quote.levels.length
                   ? manualExit.quote.levels
                       .slice(0, 3)
-                      .map((l: any) => `${l.price} × ${btc(l.lots)}`)
+                      .map((l: any) => {
+                        const who = teamLabel(l);
+                        return `${l.price} × ${btc(l.lots)}${who ? ` (${who})` : ""}`;
+                      })
                       .join(" · ")
                   : "none"}
               </span>

@@ -68,7 +68,8 @@ test("R25a the local test stack is reported as not preview-ready, check by check
   assert.match(r.out, /\[FAIL\] feeds\s+index manual/);
   assert.match(r.out, /\[FAIL\] keeper\s+no keeper/);
   assert.match(r.out, /\[FAIL\] series\s+1 open · 0 with a valid Pyth\/Deribit mark/);
-  assert.match(r.out, /\[PASS\] book\s+1 of 1 open series have both bids and asks/);
+  // The stack's maker is not the team maker (the deployment's maker is), so none of the depth is labelled.
+  assert.match(r.out, /\[WARN\] book\s+1 of 1 open series have both bids and asks · none of the depth is TEAM_MAKER_ADDRESS's/);
   assert.match(r.out, /\[PASS\] websocket/);
   assert.match(r.out, /\[FAIL\] dev hooks\s+dev\/set_feed answered/);
   assert.match(r.out, /\[PASS\] chain\s+chain 91342 · clearing has code/);
@@ -80,6 +81,8 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   const filler = privateKeyToAccount(KEYS[1]).address;
   const keeper = privateKeyToAccount(KEYS[9]).address;
   const name = "BTC-29NOV26-60000-C";
+  // team_lots on every level: a number when the matcher knows the team maker, null when it does not.
+  let teamLots: number | null = 5;
   const { url, server } = await serve(async (req, res) => {
     const json = (body: unknown) => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -110,7 +113,7 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
     const result: Record<string, unknown> = {
       "public/get_all_instruments": [{ instrument_name: name, state: "open", cutoff: t + 3600 }],
       "public/get_ticker": { instrument_name: name, mark_status: "ok", iv_source: "deribit_exact", index_source: "pyth" },
-      "public/get_order_book": { bids: [{ price: 90, lots: 5 }], asks: [{ price: 110, lots: 5 }] },
+      "public/get_order_book": { bids: [{ price: 90, lots: 5, team_lots: teamLots }], asks: [{ price: 110, lots: 5, team_lots: teamLots }] },
     };
     if (msg.method === "dev/set_feed") return json({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "local only" } });
     json({ jsonrpc: "2.0", id: msg.id, result: result[msg.method] ?? null });
@@ -125,6 +128,7 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   for (const check of ["health", "feeds", "submitter", "keeper", "series", "book", "websocket", "dev hooks", "chain", "filler gas", "keeper gas", "trader"]) {
     assert.match(r.out, new RegExp(`\\[PASS\\] ${check}\\s`), `${check}:\n${r.out}`);
   }
+  assert.match(r.out, /\[PASS\] book\s+1 of 1 open series have both bids and asks · team maker depth labelled on 1/);
   assert.match(r.out, /All 12 checks PASS\.\nResult: healthy \(exit 0\)\./);
 
   // R25c: what the runbook calls "every line PASS" is what the exit code checks.
@@ -139,6 +143,17 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   assert.equal(lowGas.code, 1);
   assert.match(lowGas.out, /\[WARN\] filler gas .*0\.0015 ETH/);
   assert.match(lowGas.out, /not met: filler gas WARN/);
+
+  // Unlabelled depth is a warning, and the note says which setting is wrong.
+  teamLots = null;
+  const unset = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  assert.equal(unset.code, 1);
+  assert.match(unset.out, /\[WARN\] book .*TEAM_MAKER_ADDRESS is not set on the matcher/);
+  teamLots = 0;
+  const wrong = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  assert.equal(wrong.code, 1);
+  assert.match(wrong.out, /\[WARN\] book .*must be the maker's main account, not its session key/);
+  teamLots = 5;
   wss.close();
 });
 

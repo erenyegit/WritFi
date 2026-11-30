@@ -227,7 +227,7 @@ NOT HEALTHY (exit 1)` with the list of what was not met.
 | `submitter` | nothing recovering or stuck |
 | `keeper` | Hermes proofs, no error |
 | `series` | open series with a valid Pyth/Deribit mark |
-| `book` | the maker quotes both sides |
+| `book` | the maker quotes both sides, and that depth is labelled as the team maker's (`TEAM_MAKER_ADDRESS`) |
 | `websocket` | a snapshot through the proxy on `/ws` |
 | `dev hooks` | refused |
 | `chain` | clearing has code; the indexer keeps up |
@@ -395,6 +395,7 @@ It needs a public HTTPS domain and one persistent volume for `DATA_DIR`.
 | `PORT`, `DATA_DIR` | for example `8790`, `/data/matcher` |
 | `HOST` | `0.0.0.0` (the default `127.0.0.1` cannot be reached from the proxy or the maker container) |
 | `LOGIN_TTL_S` | optional; API login lifetime, default `86400` (5–86400) |
+| `TEAM_MAKER_ADDRESS` | the maker's main account address, as the maker logs it (`[maker] team maker 0x…`); not its session key, and not a private key. Book levels and exit quotes then report the team maker's part (`team_lots`), and trades flag it on either side, so the terminal labels it "team maker" (P6). Unset: the terminal shows "unknown" and the health check's `book` line is WARN. A mixed-case value must have a correct checksum. |
 
 The matcher refuses to start outside a local chain with any other index, IV or
 proof source. The `dev/*` methods answer only on a local chain and only to a
@@ -433,8 +434,13 @@ These values are build-time env: in Coolify, mark them "Available during
 build", since the Dockerfile reads them as build arguments. They end up in the
 browser bundle, so none of them may be a secret:
 `NEXT_PUBLIC_MATCHER_URL`, `NEXT_PUBLIC_RPC_URL`,
-`NEXT_PUBLIC_CLEARING`, `NEXT_PUBLIC_TOKEN`, `NEXT_PUBLIC_TEAM_MAKER` (the
-maker's address), `NEXT_PUBLIC_EXPLORER`, `NEXT_PUBLIC_LOCAL=0`.
+`NEXT_PUBLIC_CLEARING`, `NEXT_PUBLIC_TOKEN`, `NEXT_PUBLIC_EXPLORER`,
+`NEXT_PUBLIC_LOCAL=0`.
+
+The terminal takes every "team maker" label from the matcher
+(`TEAM_MAKER_ADDRESS`), so the trader has no team maker setting of its own;
+an old `NEXT_PUBLIC_TEAM_MAKER` in Coolify is ignored and can be deleted.
+Without `TEAM_MAKER_ADDRESS` the book and trades show "unknown".
 
 `next start` listens on every interface by default. A production build writes
 about 100 MB to `trader/.next`.
@@ -459,7 +465,9 @@ browsers warn about and Node rejects.
 
 Switch in this order, each step only once the previous one works:
 1. **Matcher.** Set its domain to `https://<matcher domain>`, with no path
-   and no trailing slash, and leave "Redirect HTTP to HTTPS" off for now.
+   and no trailing slash, and leave "Redirect HTTP to HTTPS" off for now. If
+   it is not set yet, add `TEAM_MAKER_ADDRESS` (the maker's main account):
+   the rebuilt trader takes the "team maker" label only from the matcher.
    Redeploy. Check the certificate:
    `curl -sSI https://<matcher domain>/health` must succeed without `-k`.
 2. **Maker.** Set `MATCHER_URL=https://<matcher domain>` and redeploy. Do not

@@ -121,3 +121,32 @@ test("R20 transport errors are classified by error class and code, never by text
   assert.equal(isTransportError(native), true);
   assert.equal(isTransportError(new Error("execution reverted: InsufficientBalance")), false);
 });
+
+test("S25b team maker flags: per level, on either side of a fill, and null (unknown) when no team maker is set", () => {
+  const put2 = (e: Engine) => {
+    let seq = 0;
+    return (kind: string, d: any) => e.apply(kind, d, ++seq, Date.now());
+  };
+  // B is the team maker. A rests 2 asks next to B's 3; then B takes A's bid as the taker.
+  const e = new Engine({} as any, {} as any, { now: () => 1_800_000_000 } as any, "0x0000000000000000000000000000000000000001", B);
+  const put = put2(e);
+  put("order_accepted", { order: orderToJson(order(A, 1, false, 2, TIF.GTC)), sig: "0x", instrument: "X" });
+  put("order_accepted", { order: orderToJson(order(B, 2, false, 3, TIF.GTC)), sig: "0x", instrument: "X" });
+  put("order_accepted", { order: orderToJson(order(A, 3, true, 1, TIF.GTC)), sig: "0x", instrument: "X" });
+  assert.deepEqual(e.book(0).asks.map((l) => [l.lots, l.team_lots]), [[5, 3]]);
+  assert.deepEqual(e.book(0).bids.map((l) => [l.lots, l.team_lots]), [[1, 0]]);
+  put("order_accepted", { order: orderToJson(order(B, 4, false, 1, TIF.IOC)), sig: "0x", instrument: "X" });
+  put("fill_matched", { id: "fill-1", takerId: `${B}:4`, seriesId: 0, legs: [{ makerId: `${A}:3`, lots: "1", price: "100" }] });
+  assert.deepEqual(e.fillView(e.fills.get("fill-1")!).legs.map((l) => l.team_maker), [true], "the team maker as taker is flagged too");
+  assert.equal(e.isTeam(A), false);
+
+  // Without a team maker nothing is claimed either way.
+  const u = new Engine({} as any, {} as any, { now: () => 1_800_000_000 } as any, "0x0000000000000000000000000000000000000001");
+  const putU = put2(u);
+  putU("order_accepted", { order: orderToJson(order(B, 1, false, 3, TIF.GTC)), sig: "0x", instrument: "X" });
+  putU("order_accepted", { order: orderToJson(order(A, 2, true, 1, TIF.IOC)), sig: "0x", instrument: "X" });
+  putU("fill_matched", { id: "fill-1", takerId: `${A}:2`, seriesId: 0, legs: [{ makerId: `${B}:1`, lots: "1", price: "100" }] });
+  assert.deepEqual(u.book(0).asks.map((l) => [l.lots, l.team_lots]), [[2, null]]);
+  assert.deepEqual(u.fillView(u.fills.get("fill-1")!).legs.map((l) => l.team_maker), [null]);
+  assert.equal(u.isTeam(B), null);
+});

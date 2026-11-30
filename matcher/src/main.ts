@@ -5,6 +5,7 @@ const cfg = loadConfig();
 const m = await startMatcher(cfg);
 console.log(
   `[matcher] listening on http://${cfg.host}:${cfg.port} (ws /ws) · clearing ${cfg.clearing} · index ${cfg.indexSource}` +
+    ` · team maker ${cfg.teamMaker ?? "not set"}` +
     (cfg.local ? " · local chain" : ""),
 );
 

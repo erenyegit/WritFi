@@ -154,3 +154,48 @@ test("S8 orderbook channel: publish_id rises by one per change; after a gap a fr
   assert.deepEqual(fresh.bids, msgs[msgs.length - 1].bids);
   await s.rpc("private/cancel_all", {}, m.token);
 });
+
+test("S25 book levels report the team maker's lots, and its trades name it as the counterparty", async () => {
+  // The local deployment's maker key is the team maker (TEAM_MAKER_ADDRESS unset, local chain).
+  const team = await s.withSession(await (async () => {
+    const a = s.actor(2);
+    await s.fund(a, 10_000n);
+    return a;
+  })());
+  const other = await s.trader(10_000n);
+  const t = await s.trader(10_000n);
+  await s.feed([{ name: ser.name, mark: 100 }]);
+  await s.order(team, ser, { isBuy: false, lots: 2, price: 105 });
+  await s.order(other, ser, { isBuy: false, lots: 3, price: 105 });
+  await s.order(other, ser, { isBuy: false, lots: 1, price: 107 });
+  await s.order(team, ser, { isBuy: true, lots: 1, price: 95 });
+  const book = await s.book(ser.name);
+  assert.deepEqual(
+    book.asks.map((l: any) => [l.price, l.lots, l.team_lots]),
+    [[105, 5, 2], [107, 1, 0]],
+  );
+  assert.deepEqual(book.bids.map((l: any) => [l.price, l.lots, l.team_lots]), [[95, 1, 1]]);
+
+  // The taker lifts the team maker's 2 lots first (time priority), then 1 of the other's.
+  const r = await s.order(t, ser, { isBuy: true, lots: 3, price: 105, tif: "ioc" });
+  assert.equal(r.fills.length, 1);
+  await s.settled();
+  const mine = ((await s.rpc("private/get_trades", {}, t.token)) as any[]).filter((x) => x.instrument_name === ser.name);
+  assert.deepEqual(
+    mine.map((x) => [x.lots, x.counterparty_team_maker]).sort(),
+    [[1, false], [2, true]],
+  );
+  // On the team maker's own row the counterparty is the taker, not the team maker.
+  const teamRows = ((await s.rpc("private/get_trades", {}, team.token)) as any[]).filter((x) => x.instrument_name === ser.name);
+  assert.equal(teamRows.length, 1);
+  assert.equal(teamRows[0].counterparty_team_maker, false);
+  assert.deepEqual((await s.book(ser.name)).asks.map((l: any) => [l.price, l.lots, l.team_lots]), [[105, 2, 0], [107, 1, 0]]);
+  // The public trade history flags the leg with the team maker and not the other one.
+  const hist = (await s.rpc("public/get_trade_history", { instrument_name: ser.name })) as any[];
+  const legs = hist.flatMap((f: any) => f.legs ?? []).filter((l: any) => l.price === 105);
+  assert.deepEqual(legs.map((l: any) => [l.lots, l.team_maker]).sort(), [[1, false], [2, true]]);
+  // An exit quote against the team maker's bid carries the same per-level count.
+  const q = await s.rpc("private/get_exit_quote", { instrument_name: ser.name, direction: "sell" }, t.token);
+  assert.deepEqual(q.levels.map((l: any) => [l.price, l.lots, l.team_lots]), [[95, 1, 1]]);
+  for (const a of [team, other, t]) await s.rpc("private/cancel_all", {}, a.token);
+});

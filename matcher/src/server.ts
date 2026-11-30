@@ -28,7 +28,7 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
   const feeds = new Feeds(cfg, opts.nowFn);
   feeds.start();
   if (cfg.indexSource !== "manual") await feeds.refreshIndex().catch(() => undefined);
-  const engine = new Engine(db, chain, feeds, cfg.clearing);
+  const engine = new Engine(db, chain, feeds, cfg.clearing, cfg.teamMaker);
   engine.fault = cfg.local ? (process.env.MATCHER_FAULT ?? "") : "";
   await engine.loadSeries();
   await engine.rebuild();

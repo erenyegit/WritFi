@@ -110,6 +110,11 @@ try {
   const open = all.filter((i) => i.state === "open" && now() < i.cutoff);
   const bad: string[] = [];
   let quoted = 0;
+  // Series whose bids and asks each include depth the matcher marks as the team maker's.
+  let labelled = 0;
+  // A level without a team_lots number: the matcher has no team maker set (or is older).
+  let unknown = false;
+  const team = (side: any[] | undefined) => (side ?? []).some((l) => typeof l.team_lots === "number" && l.team_lots > 0);
   for (const inst of open) {
     const t = (await rpc("public/get_ticker", { instrument_name: inst.instrument_name })).result;
     const fine = t?.mark_status === "ok" && String(t.iv_source).startsWith("deribit_") && t.index_source === "pyth";
@@ -117,10 +122,20 @@ try {
     else firstLive ??= inst.instrument_name;
     const book = (await rpc("public/get_order_book", { instrument_name: inst.instrument_name })).result;
     if (book?.bids?.length && book?.asks?.length) quoted++;
+    if (team(book?.bids) && team(book?.asks)) labelled++;
+    if ([...(book?.bids ?? []), ...(book?.asks ?? [])].some((l: any) => typeof l.team_lots !== "number")) unknown = true;
   }
   if (!open.length) report("series", "FAIL", "no open series before its cut-off");
   else report("series", bad.length === open.length ? "FAIL" : bad.length ? "WARN" : "PASS", `${open.length} open · ${open.length - bad.length} with a valid Pyth/Deribit mark${bad.length ? ` · not valid: ${bad.slice(0, 4).join("; ")}` : ""}`);
-  if (open.length) report("book", quoted ? "PASS" : "FAIL", `${quoted} of ${open.length} open series have both bids and asks`);
+  if (open.length) {
+    const state = !quoted ? "FAIL" : !labelled ? "WARN" : "PASS";
+    const note = labelled
+      ? ` · team maker depth labelled on ${labelled}`
+      : unknown
+        ? " · team maker not identified: TEAM_MAKER_ADDRESS is not set on the matcher (or the matcher is older)"
+        : " · none of the depth is TEAM_MAKER_ADDRESS's: it must be the maker's main account, not its session key";
+    report("book", state, `${quoted} of ${open.length} open series have both bids and asks${note}`);
+  }
 } catch (err) {
   report("series", "FAIL", why(err));
 }
