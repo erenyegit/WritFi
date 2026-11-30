@@ -1,0 +1,228 @@
+/* Evidence page. Uses the terminal's colour variables from globals.css. */
+
+.wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 28px 16px 48px;
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.brand {
+  font-weight: 650;
+  letter-spacing: 0.02em;
+}
+
+.brand small {
+  color: var(--muted);
+  font-weight: 500;
+  margin-left: 2px;
+}
+
+.top a,
+.contracts a,
+.series a,
+.foot a {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.top a:hover,
+.contracts a:hover,
+.series a:hover,
+.foot a:hover,
+.hash:hover {
+  text-decoration: underline;
+}
+
+.title {
+  margin: 28px 0 6px;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.lede {
+  margin: 0;
+  color: var(--muted);
+  max-width: 62ch;
+}
+
+.section {
+  margin-top: 30px;
+}
+
+.section h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.series {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.series code {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.txs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+
+.tx {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 12px 14px;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.n {
+  font-family: var(--mono);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.what {
+  margin: 0;
+  font-size: inherit;
+  font-weight: 600;
+}
+
+/* A step with no transaction (the off-chain cancel). */
+.note {
+  background: transparent;
+  border-style: dashed;
+}
+
+.tag {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 7px;
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.when {
+  margin-left: auto;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+
+.proves {
+  margin: 6px 0 8px;
+}
+
+.hash {
+  display: block;
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--blue);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.checks {
+  margin: 0;
+  padding-left: 18px;
+  display: grid;
+  gap: 6px;
+}
+
+.checks li::marker {
+  color: var(--dim);
+}
+
+.contracts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 14px;
+  font-size: 13px;
+}
+
+.pair {
+  display: contents;
+}
+
+.contracts dt {
+  color: var(--muted);
+}
+
+.role {
+  display: block;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.contracts dd {
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.foot {
+  margin-top: 34px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.top a {
+  white-space: nowrap;
+}
+
+@media (max-width: 520px) {
+  .brand small {
+    display: block;
+    margin-left: 0;
+  }
+
+  .title {
+    font-size: 21px;
+  }
+
+  .when {
+    margin-left: 0;
+    flex-basis: 100%;
+  }
+
+  .contracts {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .contracts dd {
+    margin-bottom: 8px;
+  }
+}

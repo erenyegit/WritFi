@@ -438,3 +438,46 @@ maker's address), `NEXT_PUBLIC_EXPLORER`, `NEXT_PUBLIC_LOCAL=0`.
 
 `next start` listens on every interface by default. A production build writes
 about 100 MB to `trader/.next`.
+
+The trader also serves `/evidence` (`trader/app/evidence/page.tsx`): a static
+page with the four preview transactions of 30 Nov 2026 and one line each on
+what they prove. It is prerendered at build time and reads neither the chain
+nor the env, so a change of config cannot change it.
+
+## Moving the preview to HTTPS
+
+Use your own subdomains: one A record per app, pointing to the server's IP
+(DNS only, no CDN proxy, so the HTTP-01 challenge reaches Traefik). Adding
+these records does not touch the domain's other records.
+
+Coolify's documentation advises against switching its generated sslip.io
+names to `https://`. sslip.io is not on the Public Suffix List, so every
+sslip.io certificate requested anywhere counts against one shared Let's
+Encrypt limit, and issuance can fail. A failed issuance does not stop the
+app: Traefik then serves its self-signed `TRAEFIK DEFAULT CERT`, which
+browsers warn about and Node rejects.
+
+Switch in this order, each step only once the previous one works:
+1. **Matcher.** Set its domain to `https://<matcher domain>`, with no path
+   and no trailing slash, and leave "Redirect HTTP to HTTPS" off for now.
+   Redeploy. Check the certificate:
+   `curl -sSI https://<matcher domain>/health` must succeed without `-k`.
+2. **Maker.** Set `MATCHER_URL=https://<matcher domain>` and redeploy. Do not
+   rely on a redirect: on the http-to-https redirect `fetch` drops the
+   `authorization` header (another origin), so private calls fail with
+   `LOGIN_REQUIRED`.
+3. **Trader.** Set `NEXT_PUBLIC_MATCHER_URL=https://<matcher domain>` (no
+   trailing slash, "Available during build") and its domain to
+   `https://<trader domain>`, then redeploy so it rebuilds. The WebSocket URL
+   becomes `wss://` by itself. An https page built with an http matcher URL
+   does not work: the browser blocks the calls as mixed content.
+4. **Health check** (step 9) with both https URLs.
+5. Turn "Redirect HTTP to HTTPS" on if wanted, and redeploy.
+
+Notes:
+- Do not redeploy the matcher near a series' T or T + 5 min: the keeper runs
+  inside it.
+- Browser storage is per origin. On the new address a tester connects MetaMask
+  again and starts a new session (one transaction with gas). The old
+  address's session key stays valid until it ends and counts toward the
+  5-key limit.
