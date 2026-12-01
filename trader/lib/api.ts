@@ -2,9 +2,12 @@ import { cfg, wsUrl } from "./config";
 
 export class ApiError extends Error {
   code: number;
-  constructor(code: number, message: string) {
+  /** The JSON-RPC error's `data`, when the matcher sends one (e.g. offchain_cancelled on a refused revoke). */
+  data?: any;
+  constructor(code: number, message: string, data?: unknown) {
     super(message);
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -16,7 +19,7 @@ export async function rpc<T = any>(method: string, params: unknown = {}, token?:
     body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
   });
   const body = await res.json();
-  if (body.error) throw new ApiError(body.error.code, body.error.message);
+  if (body.error) throw new ApiError(body.error.code, body.error.message, body.error.data);
   return body.result as T;
 }
 

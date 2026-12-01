@@ -6,6 +6,7 @@ import { Engine } from "./engine.ts";
 import { Feeds } from "./feeds.ts";
 import { Indexer } from "./indexer.ts";
 import { Keeper } from "./keeper.ts";
+import { Relayer } from "./relayer.ts";
 import { Submitter } from "./submitter.ts";
 
 export interface Matcher {
@@ -17,6 +18,7 @@ export interface Matcher {
   submitter: Submitter;
   indexer: Indexer;
   keeper: Keeper | null;
+  relayer: Relayer;
   api: Api;
   stop(): Promise<void>;
 }
@@ -45,10 +47,15 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
   void submitter.recover().catch((err) => console.error("[recover]", err));
   await Keeper.ensureSchema(db);
   const keeper = cfg.keeperKey && cfg.proofSource !== "none" ? new Keeper(cfg, engine, chain, db, cfg.keeperKey) : null;
-  const api = new Api(cfg, engine, submitter, indexer, keeper);
+  // Sponsored grants and revokes. Unfinished requests are queued again before the
+  // API listens, so they keep their place ahead of anything new on their sender.
+  const relayer = new Relayer(cfg, engine, chain, db, { fault: cfg.local ? (process.env.MATCHER_FAULT ?? "") : "" });
+  await relayer.init();
+  const api = new Api(cfg, engine, submitter, indexer, keeper, relayer);
   if (opts.listen !== false) await api.listen(cfg.port);
   indexer.start();
   keeper?.start();
+  relayer.start();
   const sweep = setInterval(() => {
     void engine
       .sweepExpired()
@@ -66,9 +73,11 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
     submitter,
     indexer,
     keeper,
+    relayer,
     api,
     async stop() {
       clearInterval(sweep);
+      relayer.stop();
       keeper?.stop();
       indexer.stop();
       submitter.stop();

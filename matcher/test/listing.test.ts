@@ -61,3 +61,31 @@ test("R29 list-series: dry run prints T, broadcast lists, a second run skips exi
     assert.match(again.out, /skip  BTC-\S+-60000-C  short_demo  T=\d+  \(exists as series \d+\)/);
   }
 });
+
+test("R29b list-series --weekly-on lists the weekly of a given Friday; a date that is not a Friday is refused", async () => {
+  // A Friday 2 to 8 days ahead (the local chain runs on the wall clock).
+  const d = new Date(Date.now() + 2 * 86_400_000);
+  d.setUTCDate(d.getUTCDate() + ((5 - d.getUTCDay() + 7) % 7));
+  const day = d.toISOString().slice(0, 10);
+  const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 8) / 1000;
+
+  const bad = await run(["--weekly-on", new Date(d.getTime() + 86_400_000).toISOString().slice(0, 10), "--index", "60000"]);
+  assert.notEqual(bad.code, 0);
+  assert.match(bad.out, /is not a Friday/);
+
+  const before = await count();
+  const args = ["--weekly-on", day, "--index", "60000", "--offsets", "0"];
+  const dry = await run(args);
+  assert.equal(dry.code, 0, dry.out);
+  assert.match(dry.out, new RegExp(`list  BTC-\\S+-60000-C  weekly  T=${t}`));
+  assert.equal(await count(), before, "the dry run sends nothing");
+
+  const sent = await run([...args, "--broadcast"]);
+  assert.equal(sent.code, 0, sent.out);
+  const listed = [...sent.out.matchAll(/listed (\S+) as series (\d+) T=(\d+)/g)];
+  assert.equal(listed.length, 2, sent.out);
+  for (const [, , id] of listed) {
+    const ser = (await s.pub.readContract({ address: s.clearing, abi: clearingAbi, functionName: "getSeries", args: [BigInt(id)] })) as any;
+    assert.equal(Number(ser.expiry), t);
+  }
+});

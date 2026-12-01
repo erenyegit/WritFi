@@ -7,10 +7,14 @@ import {
   type PublicClient,
 } from "viem";
 import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
+import { estimateL1Fee } from "viem/op-stack";
 
-import { clearingAbi } from "../shared/abi.ts";
+import { clearingAbi, tokenAbi } from "../shared/abi.ts";
 import { CHAIN_ID, type Address, type Hex, type Order } from "../shared/orders.ts";
 import type { Config } from "./config.ts";
+
+/** The OP-stack L2 predeploy that prices the L1 data fee. */
+const GAS_PRICE_ORACLE = "0x420000000000000000000000000000000000000F";
 
 export const giwa = {
   id: CHAIN_ID,
@@ -50,17 +54,121 @@ export interface FillLeg {
   lots: bigint;
 }
 
-/** Thin viem wrapper. All writes go through `signFill` + `broadcast`. */
+export interface SignedTx {
+  raw: Hex;
+  hash: Hex;
+  nonce: number;
+  /** Gas limit and fee cap the transaction was signed with: its worst-case cost is gas x maxFeePerGas. */
+  gas: bigint;
+  maxFeePerGas: bigint;
+}
+
+/**
+ * One sending key with its own nonce sequence, for calls to the clearing
+ * contract: dry-run from its address, sign (or sign a same-nonce replacement
+ * at bumped fees) without sending. The filler and each relayer key are one.
+ */
+export class Sender {
+  readonly account: PrivateKeyAccount;
+  private client: PublicClient;
+  private to: Address;
+  private nonce: number | null = null;
+
+  constructor(client: PublicClient, key: Hex, to: Address) {
+    this.client = client;
+    this.account = privateKeyToAccount(key);
+    this.to = to;
+  }
+
+  get address(): Address {
+    return this.account.address;
+  }
+
+  /**
+   * Dry-run a call from this key; returns the decoded revert name and args, or
+   * null when it would succeed. A transport failure is not a revert: it throws
+   * TransportError so the caller retries instead of giving the call up.
+   */
+  async simulate(data: Hex): Promise<{ name: string; args: readonly unknown[] } | null> {
+    try {
+      await this.client.call({ account: this.account.address, to: this.to, data });
+      return null;
+    } catch (err: any) {
+      // Only a contract revert is an answer. Anything else (network, a node error,
+      // a rate limit) is retried, never read as a reason to give the call up.
+      if (isRevertError(err)) return decodeRevert(err);
+      throw new TransportError("simulate", err);
+    }
+  }
+
+  async nextNonce(): Promise<number> {
+    if (this.nonce == null) {
+      this.nonce = await this.client.getTransactionCount({ address: this.account.address, blockTag: "pending" });
+    }
+    return this.nonce;
+  }
+
+  resetNonce() {
+    this.nonce = null;
+  }
+
+  /**
+   * Sign a transaction to the clearing contract without sending it. With
+   * `replace`, sign the same calldata again for an existing nonce at bumped
+   * fees (a replacement). Without a `gasFallback`, a failed gas estimate throws
+   * and nothing is signed.
+   */
+  async sign(data: Hex, opts: { replace?: { nonce: number; feeBump: bigint }; gasFallback?: bigint } = {}): Promise<SignedTx> {
+    const replace = opts.replace;
+    const nonce = replace ? replace.nonce : await this.nextNonce();
+    const est = await this.client.estimateFeesPerGas().catch(() => null);
+    const bump = replace?.feeBump ?? 1n;
+    const fees = est ? { maxFeePerGas: est.maxFeePerGas * bump, maxPriorityFeePerGas: (est.maxPriorityFeePerGas ?? 1_000_000n) * bump } : null;
+    const estimate = this.client.estimateGas({ account: this.account.address, to: this.to, data }).then((g) => (g * 13n) / 10n);
+    const gas = opts.gasFallback !== undefined ? await estimate.catch(() => opts.gasFallback!) : await estimate;
+    const maxFeePerGas = fees?.maxFeePerGas ?? 2_000_000_000n * bump;
+    const raw = await this.account.signTransaction({
+      chainId: CHAIN_ID,
+      type: "eip1559",
+      to: this.to,
+      data,
+      nonce,
+      gas,
+      maxFeePerGas,
+      maxPriorityFeePerGas: fees?.maxPriorityFeePerGas ?? 1_000_000n * bump,
+    });
+    if (!replace) this.nonce = nonce + 1;
+    return { raw, hash: keccak256(raw), nonce, gas, maxFeePerGas };
+  }
+
+  async confirmedNonce(): Promise<number> {
+    return this.client.getTransactionCount({ address: this.account.address, blockTag: "latest" });
+  }
+
+  async balance(): Promise<bigint> {
+    return this.client.getBalance({ address: this.account.address });
+  }
+}
+
+/** Thin viem wrapper. All writes go through a Sender's `sign` + `broadcast`. */
 export class Chain {
   readonly client: PublicClient;
   readonly filler: PrivateKeyAccount;
   readonly clearing: Address;
-  private nonce: number | null = null;
+  readonly token: Address;
+  private fillerSender: Sender;
 
   constructor(cfg: Config) {
     this.client = createPublicClient({ chain: giwa as any, transport: http(cfg.rpcUrl, { batch: true }) }) as PublicClient;
-    this.filler = privateKeyToAccount(cfg.fillerKey);
+    this.fillerSender = new Sender(this.client, cfg.fillerKey, cfg.clearing);
+    this.filler = this.fillerSender.account;
     this.clearing = cfg.clearing;
+    this.token = cfg.token;
+  }
+
+  /** Another sending key with its own nonce sequence (the relayer's). */
+  sender(key: Hex): Sender {
+    return new Sender(this.client, key, this.clearing);
   }
 
   async seriesCount(): Promise<number> {
@@ -118,6 +226,28 @@ export class Chain {
     };
   }
 
+  /** The account's order epoch alone (one read, unlike readAccount). Throws TransportError. */
+  async epoch(account: Address): Promise<bigint> {
+    try {
+      return BigInt((await this.client.readContract({ address: this.clearing, abi: clearingAbi, functionName: "epoch", args: [account] })) as bigint);
+    } catch (err) {
+      throw new TransportError("epoch", err);
+    }
+  }
+
+  /**
+   * The OP-stack L1 data fee a call to the clearing contract would pay now
+   * (GasPriceOracle.getL1Fee). 0 where there is no oracle (a local chain) or
+   * the read fails: callers keep their own minimum.
+   */
+  async l1Fee(data: Hex): Promise<bigint> {
+    try {
+      return await estimateL1Fee(this.client as any, { to: this.clearing, data, chain: giwa, gasPriceOracleAddress: GAS_PRICE_ORACLE } as any);
+    } catch {
+      return 0n;
+    }
+  }
+
   async session(account: Address, key: Address): Promise<{ expiry: number; revoked: boolean }> {
     const r = (await this.client.readContract({
       address: this.clearing,
@@ -157,31 +287,19 @@ export class Chain {
   }
 
   /**
-   * Dry-run a fill; returns the decoded revert name and args, or null when it
-   * would succeed. A transport failure is not a revert: it throws TransportError
-   * so the caller retries instead of giving the fill up.
+   * Dry-run a fill from the filler; returns the decoded revert name and args,
+   * or null when it would succeed. Throws TransportError on RPC failure.
    */
   async simulate(data: Hex): Promise<{ name: string; args: readonly unknown[] } | null> {
-    try {
-      await this.client.call({ account: this.filler.address, to: this.clearing, data });
-      return null;
-    } catch (err: any) {
-      // Only a contract revert is an answer. Anything else (network, a node error,
-      // a rate limit) is retried, never read as a reason to give the fill up.
-      if (isRevertError(err)) return decodeRevert(err);
-      throw new TransportError("simulate", err);
-    }
+    return this.fillerSender.simulate(data);
   }
 
   async nextNonce(): Promise<number> {
-    if (this.nonce == null) {
-      this.nonce = await this.client.getTransactionCount({ address: this.filler.address, blockTag: "pending" });
-    }
-    return this.nonce;
+    return this.fillerSender.nextNonce();
   }
 
   resetNonce() {
-    this.nonce = null;
+    this.fillerSender.resetNonce();
   }
 
   /**
@@ -189,26 +307,26 @@ export class Chain {
    * calldata again for an existing nonce at bumped fees (a replacement).
    */
   async signFill(data: Hex, replace?: { nonce: number; feeBump: bigint }): Promise<{ raw: Hex; hash: Hex; nonce: number }> {
-    const nonce = replace ? replace.nonce : await this.nextNonce();
-    const est = await this.client.estimateFeesPerGas().catch(() => null);
-    const bump = replace?.feeBump ?? 1n;
-    const fees = est ? { maxFeePerGas: est.maxFeePerGas * bump, maxPriorityFeePerGas: (est.maxPriorityFeePerGas ?? 1_000_000n) * bump } : null;
-    const gas = await this.client
-      .estimateGas({ account: this.filler.address, to: this.clearing, data })
-      .then((g) => (g * 13n) / 10n)
-      .catch(() => 3_000_000n);
-    const raw = await this.filler.signTransaction({
-      chainId: CHAIN_ID,
-      type: "eip1559",
-      to: this.clearing,
-      data,
-      nonce,
-      gas,
-      maxFeePerGas: fees?.maxFeePerGas ?? 2_000_000_000n * bump,
-      maxPriorityFeePerGas: fees?.maxPriorityFeePerGas ?? 1_000_000n * bump,
-    });
-    if (!replace) this.nonce = nonce + 1;
-    return { raw, hash: keccak256(raw), nonce };
+    const t = await this.fillerSender.sign(data, { replace, gasFallback: 3_000_000n });
+    return { raw: t.raw, hash: t.hash, nonce: t.nonce };
+  }
+
+  /** Has the account's signed action (sponsored grant or revoke) with this nonce been used on chain? Throws TransportError. */
+  async actionNonceUsed(account: Address, nonce: bigint): Promise<boolean> {
+    try {
+      return (await this.client.readContract({ address: this.clearing, abi: clearingAbi, functionName: "actionNonceUsed", args: [account, nonce] })) as boolean;
+    } catch (err) {
+      throw new TransportError("actionNonceUsed", err);
+    }
+  }
+
+  /** Seconds until the account may claim the faucet again (0: now). Throws TransportError. */
+  async faucetCooldown(account: Address): Promise<number> {
+    try {
+      return Number(await this.client.readContract({ address: this.token, abi: tokenAbi, functionName: "faucetCooldown", args: [account] }));
+    } catch (err) {
+      throw new TransportError("faucetCooldown", err);
+    }
   }
 
   /**
@@ -238,10 +356,23 @@ export class Chain {
    * transaction with this hash. Every other failure throws TransportError, so a
    * node error can never look like "not mined" to the drop check.
    */
-  async receipt(hash: Hex): Promise<{ status: "success" | "reverted"; blockNumber: bigint; logs: any[] } | null> {
+  async receipt(
+    hash: Hex,
+  ): Promise<{ status: "success" | "reverted"; blockNumber: bigint; logs: any[]; from: Address; gasUsed: bigint; effectiveGasPrice: bigint; l1Fee: bigint } | null> {
     try {
       const r = await this.client.getTransactionReceipt({ hash });
-      return { status: r.status, blockNumber: r.blockNumber, logs: r.logs as any[] };
+      // OP-stack chains (GIWA) also charge an L1 data fee; viem keeps the raw field.
+      const l1 = (r as any).l1Fee;
+      const l1Fee = typeof l1 === "bigint" ? l1 : typeof l1 === "string" && /^0x[0-9a-f]+$/i.test(l1) ? BigInt(l1) : 0n;
+      return {
+        status: r.status,
+        blockNumber: r.blockNumber,
+        logs: r.logs as any[],
+        from: r.from as Address,
+        gasUsed: BigInt(r.gasUsed ?? 0n),
+        effectiveGasPrice: BigInt(r.effectiveGasPrice ?? 0n),
+        l1Fee,
+      };
     } catch (err: any) {
       if (err?.name === "TransactionReceiptNotFoundError") return null;
       throw new TransportError("receipt", err);
@@ -260,7 +391,7 @@ export class Chain {
   }
 
   async confirmedNonce(): Promise<number> {
-    return this.client.getTransactionCount({ address: this.filler.address, blockTag: "latest" });
+    return this.fillerSender.confirmedNonce();
   }
 }
 

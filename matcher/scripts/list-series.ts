@@ -6,7 +6,14 @@
  *   OWNER_PRIVATE_KEY=… RPC_URL=… CLEARING_ADDRESS=… \
  *     node scripts/list-series.ts --weekly --short 45 --offsets -2000,-1000,0,1000,2000 [--index 60000] [--broadcast]
  *
+ * --weekly is the next Friday 08:00 UTC (the one after, from Friday 07:00 UTC
+ * on). --weekly-on 2026-12-11 lists the weekly of that Friday instead, so the
+ * next week's book can be listed days before the current one expires.
+ *
  * The index comes from --index, else Pyth (PYTH_API_KEY), else the run stops.
+ * Broadcast sends one listing at a time from a local nonce, so a lagging RPC
+ * cannot hand out a stale one; a "nonce too low" is retried after checking
+ * that the series did not land meanwhile.
  */
 import { createPublicClient, createWalletClient, http, parseEventLogs, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
@@ -57,9 +64,18 @@ if (flag("weekly")) {
   d.setUTCDate(d.getUTCDate() + add);
   expiries.push({ t: Math.floor(d.getTime() / 1000), kind: "weekly" });
 }
+const weeklyOn = opt("weekly-on");
+if (weeklyOn) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(weeklyOn)) throw new Error("--weekly-on takes a date, YYYY-MM-DD");
+  const d = new Date(`${weeklyOn}T08:00:00Z`);
+  if (Number.isNaN(d.getTime()) || d.getUTCDay() !== 5) throw new Error(`--weekly-on ${weeklyOn} is not a Friday`);
+  const t = d.getTime() / 1000;
+  if (t <= now + 3600) throw new Error(`--weekly-on ${weeklyOn}: that fixing is less than an hour away or past`);
+  if (!expiries.some((e) => e.t === t)) expiries.push({ t, kind: "weekly" });
+}
 const shortMin = opt("short");
 if (shortMin) expiries.push({ t: Math.ceil((now + Number(shortMin) * 60) / 60) * 60, kind: "short_demo" });
-if (expiries.length === 0) throw new Error("nothing to list: pass --weekly and/or --short <minutes>");
+if (expiries.length === 0) throw new Error("nothing to list: pass --weekly, --weekly-on <date> and/or --short <minutes>");
 
 const plan: { expiry: number; strike: number; isCall: boolean; name: string; kind: string; skipped?: string }[] = [];
 for (const e of expiries) {
@@ -74,12 +90,17 @@ for (const e of expiries) {
 }
 
 // Already on chain (a weekly listed in an earlier session): never listed twice.
-const count = Number(await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "seriesCount" }));
 const existing = new Map<string, number>();
-for (let id = 0; id < count; id++) {
-  const s = (await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "getSeries", args: [BigInt(id)] })) as any;
-  existing.set(`${Number(s.expiry)}:${Number(s.strike)}:${s.isCall}`, id);
+let scanned = 0;
+/** Read series ids not seen yet into `existing`. */
+async function scan() {
+  const count = Number(await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "seriesCount" }));
+  for (; scanned < count; scanned++) {
+    const s = (await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "getSeries", args: [BigInt(scanned)] })) as any;
+    existing.set(`${Number(s.expiry)}:${Number(s.strike)}:${s.isCall}`, scanned);
+  }
 }
+await scan();
 for (const p of plan) {
   const id = existing.get(`${p.expiry}:${p.strike}:${p.isCall}`);
   if (id !== undefined && !p.skipped) p.skipped = `exists as series ${id}`;
@@ -96,10 +117,32 @@ if (!flag("broadcast")) {
 if (!key) throw new Error("OWNER_PRIVATE_KEY is required with --broadcast");
 const owner = privateKeyToAccount(key);
 const wallet = createWalletClient({ account: owner, chain: chain as any, transport: http(rpcUrl) });
+const pendingNonce = () => pub.getTransactionCount({ address: owner.address, blockTag: "pending" });
+// Read once while nothing of the owner is in flight, then counted locally.
+let nonce = await pendingNonce();
 for (const p of plan) {
   if (p.skipped) continue;
-  const hash = await wallet.writeContract({ address: clearing, abi: clearingAbi, functionName: "listSeries", args: [BigInt(p.expiry), BigInt(p.strike), p.isCall] } as any);
-  const r = await pub.waitForTransactionReceipt({ hash });
-  const ev = parseEventLogs({ abi: clearingAbi, logs: r.logs, eventName: "SeriesListed" })[0] as any;
-  console.log(`listed ${p.name} as series ${ev?.args?.seriesId} T=${p.expiry} (${hash})`);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const hash = await wallet.writeContract({ address: clearing, abi: clearingAbi, functionName: "listSeries", args: [BigInt(p.expiry), BigInt(p.strike), p.isCall], nonce } as any);
+      const r = await pub.waitForTransactionReceipt({ hash });
+      nonce++;
+      if (r.status !== "success") throw new Error(`listing ${p.name} reverted (${hash})`);
+      const ev = parseEventLogs({ abi: clearingAbi, logs: r.logs, eventName: "SeriesListed" })[0] as any;
+      console.log(`listed ${p.name} as series ${ev?.args?.seriesId} T=${p.expiry} (${hash})`);
+      break;
+    } catch (err) {
+      // Refused before it was sent: nothing of it is in flight, so a retry is safe.
+      if (attempt >= 3 || !/nonce too low|nonce has already been used/i.test(String((err as Error).message))) throw err;
+      console.log(`${p.name}: ${String((err as Error).message).split("\n")[0]}; checking and retrying`);
+      await new Promise((r) => setTimeout(r, 2_000));
+      await scan();
+      const id = existing.get(`${p.expiry}:${p.strike}:${p.isCall}`);
+      if (id !== undefined) {
+        console.log(`skip  ${p.name}  (listed meanwhile as series ${id})`);
+        break;
+      }
+      nonce = Math.max(nonce, await pendingNonce());
+    }
+  }
 }

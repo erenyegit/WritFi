@@ -6,6 +6,7 @@ const m = await startMatcher(cfg);
 console.log(
   `[matcher] listening on http://${cfg.host}:${cfg.port} (ws /ws) · clearing ${cfg.clearing} · index ${cfg.indexSource}` +
     ` · team maker ${cfg.teamMaker ?? "not set"}` +
+    ` · relayer ${m.relayer.enabled ? `on (join ${m.relayer.status().join_sender}, revoke ${m.relayer.status().revoke_sender})` : "off"}` +
     (cfg.local ? " · local chain" : ""),
 );
 

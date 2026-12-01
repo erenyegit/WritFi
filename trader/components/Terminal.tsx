@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseSignature } from "viem";
+import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { clearingAbi, tokenAbi } from "../../matcher/shared/abi.ts";
 import {
@@ -9,13 +10,47 @@ import {
   ORDER_TYPES,
   TIF,
   eip712Domain,
+  formatUsdc,
   loginMessage,
   orderToJson,
+  premiumOf,
   type Address,
+  type Hex,
   type Order,
 } from "../../matcher/shared/orders.ts";
 import { ApiError, Channels, rpc } from "../lib/api";
 import { cfg } from "../lib/config";
+import {
+  RELAY_ERR,
+  RELAY_STATUS_TEXT,
+  clearPending,
+  faucetUnits,
+  grantId,
+  grantJson,
+  grantTyped,
+  loadPending,
+  PENDING_MS,
+  randomNonce,
+  relayDeadline,
+  relayProblem,
+  relaySubmit,
+  revokeId,
+  revokeJson,
+  revokeTyped,
+  savePending,
+  sleep,
+  waitRelay,
+  type AccountRevoke,
+  type PendingRelay,
+  type RelayInfo,
+  type RelayProblem,
+  type RelayRecord,
+  type RelayResult,
+  type RelaySubmit,
+  type RevokeSubmit,
+  type SessionGrant,
+} from "../lib/relay";
+import { isLive, liveExpiries, nextExpiry, pickSeries } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
 import {
   answerPrompt,
@@ -24,6 +59,7 @@ import {
   mainSignTypedData,
   mainWrite,
   publicClient,
+  restoreWallet,
   useWallet,
 } from "../lib/wallet";
 
@@ -62,6 +98,23 @@ type Ticker = {
 /** team_lots: the part of the level that is the team maker's; null or absent when the matcher does not identify it. */
 type Level = { price: number; lots: number; cumulative: number; team_lots?: number | null };
 type Session = { signer: import("viem/accounts").PrivateKeyAccount; expiry: number };
+/** The gasless request shown in the banner; `sending`, `timeout` and `unknown` are this page's own states. */
+type RelayJob = {
+  kind: "grant" | "revoke";
+  request_id: Hex;
+  status: string;
+  tx_hash: Hex | null;
+  error: string | null;
+  done: boolean;
+};
+
+/** At or below this the gasless join is offered first (0.001 ETH). */
+const GAS_MIN = 10n ** 15n;
+/** Below this a wallet cannot pay for one GIWA transaction (0.00001 ETH; one costs about 0.000005 to 0.00001). */
+const GAS_TX_MIN = 10n ** 13n;
+/** Session key lifetime, the same on the gas path and the gasless join. */
+const SESSION_TTL = 24 * 3600;
+const GAS_ETH = cfg.local ? "ETH on the local chain (Get gas)" : "GIWA Sepolia ETH";
 
 const btc = (lots: number) => (lots / 100).toFixed(2);
 const usd = (v: number, d = 2) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
@@ -82,6 +135,15 @@ const teamLabel = (lv: { lots: number; team_lots?: number | null }) =>
   lv.team_lots == null ? "unknown" : lv.team_lots === 0 ? "" : lv.team_lots >= lv.lots ? TEAM : `${TEAM} ${btc(lv.team_lots)}`;
 const teamFlag = (v: boolean | null | undefined) => (v == null ? "unknown" : v ? TEAM : "");
 const wrap = { whiteSpace: "normal" } as const;
+const fmtWait = (s: number) => (s >= 3600 ? `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min` : `${Math.max(1, Math.ceil(s / 60))} min`);
+const txLink = (hash: string) =>
+  cfg.local ? (
+    <span className="num">{short(hash)}</span>
+  ) : (
+    <a className="num" href={`${cfg.explorer}/tx/${hash}`} target="_blank" rel="noreferrer">
+      {short(hash)}
+    </a>
+  );
 
 let nonceCounter = 0;
 const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000);
@@ -92,11 +154,17 @@ export default function Terminal() {
   const [tickers, setTickers] = useState<Record<string, Ticker>>({});
   const [expiry, setExpiry] = useState<number | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
+  /** The expiry whose series is still picked automatically (on load and after a roll); null once settled or after the user picks. */
+  const [autoFor, setAutoFor] = useState<number | null>(null);
+  /** Seconds; ticks so that cut-offs move the view without a reload of the instrument list. */
+  const [now, setNow] = useState(() => Date.now() / 1000);
   const [book, setBook] = useState<{ bids: Level[]; asks: Level[]; publish_id: number }>({ bids: [], asks: [], publish_id: 0 });
   const [marketTrades, setMarketTrades] = useState<any[]>([]);
   const [wsUp, setWsUp] = useState(false);
 
   const [session, setSession] = useState<Session | null>(null);
+  /** The account whose stored session key has been looked up and read on chain; until then (after a reload) the ticket waits instead of offering onboarding. */
+  const [restoredFor, setRestoredFor] = useState<Address | null>(null);
   const [sessionOnChain, setSessionOnChain] = useState<{ expiry: number; revoked: boolean } | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [chainState, setChainState] = useState<{ eth: bigint; walletUsdc: bigint; clearing: bigint; faucetWait: number } | null>(null);
@@ -105,6 +173,8 @@ export default function Terminal() {
   const [openOrders, setOpenOrders] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
   const [myTrades, setMyTrades] = useState<any[]>([]);
+  /** The account the matcher has answered for at least once; until then the account tables say "loading", not "none". */
+  const [loadedFor, setLoadedFor] = useState<Address | null>(null);
   const [tab, setTab] = useState<"positions" | "open" | "history" | "trades" | "balance">("positions");
   const [busy, setBusy] = useState<string | null>(null);
   const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean }[]>([]);
@@ -119,9 +189,19 @@ export default function Terminal() {
   const [manualLots, setManualLots] = useState("");
   /** Instruments where a normal Close found nothing executable inside the band. */
   const [closeBlocked, setCloseBlocked] = useState<Record<string, boolean>>({});
+  /** undefined: not asked yet; null: this matcher has no relayer or did not answer. */
+  const [relayInfo, setRelayInfo] = useState<RelayInfo | null | undefined>(undefined);
+  const [relayJob, setRelayJob] = useState<RelayJob | null>(null);
+  const [joinIssue, setJoinIssue] = useState<RelayProblem | null>(null);
+  /** The gas path next to the gasless join; open by default on the local chain, where gas is free. */
+  const [showGasPath, setShowGasPath] = useState(cfg.local);
 
   const channels = useRef<Channels | null>(null);
   const account = wallet.address;
+  /** Stops every relay poll of the previous account. */
+  const relayCtl = useRef(new AbortController());
+  /** Only the latest gasless request updates the banner. */
+  const relayJobId = useRef<Hex | null>(null);
 
   const toast = useCallback((text: string, err = false) => {
     const id = Date.now() + Math.random();
@@ -146,20 +226,32 @@ export default function Terminal() {
   }, []);
 
   useEffect(() => {
-    void loadInstruments().then((list) => {
-      const now = Date.now() / 1000;
-      const live = list.filter((i) => i.state === "open" && i.cutoff > now);
-      if (live.length && expiry == null) setExpiry(live[0].expiry);
-    });
-    const t = setInterval(() => void loadInstruments(), 15_000);
-    return () => clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    void loadInstruments().catch(() => undefined);
+    const t = setInterval(() => void loadInstruments().catch(() => undefined), 15_000);
+    const clock = setInterval(() => setNow(Date.now() / 1000), 5_000);
+    return () => {
+      clearInterval(t);
+      clearInterval(clock);
+    };
+  }, [loadInstruments]);
 
-  const expiries = useMemo(() => {
-    const now = Date.now() / 1000;
-    return [...new Set(instruments.filter((i) => i.state === "open" && i.cutoff > now).map((i) => i.expiry))].sort((a, b) => a - b);
-  }, [instruments]);
+  const expiries = useMemo(() => liveExpiries(instruments, now), [instruments, now]);
+  const inst = instruments.find((i) => i.instrument_name === selected) ?? null;
+
+  // Keep the view on a live expiry: the nearest one on load, and the next live
+  // one when the shown expiry passes its cut-off or the selected series stops
+  // trading (finalized, cancelled, hidden). The series is then picked again there.
+  useEffect(() => {
+    if (!expiries.length) return;
+    const selDead = !!selected && !(inst && isLive(inst, now));
+    if (expiry != null && expiries.includes(expiry) && !selDead) return;
+    const to = expiry != null && expiries.includes(expiry) ? expiry : nextExpiry(expiries, selDead && inst ? inst.expiry : (expiry ?? 0));
+    setExpiry(to);
+    if (!selected || selDead) {
+      setSelected(null);
+      setAutoFor(to);
+    }
+  }, [expiries, expiry, selected, inst, now]);
 
   const chainRows = useMemo(() => {
     const at = instruments.filter((i) => i.expiry === expiry);
@@ -191,9 +283,26 @@ export default function Terminal() {
     };
   }, [instruments, expiry, selected]);
 
+  // The automatic pick (see pickSeries) settles on the first two-sided series;
+  // until one is quoted, the closest strike stands in so the book still shows.
+  useEffect(() => {
+    if (autoFor == null) return;
+    const pick = pickSeries(instruments, tickers, autoFor, now);
+    if (!pick) return;
+    setSelected(pick.name);
+    if (pick.twoSided) setAutoFor(null);
+  }, [autoFor, instruments, tickers, now]);
+
+  /** A series the user picked: it replaces any automatic pick. */
+  const chooseSeries = (name: string) => {
+    setAutoFor(null);
+    setSelected(name);
+  };
+
   useEffect(() => {
     if (!selected || !channels.current) return;
     setBook({ bids: [], asks: [], publish_id: 0 });
+    setMarketTrades([]);
     void rpc("public/get_order_book", { instrument_name: selected }).then(setBook).catch(() => undefined);
     void rpc("public/get_trade_history", { instrument_name: selected }).then(setMarketTrades).catch(() => undefined);
     // Each message is a full snapshot with an increasing publish_id. A gap means a
@@ -212,13 +321,18 @@ export default function Terminal() {
     };
   }, [selected]);
 
-  const inst = instruments.find((i) => i.instrument_name === selected) ?? null;
   const tk = selected ? tickers[selected] : undefined;
 
   // ------------------------------------------------------------- account
 
+  // Read through a ref: an action that set a new session key and then refreshes
+  // from an older closure must still read the new key's state.
+  const sessionRef = useRef<Session | null>(null);
+  sessionRef.current = session;
+
   const refreshChain = useCallback(async () => {
     if (!account) return;
+    const session = sessionRef.current;
     const [eth, walletUsdc, clearingBal, wait, sess] = await Promise.all([
       publicClient.getBalance({ address: account }),
       publicClient.readContract({ address: cfg.token, abi: tokenAbi, functionName: "balanceOf", args: [account] }) as Promise<bigint>,
@@ -231,12 +345,28 @@ export default function Terminal() {
         : Promise.resolve(null),
     ]);
     setChainState({ eth, walletUsdc, clearing: clearingBal, faucetWait: Number(wait) });
+    // A newer key came in during the reads (the stored one after a reload, or
+    // a new grant): its own read sets the session state, not this older one.
+    if (sessionRef.current !== session) return;
     setSessionOnChain(sess ? { expiry: Number(sess[0]), revoked: sess[1] } : null);
+    if (session) setRestoredFor(account);
   }, [account, session]);
+
+  // After a reload: the wallet comes back without a prompt, then its session
+  // key from this browser, then the login (below) with that key.
+  useEffect(() => {
+    void restoreWallet().catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     if (!account) return;
-    void loadSession(account).then((s) => setSession(s ? { signer: s.signer, expiry: s.expiry } : null));
+    void loadSession(account)
+      .then((s) => {
+        setSession(s ? { signer: s.signer, expiry: s.expiry } : null);
+        // No stored key: nothing to read on chain.
+        if (!s) setRestoredFor(account);
+      })
+      .catch(() => setRestoredFor(account));
   }, [account]);
 
   useEffect(() => {
@@ -246,6 +376,71 @@ export default function Terminal() {
   }, [refreshChain]);
 
   const sessionActive = !!(session && sessionOnChain && !sessionOnChain.revoked && sessionOnChain.expiry > Date.now() / 1000);
+  const restoring = !!account && restoredFor !== account;
+
+  // The gasless relayer: what it offers this account today. Only an unknown
+  // method (an older matcher) or "relay disabled" means there is none (null:
+  // the gas path only). Any other failure (chain RPC hiccup, proxy 502,
+  // network) keeps what is known and returns undefined.
+  // Failed relay_info reads in a row; after 3 the gas path is shown as well (polling goes on).
+  const [relayFails, setRelayFails] = useState(0);
+  const loadRelayInfo = useCallback(async (): Promise<RelayInfo | null | undefined> => {
+    if (!account) return undefined;
+    try {
+      const info = await rpc<RelayInfo>("public/relay_info", { account });
+      setRelayInfo(info);
+      setRelayFails(0);
+      // A refusal that pointed to the gas path is lifted once the relayer can help again.
+      if (info.enabled && info.budget.join_ok && (info.account?.joins_left_today ?? 1) > 0) setJoinIssue((j) => (j?.gasPath ? null : j));
+      return info;
+    } catch (e) {
+      if (!(e instanceof ApiError && (e.code === -32601 || e.code === RELAY_ERR.DISABLED))) {
+        setRelayFails((n) => n + 1);
+        return undefined;
+      }
+      setRelayInfo(null);
+      return null;
+    }
+  }, [account]);
+
+  useEffect(() => {
+    setRelayInfo(undefined);
+    setRelayJob(null);
+    setJoinIssue(null);
+    relayJobId.current = null;
+    if (!account) return;
+    // A request sent before a reload is followed, not signed again.
+    const ctl = new AbortController();
+    relayCtl.current = ctl;
+    const p = loadPending(account);
+    if (p) void followRelay(account, p, null, true);
+    return () => ctl.abort();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [account, loadRelayInfo]);
+
+  // Asked at once, then every 15 s during onboarding and every 60 s while a
+  // session is active (Close session needs it too). A failed read is retried
+  // sooner, with backoff.
+  useEffect(() => {
+    if (!account) return;
+    let live = true;
+    let fails = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = async () => {
+      const got = await loadRelayInfo();
+      if (!live) return;
+      fails = got === undefined ? fails + 1 : 0;
+      const every = sessionActive ? 60_000 : 15_000;
+      timer = setTimeout(tick, fails ? Math.min(every, 1_000 * 2 ** fails) : every);
+    };
+    void tick();
+    return () => {
+      live = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [account, sessionActive, loadRelayInfo]);
+
+  const relayOn = !!relayInfo?.enabled;
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
@@ -319,7 +514,7 @@ export default function Terminal() {
   }, [sessionActive, token, relogin, toast, loginRetry]);
 
   const refreshAccount = useCallback(async () => {
-    if (!token) return;
+    if (!token || !account) return;
     const [b, p, o, h, t] = await Promise.all([
       priv("private/get_balance", {}),
       priv("private/get_positions", {}),
@@ -332,7 +527,8 @@ export default function Terminal() {
     setOpenOrders(o);
     setOrders(h);
     setMyTrades(t);
-  }, [token, priv]);
+    setLoadedFor(account);
+  }, [token, account, priv]);
 
   useEffect(() => {
     if (!token || !account || !channels.current) return;
@@ -365,6 +561,15 @@ export default function Terminal() {
     }
   };
 
+  /** Too little ETH for even one transaction; a low balance above this is still tried. */
+  const noGas = !!chainState && chainState.eth < GAS_TX_MIN;
+
+  /** A transaction from the main wallet: say so instead of letting the wallet fail on gas. */
+  const requireGas = (what: string) => {
+    if (noGas)
+      throw new Error(`${what} is a transaction from your wallet and needs ${GAS_ETH} for gas; this wallet has ${chainState!.eth === 0n ? "none" : "too little"}`);
+  };
+
   const getGas = () =>
     run("Get gas", async () => {
       await rpc("dev/fund_eth", { address: account });
@@ -373,6 +578,7 @@ export default function Terminal() {
 
   const getUsdc = () =>
     run("Get test USDC", async () => {
+      requireGas("The faucet");
       await mainWrite("Get test USDC (faucet)", { address: cfg.token, abi: tokenAbi, functionName: "faucet" });
       toast("25,000 test USDC added to your wallet");
     });
@@ -380,8 +586,9 @@ export default function Terminal() {
   const depositAndSession = () =>
     run(chainState && chainState.walletUsdc === 0n ? "Start session" : "Deposit and start session", async () => {
       if (!account || !chainState) return;
+      requireGas(chainState.walletUsdc === 0n ? "Starting a session this way" : "The deposit");
       const amount = chainState.walletUsdc;
-      const expiry = Math.floor(Date.now() / 1000) + 24 * 3600;
+      const expiry = Math.floor(Date.now() / 1000) + SESSION_TTL;
       const s = await newSessionKey(account, expiry);
       if (amount === 0n) {
         // Funds are already in the clearing account (a session ended or was
@@ -423,6 +630,179 @@ export default function Terminal() {
       });
       setSession({ signer: s.signer, expiry });
       toast("Deposited. Session key active for 24 h");
+    });
+
+  // ------------------------------------------------------ gasless (relayer)
+
+  const showJob = (kind: RelayJob["kind"], requestId: Hex, r: { status: string; tx_hash?: Hex | null; error?: string | null }, done = false) => {
+    if (relayJobId.current?.toLowerCase() !== requestId.toLowerCase()) return;
+    setRelayJob((j) => ({
+      kind,
+      request_id: requestId,
+      status: r.status,
+      tx_hash: r.tx_hash ?? (j?.request_id === requestId ? j.tx_hash : null),
+      error: r.error ?? null,
+      done,
+    }));
+  };
+
+  /** What the chain says, whatever the relayer reported: the grant's key is live, or the revoked key is revoked. */
+  const landedOnChain = async (acct: Address, p: PendingRelay) => {
+    const [expiry, revoked] = (await publicClient
+      .readContract({ address: cfg.clearing, abi: clearingAbi, functionName: "sessions", args: [acct, p.session_key] })
+      .catch(() => [0n, false])) as readonly [bigint, boolean];
+    return p.kind === "grant" ? !revoked && Number(expiry) > Date.now() / 1000 : revoked;
+  };
+
+  /** Bring the page in line with a final request: after a grant, wait until the chain shows the key and make it the session. */
+  const settleRelay = async (acct: Address, p: PendingRelay, { outcome, record }: RelayResult, signal: AbortSignal): Promise<RelayResult> => {
+    if (outcome === "aborted") return { outcome, record };
+    if (outcome === "unknown") {
+      clearPending(acct, p.request_id);
+      showJob(p.kind, p.request_id, { status: "unknown" }, true);
+      return { outcome, record };
+    }
+    const ok = outcome === "confirmed" || (await landedOnChain(acct, p));
+    if (ok) {
+      clearPending(acct, p.request_id);
+      showJob(p.kind, p.request_id, { ...record, status: "confirmed" }, true);
+      if (p.kind === "grant") {
+        for (let i = 0; i < 10 && !signal.aborted && !(await landedOnChain(acct, p)); i++) await sleep(1_000, signal);
+        const s = await loadSession(acct);
+        if (!signal.aborted && s && s.signer.address.toLowerCase() === p.session_key.toLowerCase()) setSession({ signer: s.signer, expiry: s.expiry });
+      }
+      void loadRelayInfo();
+      return { outcome: "confirmed", record };
+    }
+    // Final: it failed, or its window passed and nothing can land any more.
+    clearPending(acct, p.request_id);
+    showJob(p.kind, p.request_id, { ...record, status: outcome === "timeout" ? "timeout" : record?.status ?? "failed" }, true);
+    void loadRelayInfo();
+    return { outcome, record };
+  };
+
+  /**
+   * Follow one relayed request until it is final, then bring the page in line
+   * (the login follows from there, as on the gas path). With no final answer
+   * after 90 s it returns "timeout" but keeps following in the background
+   * until the request's window ends, so the banner stays in flight and Join
+   * stays off; `final` resolves then (at once for any other outcome).
+   */
+  const followRelay = async (acct: Address, p: PendingRelay, first: RelaySubmit | null, maybeUnknown: boolean) => {
+    const signal = relayCtl.current.signal;
+    relayJobId.current = p.request_id;
+    showJob(p.kind, p.request_id, first ?? { status: maybeUnknown ? "checking" : "queued" });
+    const onUpdate = (r: RelayRecord) => showJob(p.kind, p.request_id, r);
+    const res = await waitRelay(p.request_id, onUpdate, { signal, maybeUnknown });
+    if (res.outcome !== "timeout") {
+      const done = await settleRelay(acct, p, res, signal);
+      return { ...done, final: Promise.resolve(done) };
+    }
+    const final = waitRelay(p.request_id, onUpdate, {
+      signal,
+      maybeUnknown: maybeUnknown && !res.record,
+      timeoutMs: p.at + PENDING_MS - Date.now(),
+      intervalMs: 5_000,
+    }).then((r) => settleRelay(acct, p, { outcome: r.outcome, record: r.record ?? res.record }, signal));
+    return { ...res, final };
+  };
+
+  // Judged by the key in use, which stays the last authorized one until a new
+  // grant is final: a failed renewal is still a renewal and never claims the faucet.
+  const renewing = !!sessionOnChain && sessionOnChain.expiry > 0 && !sessionOnChain.revoked && !sessionActive;
+
+  /**
+   * Join with an empty wallet: one EIP-712 signature authorizes a new session
+   * key and (first time) credits the faucet amount straight into the trading
+   * balance; the relayer pays the gas. A renewal never claims the faucet.
+   */
+  const joinGasless = (noFaucet = false) =>
+    run(renewing ? "Renew session" : "Join without gas", async () => {
+      if (!account || !chainState) return;
+      setJoinIssue(null);
+      const fail = (pr: RelayProblem) => {
+        setJoinIssue(pr);
+        throw new Error(pr.text);
+      };
+      const got = await loadRelayInfo();
+      const info = got === undefined ? relayInfo : got;
+      if (info === undefined) return fail({ text: "Could not reach the gasless relayer. Nothing was signed; try again" });
+      if (!info?.enabled) return fail({ text: "The gasless relayer is switched off right now", gasPath: true });
+      const now = Math.floor(Date.now() / 1000);
+      const expiry = now + Math.min(SESSION_TTL, info.max_session_ttl_s || SESSION_TTL);
+      const claimFaucet = !noFaucet && !renewing && !!info.account?.faucet_ready && chainState.clearing < faucetUnits(info);
+      // The new key is stored only once the wallet has signed: a refused
+      // prompt leaves the previous key in place.
+      const key = generatePrivateKey();
+      const signer = privateKeyToAccount(key);
+      const grant: SessionGrant = {
+        account,
+        sessionKey: signer.address,
+        sessionExpiry: BigInt(expiry),
+        claimFaucet,
+        deadline: relayDeadline(info),
+        nonce: randomNonce(),
+      };
+      const signature = await mainSignTypedData(
+        claimFaucet
+          ? "Join without gas: authorize a 24 h session key and credit 25,000 test USDC to your trading balance. Writ pays the gas."
+          : "Authorize a 24 h session key. Writ pays the gas.",
+        grantTyped(grant),
+      );
+      await newSessionKey(account, expiry, key);
+      let p: PendingRelay = { kind: "grant", request_id: grantId(grant), session_key: signer.address, expiry, claim_faucet: claimFaucet, at: Date.now() };
+      savePending(account, p);
+      relayJobId.current = p.request_id;
+      showJob("grant", p.request_id, { status: "sending" });
+      let first: RelaySubmit | null = null;
+      try {
+        first = await relaySubmit<RelaySubmit>("public/relay_session_grant", { grant: grantJson(grant), signature });
+      } catch (e) {
+        if (e instanceof ApiError) {
+          clearPending(account, p.request_id);
+          setRelayJob(null);
+          void loadRelayInfo();
+          return fail(relayProblem(e));
+        }
+        // No answer at all: the request may still have arrived. Its id is
+        // known, so look it up below instead of asking for a new signature.
+      }
+      if (first && first.request_id.toLowerCase() !== p.request_id.toLowerCase()) {
+        clearPending(account, p.request_id);
+        p = { ...p, request_id: first.request_id };
+        savePending(account, p);
+      }
+      // The session switches to the new key when the grant is final (settleRelay).
+      const done = ({ outcome, record }: RelayResult): RelayProblem | null => {
+        if (outcome === "confirmed") {
+          setJoinIssue(null);
+          toast(claimFaucet ? "Joined without gas: 25,000 test USDC in your trading balance, session key active for 24 h" : "Session key active for 24 h. Writ paid the gas");
+        } else if (outcome === "unknown") {
+          return { text: "The relayer did not receive the request. Nothing was sent; sign again", retry: true };
+        } else if (outcome === "timeout") {
+          return { text: "The request was not confirmed before its deadline. Nothing changed; sign again", retry: true };
+        } else if (outcome === "failed") {
+          const err = record?.error ?? "";
+          return {
+            text: `The relayer's transaction ${RELAY_STATUS_TEXT[record?.status ?? "failed"] ?? record?.status}${err ? `: ${err}` : ""}. Nothing changed; sign again`,
+            noFaucet: claimFaucet && /faucet/i.test(err),
+            retry: true,
+          };
+        }
+        return null;
+      };
+      const f = await followRelay(account, p, first, !first);
+      if (f.outcome === "timeout") {
+        void f.final.then((r) => {
+          const pr = done(r);
+          if (pr) setJoinIssue(pr);
+        });
+        return fail({
+          text: "No confirmation after 90 s. The request is processed at most once; this page keeps following it until its deadline, also after a reload, and Join stays off until then",
+        });
+      }
+      const pr = done(f);
+      if (pr) fail(pr);
     });
 
   // --------------------------------------------------------------- orders
@@ -477,12 +857,14 @@ export default function Terminal() {
 
   const cancelOnChain = (nonce: string) =>
     run("Cancel on-chain", async () => {
+      requireGas("Cancel on-chain");
       await mainWrite("Close this order on-chain", { address: cfg.clearing, abi: clearingAbi, functionName: "cancelOrders", args: [[BigInt(nonce)]] });
       toast("Order closed on-chain");
     });
 
   const cancelAllOnChain = () =>
     run("Cancel all on-chain", async () => {
+      requireGas("Cancel all on-chain");
       await mainWrite("Invalidate every order signed so far", { address: cfg.clearing, abi: clearingAbi, functionName: "bumpEpoch" });
       toast("All signed orders invalidated");
     });
@@ -491,7 +873,7 @@ export default function Terminal() {
     run("Close", async () => {
       const t = await rpc<Ticker>("public/get_ticker", { instrument_name: p.instrument_name });
       const pi = instruments.find((i) => i.instrument_name === p.instrument_name)!;
-      setSelected(pi.instrument_name);
+      chooseSeries(pi.instrument_name);
       const long = p.amount_lots > 0;
       const blocked = (why: string) => {
         setCloseBlocked((b) => ({ ...b, [p.instrument_name]: true }));
@@ -606,28 +988,136 @@ export default function Terminal() {
       toast(filled ? `Manual exit matched ${filled} lot(s)` : "Nothing filled: the counter orders changed before your order arrived.", !filled);
     });
 
+  /**
+   * Close the session. With the relayer: one signature, no gas; the matcher
+   * cancels the key's open orders and refuses it at once, then the relayer
+   * revokes it on chain. Without it: the direct revokeSession transaction.
+   */
   const revokeSession = () =>
-    run("Revoke session", async () => {
+    run(relayOn ? "Close session" : "Revoke session", async () => {
       if (!account || !session) return;
-      await mainWrite("Revoke this session key", { address: cfg.clearing, abi: clearingAbi, functionName: "revokeSession", args: [session.signer.address] });
-      await forgetSession(account);
-      setSession(null);
-      setToken(null);
-      toast("Session key revoked");
+      const key = session.signer.address;
+      const forgetLocal = async () => {
+        await forgetSession(account);
+        channels.current?.setLogin(null);
+        setSession(null);
+        setToken(null);
+      };
+      // Without a known relayer, ask once more before the gas path: a failed
+      // read must not leave a wallet without gas unable to close.
+      let info = relayInfo;
+      if (!info?.enabled) {
+        const got = await loadRelayInfo();
+        if (got !== undefined) info = got;
+      }
+      if (!info?.enabled) {
+        if (info === undefined && noGas) throw new Error("Could not reach the gasless relayer. Nothing was signed; try again in a moment");
+        requireGas("Revoking the session key on chain");
+        await mainWrite("Revoke this session key", { address: cfg.clearing, abi: clearingAbi, functionName: "revokeSession", args: [key] });
+        await forgetLocal();
+        toast("Session key revoked");
+        return;
+      }
+      const revoke: AccountRevoke = { account, sessionKey: key, bumpEpoch: false, deadline: relayDeadline(info), nonce: randomNonce() };
+      const signature = await mainSignTypedData("Close session: revoke this session key and cancel its open orders. Writ pays the gas.", revokeTyped(revoke));
+      // Saved before the submit: a lost answer or a reload follows this
+      // request by its id instead of signing again.
+      let p: PendingRelay = { kind: "revoke", request_id: revokeId(revoke), session_key: key, expiry: session.expiry, claim_faucet: false, at: Date.now() };
+      savePending(account, p);
+      relayJobId.current = p.request_id;
+      showJob("revoke", p.request_id, { status: "sending" });
+      let r: RevokeSubmit | null = null;
+      try {
+        r = await relaySubmit<RevokeSubmit>("public/relay_revoke", { revoke: revokeJson(revoke), signature });
+      } catch (e) {
+        if (e instanceof ApiError) {
+          clearPending(account, p.request_id);
+          setRelayJob(null);
+          // A refusal that carries offchain_cancelled came after the signature
+          // was accepted: the matcher already cancelled the key's orders and
+          // refuses it, only the on-chain revoke is not sponsored.
+          const offchain =
+            e.data?.offchain_applied === true ||
+            (e.data?.offchain_applied === undefined &&
+              (typeof e.data?.offchain_cancelled === "number" || [RELAY_ERR.RATE_LIMITED, RELAY_ERR.BUDGET, RELAY_ERR.NOT_SPONSORED].includes(e.code as any)));
+          if (!offchain) {
+            if (e.code === RELAY_ERR.DISABLED) void loadRelayInfo();
+            throw new Error(relayProblem(e).text);
+          }
+          // The key leaves this browser.
+          const n = Number(e.data?.offchain_cancelled ?? 0);
+          await refreshAccount().catch(() => undefined);
+          await forgetLocal();
+          void loadRelayInfo();
+          if (e.code === RELAY_ERR.NOT_SPONSORED) toast(`Nothing to close: no active session and no open orders${n ? ` (${n} order(s) cancelled)` : ""}. The key is removed from this browser.`);
+          else
+            toast(
+              `Session closed for trading: ${n} open order(s) cancelled and the matcher refuses this key. ${relayProblem(e).text}, so it is not revoked on chain; the key is deleted from this browser and expires on chain at ${fmtTime(session.expiry)}.`,
+            );
+          return;
+        }
+        // No answer at all: the request may still have arrived. Its id is
+        // known, so it is followed below instead of signed again.
+      }
+      if (r && r.request_id.toLowerCase() !== p.request_id.toLowerCase()) {
+        clearPending(account, p.request_id);
+        p = { ...p, request_id: r.request_id };
+        savePending(account, p);
+      }
+      const onChain = ({ outcome, record }: RelayResult) => {
+        if (outcome === "confirmed") toast(`Session key revoked on chain${record?.tx_hash ? ` (tx ${short(record.tx_hash)})` : ""}. Writ paid the gas`);
+        else if (outcome === "failed" || outcome === "timeout")
+          toast("The on-chain revoke did not go through. The matcher already refuses the key and it is deleted from this browser.", true);
+      };
+      if (r) {
+        await refreshAccount().catch(() => undefined);
+        await forgetLocal();
+        toast(`Session closed: ${r.offchain_cancelled} open order(s) cancelled. ${r.sponsored === false ? "The on-chain revoke was not sponsored." : "Writ is revoking the key on chain…"}`);
+        if (r.sponsored === false) {
+          clearPending(account, p.request_id);
+          setRelayJob(null);
+          return;
+        }
+        // Followed in the background: the session is already closed for trading.
+        void followRelay(account, p, r, false)
+          .then((f) => f.final)
+          .then(onChain);
+        return;
+      }
+      // Whether it arrived decides the key: once the relayer has the request,
+      // the matcher has cancelled the key's orders and refuses it.
+      const f = await followRelay(account, p, null, true);
+      if (f.outcome === "aborted") return;
+      if (!f.record && f.outcome !== "confirmed")
+        throw new Error(
+          f.outcome === "unknown"
+            ? "The relayer did not receive the request, so the session is still open. Close it again"
+            : "No answer from the relayer for 90 s. This page keeps following the request; until it shows up the session stays open",
+        );
+      await refreshAccount().catch(() => undefined);
+      await forgetLocal();
+      if (f.outcome === "timeout") toast("Session closed for trading: the matcher refuses this key. Writ is revoking it on chain…");
+      void f.final.then(onChain);
     });
 
   // ---------------------------------------------------------------- ticket math
 
+  // Each series starts from its own quote (the ask to buy, the bid to sell, else
+  // the mark), also after an automatic pick or roll; a price the user typed for
+  // the series stays.
+  const pricedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (!tk) return;
-    if (price === "" && tk.mark_price) setPrice(String(Math.max(1, Math.round(side === "buy" ? (tk.best_ask_price ?? tk.mark_price) : (tk.best_bid_price ?? tk.mark_price)))));
+    if (!selected || !tk?.mark_price || pricedFor.current === selected) return;
+    pricedFor.current = selected;
+    setPrice(String(Math.max(1, Math.round(side === "buy" ? (tk.best_ask_price ?? tk.mark_price) : (tk.best_bid_price ?? tk.mark_price)))));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, tk?.mark_price]);
 
   const myPos = positions.find((p) => p.instrument_name === selected)?.amount_lots ?? 0;
   const l = Number(lots) || 0;
   const p = Number(price) || 0;
-  const premium = (l * p) / 100;
+  // Prices are tUSDC per 1 BTC and a lot is 0.01 BTC: premium = lots x price x 0.01.
+  const premium = Number.isInteger(l) && l >= 1 && Number.isInteger(p) && p >= 1 ? formatUsdc(premiumOf(BigInt(l), BigInt(p))) : null;
   const collPerLot = inst ? Number(inst.collateral_per_lot) : 0;
   const opening = side === "sell" ? Math.max(0, l - Math.max(0, myPos)) : 0;
   const lockNew = side === "sell" && !(tif === "ioc" && reduceOnly) ? opening * collPerLot : 0;
@@ -636,13 +1126,56 @@ export default function Terminal() {
     tk?.band && p > 0 ? (side === "buy" ? (tk.band.cap < 1 || p > tk.band.cap ? `above the session band (max ${tk.band.cap})` : null) : p < tk.band.floor ? `below the session band (min ${tk.band.floor})` : null) : null;
 
   const localFeed = tk?.index_source === "coinbase_spot" || tk?.iv_source?.startsWith("local_fixture");
-  const anyTicker = Object.values(tickers)[0];
+  // From a ticker that is still polled (the selected series, else the shown
+  // expiry), not the first one ever seen, which goes stale after a roll.
+  const anyTicker = tk ?? chainRows.map((r) => tickers[r.call?.instrument_name ?? ""] ?? tickers[r.put?.instrument_name ?? ""]).find(Boolean);
 
   // ------------------------------------------------------------------- render
 
-  const onboardingNeeded = !!account && !sessionActive;
-  const ethOk = (chainState?.eth ?? 0n) > 10n ** 15n;
+  const onboardingNeeded = !!account && !sessionActive && !restoring;
+  // The account tables say "none" only once the matcher has answered for this account.
+  const accountLoaded = !!account && loadedFor === account;
+  const emptyText = (what: string) =>
+    !account
+      ? `Connect a wallet to see your ${what}.`
+      : accountLoaded
+        ? `No ${what}.`
+        : restoring || sessionActive
+          ? `Loading your ${what}…`
+          : `Your ${what} show once a session is active.`;
+  const ethOk = (chainState?.eth ?? 0n) > GAS_MIN;
   const usdcOk = (chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) > 0n;
+  // Gasless join: the first step for a wallet without gas, while the relayer
+  // can sponsor it today. Otherwise the gas path below.
+  const lowEth = !!chainState && !ethOk;
+  const relayAcct = relayInfo?.account;
+  const relayJoinBlocked = !relayInfo?.enabled
+    ? "The gasless relayer is switched off right now."
+    : !relayInfo.budget.join_ok
+      ? "Today's sponsored gas budget is used up."
+      : relayAcct && relayAcct.joins_left_today <= 0
+        ? "This wallet's gasless joins for today are used up."
+        : null;
+  const gasless = lowEth && relayInfo !== undefined && !relayJoinBlocked && !joinIssue?.gasPath;
+  const grantInFlight = relayJob?.kind === "grant" && !relayJob.done;
+  const revokeInFlight = relayJob?.kind === "revoke" && !relayJob.done;
+  const claimNow = !renewing && !!relayAcct?.faucet_ready && (chainState?.clearing ?? 0n) < faucetUnits(relayInfo);
+  const relayLine = relayJob && (
+    <span data-testid="relay-status">
+      {relayJob.kind === "grant" ? "Gasless join" : "Gasless close"}: {RELAY_STATUS_TEXT[relayJob.status] ?? relayJob.status}
+      {relayJob.error ? ` (${relayJob.error})` : ""}
+      {relayJob.tx_hash && <> · tx {txLink(relayJob.tx_hash)}</>}
+      {relayJob.done && (
+        <>
+          {" "}
+          <button className="btn small link" onClick={() => setRelayJob(null)}>
+            dismiss
+          </button>
+        </>
+      )}
+    </span>
+  );
+  const gasNote = lowEth && <div className="dim">These steps are transactions from your wallet and need {GAS_ETH} for gas; this wallet has {noGas ? "none" : "very little"}.</div>;
 
   return (
     <div className="app">
@@ -661,6 +1194,9 @@ export default function Terminal() {
         <span className="tag">Single-tick test series</span>
         <span className="tag">Test USDC · no real value</span>
         {localFeed && <span className="tag purple">Local test feed · not market data</span>}
+        <a className="tag" href="/evidence" data-testid="evidence-link" title="GIWA Sepolia transactions from the preview, each with what it proves">
+          Preview evidence
+        </a>
         <div className="spacer" />
         {account && (
           <div className="stat">
@@ -681,7 +1217,7 @@ export default function Terminal() {
         {account && (
           <div className="stat">
             <span>Session</span>
-            <span>{sessionActive ? `active · until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span>
+            <span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `active · until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span>
           </div>
         )}
         {account ? (
@@ -705,14 +1241,21 @@ export default function Terminal() {
         </span>
         {sessionActive && (
           <>
-            <button className="btn small" onClick={revokeSession} disabled={!!busy}>
-              Revoke session
+            <button
+              className="btn small"
+              data-testid="close-session"
+              onClick={revokeSession}
+              disabled={!!busy || revokeInFlight}
+              title={relayOn ? "One signature from your main wallet; Writ pays the gas" : `revokeSession: a transaction from your main wallet; needs ${GAS_ETH}`}
+            >
+              {relayOn ? "Close session" : "Revoke session"}
             </button>
-            <button className="btn small" onClick={cancelAllOnChain} disabled={!!busy} title="bumpEpoch: needs your main wallet">
+            <button className="btn small" onClick={cancelAllOnChain} disabled={!!busy} title={`bumpEpoch: a transaction from your main wallet; needs ${GAS_ETH}`}>
               Cancel all on-chain
             </button>
           </>
         )}
+        {relayLine}
       </div>
 
       <main className="main">
@@ -720,7 +1263,15 @@ export default function Terminal() {
           <h3>Option chain</h3>
           <div className="tabs">
             {expiries.map((e) => (
-              <button key={e} className={e === expiry ? "on" : ""} onClick={() => setExpiry(e)}>
+              <button
+                key={e}
+                className={e === expiry ? "on" : ""}
+                data-testid={`expiry-${e}`}
+                onClick={() => {
+                  setAutoFor(null);
+                  setExpiry(e);
+                }}
+              >
                 {fmtExpiry(e)}
               </button>
             ))}
@@ -747,7 +1298,7 @@ export default function Terminal() {
                   const c = r.call ? tickers[r.call.instrument_name] : undefined;
                   const pu = r.put ? tickers[r.put.instrument_name] : undefined;
                   const cell = (i: Inst | undefined, v: React.ReactNode, cls: string, id: string) => (
-                    <td className={`cell num ${cls}`} data-testid={i ? `chain-${id}-${i.instrument_name}` : undefined} onClick={() => i && setSelected(i.instrument_name)}>
+                    <td className={`cell num ${cls}`} data-testid={i ? `chain-${id}-${i.instrument_name}` : undefined} onClick={() => i && chooseSeries(i.instrument_name)}>
                       {v}
                     </td>
                   );
@@ -781,7 +1332,10 @@ export default function Terminal() {
 
         <section className="panel">
           <h3>
-            Order book <span className="muted">{selected ?? ""}</span>
+            Order book{" "}
+            <span className="muted" data-testid="book-instrument">
+              {selected ?? ""}
+            </span>
           </h3>
           {selected ? (
             <div className="scroll">
@@ -842,48 +1396,129 @@ export default function Terminal() {
               </table>
             </div>
           ) : (
-            <div className="empty">Select a bid or ask in the chain.</div>
+            <div className="empty" data-testid="book-empty">
+              {!instruments.length
+                ? "Loading the option chain…"
+                : !expiries.length
+                  ? "No live series right now."
+                  : autoFor != null
+                    ? "Finding the series nearest the BTC index…"
+                    : "Select a bid or ask in the chain."}
+            </div>
           )}
         </section>
 
         <section className="panel">
           <h3>Ticket</h3>
-          {onboardingNeeded ? (
+          {restoring ? (
+            <div className="empty" data-testid="session-restoring">
+              Looking up the session key saved in this browser…
+            </div>
+          ) : onboardingNeeded ? (
             <div className="onboard">
-              <div className="muted">Three steps the first time. After this, orders and cancels do not open your wallet.</div>
-              {cfg.local && (
-                <div className={`step ${ethOk ? "done" : ""}`}>
-                  <span className="n">0</span>
-                  <span>Gas for this wallet (local chain)</span>
-                  <button className="btn small" data-testid="get-gas" onClick={getGas} disabled={ethOk || !!busy}>
-                    {ethOk ? "Done" : "Get gas"}
-                  </button>
+              {lowEth && relayInfo === undefined ? (
+                <div className="muted">
+                  {relayFails >= 3 ? "Could not reach the gasless relayer; retrying. You can also use the gas path below." : "Checking whether you can join without gas…"}
+                </div>
+              ) : gasless ? (
+                <>
+                  <div className="muted">
+                    {renewing
+                      ? "Your session has ended. Renew it with one signature; no ETH needed."
+                      : "No GIWA ETH needed. One signature, then orders and cancels never open your wallet."}
+                  </div>
+                  <div className={`step ${sessionActive ? "done" : ""}`}>
+                    <span className="n">1</span>
+                    <span>
+                      {renewing ? "Renew your session for 24 h" : `Join without gas · ${claimNow ? "25,000 test USDC + 24 h session" : "24 h session"}`} · 1 signature
+                    </span>
+                    <button className="btn small primary" data-testid="join-gasless" onClick={() => joinGasless()} disabled={!!busy || grantInFlight}>
+                      {joinIssue?.retry ? "Sign again" : renewing ? "Renew" : "Join"}
+                    </button>
+                  </div>
+                  <div className="dim" style={{ fontSize: 11.5 }} data-testid="join-notice">
+                    Your wallet signs once and Writ pays the gas.{claimNow ? " 25,000 test USDC arrive in your trading balance." : ""} Withdrawing to your
+                    wallet later needs GIWA Sepolia ETH.
+                  </div>
+                  {!claimNow && !renewing && (chainState?.clearing ?? 0n) === 0n && relayAcct && !relayAcct.faucet_ready && (
+                    <div className="dim" style={{ fontSize: 11.5 }}>
+                      The test USDC faucet for this wallet is ready again in {fmtWait(relayAcct.faucet_cooldown_s)}; until then the trading balance stays empty.
+                    </div>
+                  )}
+                  {(chainState?.walletUsdc ?? 0n) > 0n && (
+                    <div className="dim" style={{ fontSize: 11.5 }}>
+                      Your wallet already holds {usd(Number(chainState!.walletUsdc) / 1e6)} test USDC. Moving it into the trading balance is a deposit transaction
+                      and needs GIWA Sepolia ETH.
+                    </div>
+                  )}
+                </>
+              ) : (
+                lowEth &&
+                relayJoinBlocked &&
+                relayInfo !== null && <div className="muted">{relayJoinBlocked} Joining without gas is not available right now.</div>
+              )}
+              {joinIssue && (
+                <div className="neg" data-testid="join-issue">
+                  {joinIssue.text}.{joinIssue.gasPath ? ` Use the gas path below (needs ${GAS_ETH}), or try again tomorrow.` : ""}
+                  {joinIssue.noFaucet && (
+                    <>
+                      {" "}
+                      <button className="btn small link" data-testid="join-no-faucet" onClick={() => joinGasless(true)} disabled={!!busy || grantInFlight}>
+                        Join without the faucet
+                      </button>
+                    </>
+                  )}
                 </div>
               )}
-              <div className={`step ${usdcOk ? "done" : ""}`}>
-                <span className="n">1</span>
-                <span>Get 25,000 test USDC · 1 transaction</span>
-                <button className="btn small" data-testid="get-usdc" onClick={getUsdc} disabled={!ethOk || usdcOk || !!busy}>
-                  {usdcOk ? "Done" : "Get test USDC"}
+              {gasless && (
+                <button className="btn small link" style={{ alignSelf: "flex-start" }} onClick={() => setShowGasPath((v) => !v)}>
+                  {showGasPath ? "Hide the gas path" : "Have GIWA Sepolia ETH? Use the gas path instead"}
                 </button>
-              </div>
-              <div className={`step ${sessionActive ? "done" : ""}`}>
-                <span className="n">2</span>
-                {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? (
-                  <span>Deposit and start a 24 h session · 1 signature + 1 transaction</span>
-                ) : (
-                  <span>Start a new 24 h session · 1 transaction (your balance is already deposited)</span>
-                )}
-                <button
-                  className="btn small primary"
-                  data-testid="deposit-session"
-                  onClick={depositAndSession}
-                  disabled={!usdcOk || !!busy}
-                >
-                  {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session"}
-                </button>
-              </div>
-              {busy && <div className="muted">{busy}…</div>}
+              )}
+              {(!gasless || showGasPath) && !(lowEth && relayInfo === undefined && relayFails < 3) && (
+                <>
+                  <div className="muted">Three steps the first time. After this, orders and cancels do not open your wallet.</div>
+                  {gasNote}
+                  {cfg.local && (
+                    <div className={`step ${ethOk ? "done" : ""}`}>
+                      <span className="n">0</span>
+                      <span>Gas for this wallet (local chain)</span>
+                      <button className="btn small" data-testid="get-gas" onClick={getGas} disabled={ethOk || !!busy}>
+                        {ethOk ? "Done" : "Get gas"}
+                      </button>
+                    </div>
+                  )}
+                  <div className={`step ${usdcOk ? "done" : ""}`}>
+                    <span className="n">1</span>
+                    <span>Get 25,000 test USDC · 1 transaction</span>
+                    <button className="btn small" data-testid="get-usdc" onClick={getUsdc} disabled={noGas || usdcOk || !!busy}>
+                      {usdcOk ? "Done" : "Get test USDC"}
+                    </button>
+                  </div>
+                  <div className={`step ${sessionActive ? "done" : ""}`}>
+                    <span className="n">2</span>
+                    {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? (
+                      <span>Deposit and start a 24 h session · 1 signature + 1 transaction</span>
+                    ) : (
+                      <span>Start a new 24 h session · 1 transaction (your balance is already deposited)</span>
+                    )}
+                    <button
+                      className="btn small primary"
+                      data-testid="deposit-session"
+                      onClick={depositAndSession}
+                      disabled={!usdcOk || !!busy}
+                    >
+                      {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session"}
+                    </button>
+                  </div>
+                </>
+              )}
+              {(busy || grantInFlight) && (
+                <div className="muted" data-testid="onboard-busy">
+                  {busy ?? "Join without gas"}
+                  {grantInFlight ? `: ${RELAY_STATUS_TEXT[relayJob!.status] ?? relayJob!.status}` : ""}…
+                </div>
+              )}
             </div>
           ) : !account ? (
             <div className="empty">{cfg.local ? "Create a local test wallet to start." : "Connect a wallet to start."}</div>
@@ -907,7 +1542,15 @@ export default function Terminal() {
                 </div>
                 <div className="field">
                   <label>Limit (USDC per BTC)</label>
-                  <input className="num" data-testid="ticket-price" value={price} onChange={(e) => setPrice(e.target.value)} />
+                  <input
+                    className="num"
+                    data-testid="ticket-price"
+                    value={price}
+                    onChange={(e) => {
+                      pricedFor.current = selected;
+                      setPrice(e.target.value);
+                    }}
+                  />
                 </div>
               </div>
               <div className="row2">
@@ -926,15 +1569,26 @@ export default function Terminal() {
                   </select>
                 </div>
               </div>
+              <div className="premium" data-testid="ticket-premium">
+                {premium ? (
+                  <>
+                    <div>
+                      Premium{side === "buy" ? " you pay" : " you receive"}:{" "}
+                      <b className="num" data-testid="ticket-premium-total">
+                        {premium} tUSDC
+                      </b>{" "}
+                      for {l} lot{l === 1 ? "" : "s"} (price {p.toLocaleString("en-US")} tUSDC per BTC × {btc(l)} BTC)
+                    </div>
+                    <div className="dim">
+                      At your limit.{" "}
+                      {side === "buy" ? "A lower ask in the book fills first and costs less." : "A higher bid in the book fills first and pays more."}
+                    </div>
+                  </>
+                ) : (
+                  <div className="dim">Premium: enter whole lots and a whole price (tUSDC per BTC).</div>
+                )}
+              </div>
               <div>
-                <div className="kv">
-                  <span>Size</span>
-                  <span className="num">{btc(l)} BTC</span>
-                </div>
-                <div className="kv">
-                  <span>Total premium</span>
-                  <span className="num">{usd(premium)} USDC</span>
-                </div>
                 <div className="kv">
                   <span>Collateral to lock</span>
                   <span className="num">{usd(lockNew)} USDC</span>
@@ -975,7 +1629,7 @@ export default function Terminal() {
         <div className="tabs">
           {(["positions", "open", "history", "trades", "balance"] as const).map((t) => (
             <button key={t} className={tab === t ? "on" : ""} data-testid={`tab-${t}`} onClick={() => setTab(t)}>
-              {{ positions: "Positions", open: `Open orders (${openOrders.length})`, history: "Order history", trades: "Trades", balance: "Balance" }[t]}
+              {{ positions: "Positions", open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders", history: "Order history", trades: "Trades", balance: "Balance" }[t]}
             </button>
           ))}
         </div>
@@ -1022,8 +1676,8 @@ export default function Terminal() {
                 ))}
                 {positions.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="empty">
-                      No positions.
+                    <td colSpan={8} className="empty" data-testid="positions-empty">
+                      {emptyText("positions")}
                     </td>
                   </tr>
                 )}
@@ -1060,7 +1714,12 @@ export default function Terminal() {
                       <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy}>
                         Cancel
                       </button>{" "}
-                      <button className="btn small link" onClick={() => cancelOnChain(o.nonce)} disabled={!!busy}>
+                      <button
+                        className="btn small link"
+                        onClick={() => cancelOnChain(o.nonce)}
+                        disabled={!!busy}
+                        title={`cancelOrders: a transaction from your main wallet; needs ${GAS_ETH}. Cancel needs no gas.`}
+                      >
                         Cancel on-chain
                       </button>
                     </td>
@@ -1068,8 +1727,8 @@ export default function Terminal() {
                 ))}
                 {openOrders.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="empty">
-                      No open orders.
+                    <td colSpan={9} className="empty" data-testid="open-empty">
+                      {emptyText("open orders")}
                     </td>
                   </tr>
                 )}

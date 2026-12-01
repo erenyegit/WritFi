@@ -68,5 +68,5 @@ open for later changes:
 - Faucet 25,000 per beneficiary per 24 h; genesis 5,000,000; maker deposit 500,000 locally.
 - Limits: 10 orders/s per account, 100 open orders, 100 lots per order, 10 maker legs per fill.
 - Manual exit order lifetime 60 s.
-- Relayer (not built yet): 3 onboarding actions per account per day; 20% of the gas budget and 5 revokes per account per day for emergency revokes.
+- Relayer: 3 sponsored joins per account and 10 per IP per UTC day, within a 0.01 ETH daily gas budget; emergency revokes have 20% of that budget to themselves, 5 per account and 20 per IP per day, one pending per account, and only when the revoke changes chain state.
 - Listing floor (product change): no call with K below half the index at listing.

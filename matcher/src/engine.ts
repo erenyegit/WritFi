@@ -81,6 +81,15 @@ export class Engine {
   accounts = new Map<string, AccountChain>();
   sessions = new Map<string, { expiry: number; revoked: boolean }>();
   revokedKeys = new Set<string>();
+  /** The part of revokedKeys that only a signed revoke put there: the chain may still have these keys active. */
+  offchainRevokedKeys = new Set<string>();
+  /**
+   * Lowest order epoch the matcher accepts per account (lowercased), set by a
+   * signed AccountRevoke with bumpEpoch before its transaction lands. Orders
+   * below it are refused and never matched; once the chain epoch reaches it
+   * the floor has no further effect.
+   */
+  epochFloor = new Map<string, bigint>();
   seenNonces = new Set<string>();
   seenClientIds = new Set<string>();
   queue: string[] = [];
@@ -309,9 +318,18 @@ export class Engine {
         this.finishIoc(t, at);
         break;
       }
-      case "key_revoked":
-        this.revokedKeys.add(`${d.account.toLowerCase()}:${d.key.toLowerCase()}`);
+      case "key_revoked": {
+        const k = `${d.account.toLowerCase()}:${d.key.toLowerCase()}`;
+        this.revokedKeys.add(k);
+        if (d.source === "signed_revoke") this.offchainRevokedKeys.add(k);
         break;
+      }
+      case "epoch_floor": {
+        const a = String(d.account).toLowerCase();
+        const floor = BigInt(d.floor);
+        if ((this.epochFloor.get(a) ?? 0n) < floor) this.epochFloor.set(a, floor);
+        break;
+      }
       case "nonce_seen":
         this.seenNonces.add(d.id);
         break;
@@ -380,6 +398,31 @@ export class Engine {
 
   remaining(r: Rec): bigint {
     return r.order.lots - r.filled - r.pending;
+  }
+
+  /** An order's epoch is live: the chain's current one, and not below an off-chain floor. */
+  epochLive(order: Order, chainEpoch: bigint): boolean {
+    return order.epoch === chainEpoch && order.epoch >= (this.epochFloor.get(order.account.toLowerCase()) ?? 0n);
+  }
+
+  /**
+   * An unrevoked, unexpired session key of the account that the engine knows
+   * of (chain events or reads). `chainView` counts a key that only a signed
+   * revoke stopped off chain as active: the chain still accepts it.
+   */
+  hasActiveSession(account: Address, chainView = false): boolean {
+    const prefix = `${account.toLowerCase()}:`;
+    const now = this.now();
+    for (const [k, st] of this.sessions) {
+      if (!k.startsWith(prefix) || st.revoked || st.expiry <= now) continue;
+      if (!this.revokedKeys.has(k) || (chainView && this.offchainRevokedKeys.has(k))) return true;
+    }
+    return false;
+  }
+
+  openOrdersOf(account: Address): Rec[] {
+    const a = account.toLowerCase();
+    return [...this.orders.values()].filter((r) => r.status === "open" && r.order.account.toLowerCase() === a);
   }
 
   private signerValid(r: { order: Order; session: boolean }, s?: { expiry: number; revoked: boolean }): boolean {
@@ -522,7 +565,7 @@ export class Engine {
       if (!this.signerValid({ order, session }, st)) return this.reject(order, sig, "session_invalid", instrument);
     }
     const acct = await this.accountState(order.account);
-    if (order.epoch !== acct.epoch) return this.reject(order, sig, "stale_epoch", instrument);
+    if (!this.epochLive(order, acct.epoch)) return this.reject(order, sig, "stale_epoch", instrument);
 
     const stamps = (this.rate.get(order.account.toLowerCase()) ?? []).filter((t) => Date.now() - t < 1000);
     if (stamps.length >= LIMITS.ordersPerSecond) return this.reject(order, sig, "rate_limited", instrument);
@@ -687,7 +730,7 @@ export class Engine {
       }
     }
     const a = await this.accountState(r.order.account);
-    if (r.order.epoch !== a.epoch) return { ok: false, why: "invalidated", close: { status: "cancelled", reason: "invalidated" } };
+    if (!this.epochLive(r.order, a.epoch)) return { ok: false, why: "invalidated", close: { status: "cancelled", reason: "invalidated" } };
     if (r.session) {
       if (mv.status !== "ok" || !mv.band) return { ok: false, why: "mark_unavailable" };
       if (!withinBand(r.order.isBuy, Number(price), mv.band))
@@ -842,6 +885,46 @@ export class Engine {
           await this.close(r, "cancelled", "session_revoked");
         }
       }
+    });
+  }
+
+  /**
+   * A valid signed AccountRevoke, applied before (and whether or not) its
+   * transaction is sent: the key's open orders are cancelled `session_revoked`
+   * and the key is refused from now on (the same `key_revoked` entry a chain
+   * revoke writes); with a bump (`chainEpoch`, the caller's fresh read of the
+   * account's epoch), every open order of the account is cancelled
+   * `invalidated` and orders below the next epoch are refused until the chain
+   * catches up. Both are in the log, so they survive a restart. No chain read
+   * runs here, inside the engine lock. Returns how many orders were cancelled.
+   */
+  async offchainRevoke(account: Address, sessionKey: Address | null, chainEpoch: bigint | null): Promise<number> {
+    return this.serial(async () => {
+      let n = 0;
+      const acct = account.toLowerCase();
+      if (sessionKey) {
+        const k = `${acct}:${sessionKey.toLowerCase()}`;
+        if (!this.revokedKeys.has(k)) await this.record("key_revoked", { account, key: sessionKey, source: "signed_revoke" });
+        for (const r of this.openOrdersOf(account)) {
+          if (r.session && r.order.signer.toLowerCase() === sessionKey.toLowerCase()) {
+            await this.close(r, "cancelled", "session_revoked");
+            n++;
+          }
+        }
+      }
+      if (chainEpoch !== null) {
+        // The floor is the epoch the chain will have once this revoke lands. A
+        // lagging RPC backend can return an older epoch than the indexer has
+        // already seen, so the higher of the two is used.
+        const cached = this.accounts.get(acct)?.epoch ?? 0n;
+        const floor = (chainEpoch > cached ? chainEpoch : cached) + 1n;
+        if ((this.epochFloor.get(acct) ?? 0n) < floor) await this.record("epoch_floor", { account, floor: floor.toString(), source: "signed_revoke" });
+        for (const r of this.openOrdersOf(account)) {
+          await this.close(r, "cancelled", "invalidated");
+          n++;
+        }
+      }
+      return n;
     });
   }
 
@@ -1042,7 +1125,9 @@ function eventSummary(kind: string, d: any): Record<string, unknown> {
     case "fill_reverted":
       return { fill_id: d.id, reason: d.reason, tx: d.txHash ?? null };
     case "key_revoked":
-      return { account: d.account, key: d.key };
+      return { account: d.account, key: d.key, source: d.source ?? "chain" };
+    case "epoch_floor":
+      return { account: d.account, floor: d.floor, source: d.source ?? null };
     default:
       return {};
   }

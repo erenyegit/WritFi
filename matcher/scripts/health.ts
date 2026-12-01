@@ -42,7 +42,7 @@ const hideQuery = (t: string) =>
       return "(url)";
     }
   });
-const REQUIRED = ["health", "feeds", "submitter", "keeper", "series", "book", "websocket", "dev hooks", "chain", "filler gas", "keeper gas", "trader"];
+const REQUIRED = ["health", "feeds", "submitter", "keeper", "series", "book", "websocket", "dev hooks", "chain", "filler gas", "keeper gas", "relayer gas", "trader"];
 function report(check: string, level: Level, detail: string) {
   results.push({ check, level, detail: hideQuery(detail) });
   if (!asJson) console.log(`[${level}] ${check.padEnd(14)} ${hideQuery(detail)}`);
@@ -171,6 +171,13 @@ try {
 
 // ------------------------------------------------------------------- chain
 
+// Zero-ETH participation needs the relayer, both of its keys funded, and both
+// queues moving: recovering or a last error warns, a request in flight on one
+// key for more than STUCK_AFTER_S fails.
+const relayer = status?.relayer;
+const STUCK_AFTER_S = 300;
+if (status && !relayer?.enabled) report("relayer gas", "FAIL", "relayer disabled (RELAYER_JOIN_PRIVATE_KEY and RELAYER_REVOKE_PRIVATE_KEY): zero-ETH join and sponsored revoke are off");
+
 if (status) {
   try {
     const chain = { ...giwa, rpcUrls: { default: { http: [rpcUrl] } } } as const;
@@ -197,6 +204,39 @@ if (status) {
         report(label, bal < 2n * 10n ** 15n ? (bal < 10n ** 15n ? "FAIL" : "WARN") : "PASS", `${address} · ${formatEther(bal)} ETH (warn below 0.002, fail below 0.001)`);
       } catch (err) {
         report(label, "FAIL", `${address}: ${why(err)}`);
+      }
+    }
+    if (relayer?.enabled && relayer.join_sender && relayer.revoke_sender) {
+      try {
+        const keys = [
+          ["join", relayer.join_sender],
+          ["revoke", relayer.revoke_sender],
+        ] as const;
+        const bals = await Promise.all(keys.map(([, a]) => pub.getBalance({ address: a as Address })));
+        const low = bals.reduce((m, b) => (b < m ? b : m));
+        // A request in flight on one key for over 5 minutes is stuck: every later
+        // request of that kind (for the revoke key, every sponsored revoke) waits behind it.
+        const ages = relayer.in_flight_age_s ?? {};
+        const stuck = keys.filter(([k]) => Number(ages[k] ?? 0) > STUCK_AFTER_S).map(([k]) => `${k} request in flight for ${ages[k]} s (fail above ${STUCK_AFTER_S})`);
+        // A sponsored grant costs about as much as a fill (one storage-heavy call plus
+        // the L1 data fee), so the same thresholds apply to each key.
+        const level: Level =
+          low < 10n ** 15n || stuck.length ? "FAIL" : low < 2n * 10n ** 15n || relayer.recovering || relayer.last_error ? "WARN" : "PASS";
+        const queued = keys.filter(([k]) => Number(relayer.queue?.[k] ?? 0) > 0).map(([k]) => `${k} queue ${relayer.queue[k]} (oldest ${relayer.oldest_queued_age_s?.[k] ?? "?"} s)`);
+        const extra = [
+          ...stuck,
+          ...queued,
+          relayer.recovering ? "recovering" : null,
+          relayer.last_error ? `last error: ${String(relayer.last_error).split("\n")[0].slice(0, 120)}` : null,
+          relayer.budget ? `budget ${relayer.budget.used_eth} of ${relayer.budget.total_eth} ETH used today` : null,
+        ].filter(Boolean);
+        report(
+          "relayer gas",
+          level,
+          keys.map(([k, a], i) => `${k} ${a} ${formatEther(bals[i])} ETH`).join(" · ") + ` (warn below 0.002, fail below 0.001)${extra.length ? ` · ${extra.join(" · ")}` : ""}`,
+        );
+      } catch (err) {
+        report("relayer gas", "FAIL", why(err));
       }
     }
   } catch (err) {

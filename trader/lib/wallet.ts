@@ -1,7 +1,7 @@
 "use client";
 
 import { useSyncExternalStore } from "react";
-import { createPublicClient, createWalletClient, custom, http, type Abi, type WalletClient } from "viem";
+import { createPublicClient, createWalletClient, custom, http, parseSignature, serializeSignature, type Abi, type WalletClient } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import { CHAIN_ID, type Address, type Hex } from "../../matcher/shared/orders.ts";
@@ -72,13 +72,59 @@ export async function connectInjected() {
   const eth = (window as any).ethereum;
   if (!eth) throw new Error("no browser wallet found");
   const [address] = (await eth.request({ method: "eth_requestAccounts" })) as Address[];
-  try {
-    await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId: `0x${CHAIN_ID.toString(16)}` }] });
-  } catch {
-    /* the wallet will show the chain mismatch itself */
-  }
+  await switchToGiwa(eth);
   client = createWalletClient({ account: address, chain, transport: custom(eth) });
   set({ address, mode: "injected", requests: state.requests + 1 });
+}
+
+/**
+ * After a reload, the wallet this page used before, without a prompt: the
+ * local test wallet from this browser's storage, or a browser wallet that
+ * still grants this site an account (eth_accounts asks nothing). The first
+ * time, Connect wallet is still needed.
+ */
+export async function restoreWallet() {
+  if (state.address) return;
+  if (cfg.local) {
+    if (localStorage.getItem(devKeyName())) connectDev();
+    return;
+  }
+  const eth = (window as any).ethereum;
+  if (!eth) return;
+  const [address] = ((await eth.request({ method: "eth_accounts" })) ?? []) as Address[];
+  if (!address || state.address) return;
+  client = createWalletClient({ account: address, chain, transport: custom(eth) });
+  set({ address, mode: "injected" });
+}
+
+/** Have the browser wallet use GIWA Sepolia; nothing is asked when it already does. */
+async function switchToGiwa(eth: any) {
+  const chainId = `0x${CHAIN_ID.toString(16)}`;
+  if ((await eth.request({ method: "eth_chainId" }).catch(() => null)) === chainId) return;
+  try {
+    await eth.request({ method: "wallet_switchEthereumChain", params: [{ chainId }] });
+  } catch (e: any) {
+    // A new wallet does not know GIWA Sepolia yet (4902): offer to add it, so
+    // the first signature is not refused for a chain mismatch.
+    if (e?.code === 4902 || e?.data?.originalError?.code === 4902) {
+      try {
+        await eth.request({
+          method: "wallet_addEthereumChain",
+          params: [
+            {
+              chainId,
+              chainName: chain.name,
+              nativeCurrency: chain.nativeCurrency,
+              rpcUrls: [cfg.rpcUrl],
+              ...(cfg.local ? {} : { blockExplorerUrls: [cfg.explorer] }),
+            },
+          ],
+        });
+      } catch {
+        /* the wallet will show the chain mismatch itself */
+      }
+    }
+  }
 }
 
 export function disconnect() {
@@ -94,6 +140,8 @@ export function answerPrompt(ok: boolean) {
 
 async function ask(kind: Prompt["kind"], label: string) {
   set({ requests: state.requests + 1 });
+  // A wallet restored after a reload may be on another chain since.
+  if (state.mode === "injected") return switchToGiwa((window as any).ethereum);
   if (state.mode !== "dev") return;
   const ok = await new Promise<boolean>((resolve) => set({ prompt: { kind, label, resolve } }));
   if (!ok) throw new Error("rejected in wallet");
@@ -108,8 +156,14 @@ export async function mainWrite(label: string, req: { address: Address; abi: Abi
   return receipt;
 }
 
+/**
+ * An EIP-712 signature from the main wallet, always with v 27 or 28: some
+ * wallets return v 0 or 1, which the relayer and the contract's
+ * ECDSA.tryRecover refuse.
+ */
 export async function mainSignTypedData(label: string, params: any): Promise<Hex> {
   if (!client || !state.address) throw new Error("connect a wallet first");
   await ask("Signature", label);
-  return client.signTypedData({ ...params, account: client.account ?? state.address });
+  const sig = await client.signTypedData({ ...params, account: client.account ?? state.address });
+  return serializeSignature(parseSignature(sig));
 }

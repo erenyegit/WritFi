@@ -56,6 +56,15 @@ own terminal, for example with `cast wallet new`.
 | Filler | `FILLER_PRIVATE_KEY` (matcher); its address as `ORDERBOOK_FILLER_ADDRESS` (deploy) | every fill | The only address allowed to call `fill`. |
 | Keeper | `KEEPER_PRIVATE_KEY` (matcher) | settlement calls | No role on chain; settlement calls are permissionless. |
 | Team maker | `MAKER_PRIVATE_KEY` (maker) | approve, deposit, session key renewals | Its tUSDC comes from the treasury in step 6. |
+| Relayer, join | `RELAYER_JOIN_PRIVATE_KEY` (matcher) | sponsored joins and session renewals (`authorizeSessionBySig`, with the 25,000 tUSDC faucet credit on a first join) | No role on chain: the user's signature is the authority, and the relayer's address enters no record. |
+| Relayer, revoke | `RELAYER_REVOKE_PRIVATE_KEY` (matcher) | sponsored emergency revokes (`revokeBySig`) only | Its own nonce sequence, so a pending join never holds up a revoke. |
+
+The two relayer keys are needed together (the matcher refuses to start with
+only one), must be two different keys, and must differ from the filler and
+keeper keys. Do not rotate a relayer key while `/health` shows a relayer
+queue or a request `in_flight`: a transaction signed by the old key is then
+only followed and sent again as it is (the new key cannot replace it), and
+its request waits until it lands or its deadline (at most 1 h) has passed.
 
 ### 2. Fund the keys with GIWA Sepolia ETH
 
@@ -73,6 +82,14 @@ fee included as an upper bound):
 
 So 0.001 ETH is about 120 fills.
 - **Maker:** a little, for a handful of transactions.
+- **Relayer join and revoke:** about 0.005 ETH each. The health check
+  (step 9) fails below 0.001 ETH and warns below 0.002 ETH on either key. The
+  matcher also stops sponsoring for the rest of the UTC day once it has spent
+  `RELAY_DAILY_GAS_BUDGET_ETH` (default 0.01 ETH, both keys together). That
+  cap is a guard against abuse, not a funding target: watch the `relayer gas`
+  line and top a key up when it warns. A sponsored join has not been measured
+  on GIWA yet; after the first P8 run, `relayer.budget.used_eth` in `/health`
+  shows what it cost.
 
 ### 3. Preflight from the server, before any deploy
 
@@ -193,6 +210,18 @@ The script applies the listing floor (no call below half the index) and skips
 any series already on chain. Short series expire 45 minutes after listing, so
 for a later session list only `--short 45`, right before the session.
 
+`--weekly` is the next Friday 08:00 UTC. To list next week's weekly days
+ahead, before the current one expires, name its Friday with `--weekly-on`
+(a date that is not a Friday, or a fixing less than an hour away, is
+refused). Pin the index with `--index`: take the value the first dry run
+prints (`index … (pyth)`) and pass the same number to the dry run and to the
+broadcast, so both list the same strikes even if BTC moves in between.
+
+```bash
+node matcher/scripts/list-series.ts --weekly-on 2026-12-11 --index <index>
+node matcher/scripts/list-series.ts --weekly-on 2026-12-11 --index <index> --broadcast
+```
+
 For P1, list a second short series (for example `--short 50`), and put the id
 of its at-the-money strike in the maker's `MAKER_P1_SERIES`. The script prints
 the ids. Then restart the maker: it cancels its normal quotes on that series
@@ -215,7 +244,7 @@ Run this from any machine. It needs no key and is read-only.
 MATCHER_URL=https://<matcher domain> TRADER_URL=https://<trader domain> node matcher/scripts/health.ts
 ```
 
-Give both URLs. Every check is required: the run ends with `All 12 checks
+Give both URLs. Every check is required: the run ends with `All 13 checks
 PASS. Result: healthy (exit 0)` only when every line is PASS. A WARN, a SKIP
 (for example no `TRADER_URL`) or a check that could not run gives `Result:
 NOT HEALTHY (exit 1)` with the list of what was not met.
@@ -232,7 +261,23 @@ NOT HEALTHY (exit 1)` with the list of what was not met.
 | `dev hooks` | refused |
 | `chain` | clearing has code; the indexer keeps up |
 | `filler gas`, `keeper gas` | ETH balances |
+| `relayer gas` | the relayer is on, both of its keys hold ETH, and both queues move: PASS at 0.002 ETH or more on each, WARN below or while `recovering` or with a relayer `last_error`, FAIL below 0.001, with the relayer off, or when one key has had the same request in flight for more than 5 minutes. The line also shows each non-empty queue with the age of its oldest request, and today's sponsored gas use. |
 | `trader` | the bundle was built for this matcher URL |
+
+To check the relayer by itself, ask the matcher (read-only, no key):
+
+```bash
+curl -s https://<matcher domain> -H 'content-type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"public/relay_info","params":{}}'
+```
+
+It must say `"enabled":true`, with `join_sender` and `revoke_sender` equal to
+the addresses of the two relayer keys and `"budget":{"join_ok":true,"revoke_ok":true}`.
+`GET /health` has the same in its `relayer` object, plus both balances, the
+two queues, the request in flight on each key and for how long
+(`in_flight_age_s`), the age of the oldest unfinished request on each key
+(`oldest_queued_age_s`), `recovering` (unfinished requests found at start)
+and `last_error`.
 
 ### 10. P1–P7 with MetaMask
 
@@ -333,8 +378,26 @@ Do this on a short series listed for P1, with `MAKER_P1_SERIES` set (step 7).
    - each account's free balance includes its settled amount
      (`expected.json`).
 
-No outside invitation until the relayer (zero-ETH onboarding and emergency
-revoke) is built and tested.
+#### P8: zero-ETH join (before any outside invitation)
+
+The relayer is built and passes S21 and S23 locally; P8 on the preview is
+still open. No outside invitation until it passes.
+1. The health check (step 9) is healthy, including `relayer gas`.
+2. Use a brand-new wallet that has never held GIWA Sepolia ETH. Take a
+   snapshot of it.
+3. Record the screen without a cut. Join with one signature: the clearing
+   balance becomes 25,000 tUSDC and a session key is registered. Then run
+   P1's order, partial fill, cancel and Close with no ETH in the wallet.
+4. Sign a revoke from the same wallet. Its orders are cancelled at once
+   (`order_closed` with reason `session_revoked` in the log), and the
+   revoke transaction lands from the revoke key.
+5. Run the report. Keep the relayer's transaction links (`relay_confirmed`
+   lines in the matcher log carry them, and `public/relay_status` returns
+   them by request id) and the wallet's ETH balance, which must still be 0.
+
+The relayer writes one `[event]` line per step (`relay_accepted`,
+`relay_signed`, `relay_broadcast`, `relay_confirmed`, and
+`relay_offchain_revoke` for a revoke), without signatures or keys.
 
 To stop the preview, stop the three apps. The contracts are testnet-only and
 stay; nothing on the desk changes.
@@ -396,6 +459,38 @@ It needs a public HTTPS domain and one persistent volume for `DATA_DIR`.
 | `HOST` | `0.0.0.0` (the default `127.0.0.1` cannot be reached from the proxy or the maker container) |
 | `LOGIN_TTL_S` | optional; API login lifetime, default `86400` (5–86400) |
 | `TEAM_MAKER_ADDRESS` | the maker's main account address, as the maker logs it (`[maker] team maker 0x…`); not its session key, and not a private key. Book levels and exit quotes then report the team maker's part (`team_lots`), and trades flag it on either side, so the terminal labels it "team maker" (P6). Unset: the terminal shows "unknown" and the health check's `book` line is WARN. A mixed-case value must have a correct checksum. |
+
+Sponsored (zero-ETH) join and emergency revoke:
+
+| Env | Value |
+| --- | --- |
+| `RELAYER_JOIN_PRIVATE_KEY`, `RELAYER_REVOKE_PRIVATE_KEY` | secrets (step 1); both or neither. Without them the relayer is off: `relay_info` says `enabled: false`, `relay_session_grant`, `relay_revoke` and `relay_status` answer `-32010`, and the health check's `relayer gas` line is FAIL. |
+| `RELAY_JOINS_PER_ACCOUNT_DAY`, `RELAY_JOINS_PER_IP_DAY`, `RELAY_REVOKES_PER_ACCOUNT_DAY`, `RELAY_REVOKES_PER_IP_DAY` | optional; defaults `3`, `10`, `5` and `20` per UTC day. An account also has at most one sponsored revoke pending at a time. |
+| `RELAY_DAILY_GAS_BUDGET_ETH` | optional; default `0.01`, both keys together, per UTC day |
+| `RELAY_REVOKE_BUDGET_SHARE` | optional; default `0.2`, the part of that budget only revokes may spend (joins may spend the rest) |
+| `RELAY_MIN_RESERVE_ETH` | optional; default `0.00003`, the least each request holds against the budget until its receipt says what it cost (the estimate is gas x fee cap plus GIWA's L1 data fee, checked again before the transaction is stored and sent) |
+| `RELAY_TRUSTED_PROXIES` | optional; the socket addresses (or CIDR ranges, comma-separated) whose `X-Forwarded-For` is believed; default the private and loopback ranges, where Coolify's proxy connects from; `none` to never use the header |
+
+A revoke is sponsored only when its transaction changes chain state: the key
+is still active on chain, or the epoch bump is still owed. A revoke with
+nothing to stop (no open orders, and no key or bump the chain would still
+honour) is answered `-32017` and nothing is recorded. A refusal says in its
+`data` whether the off-chain revoke was applied (`offchain_applied`, with
+`offchain_cancelled` when it was). `-32014` is a daily limit; `-32018` is
+temporary (too many requests being checked, or a revoke of the account still
+pending) and the client retries.
+
+The per-IP limits use the rightmost `X-Forwarded-For` hop, the one the proxy
+in front of the matcher appended, and only when the connection comes from a
+trusted proxy (`RELAY_TRUSTED_PROXIES`); otherwise the socket address. IPv6
+clients count per /64. Only a salted hash of that is stored. This assumes one
+proxy in front of the matcher (Coolify's Traefik): what a client writes into
+the header itself is to the left of that hop and is ignored. With a CDN or a
+second proxy in front, the rightmost hop is that proxy's own address and all
+its users share one per-IP limit (the per-account limits and the daily
+budget still hold). Every request and every signed relayer transaction is in
+`DATA_DIR` before it is sent, so a restart never sends a second transaction
+for the same signature.
 
 The matcher refuses to start outside a local chain with any other index, IV or
 proof source. The `dev/*` methods answer only on a local chain and only to a

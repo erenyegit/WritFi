@@ -43,8 +43,8 @@ export async function loadSession(account: Address): Promise<(StoredSession & { 
   return s ? { ...s, signer: privateKeyToAccount(s.key) } : null;
 }
 
-export async function newSessionKey(account: Address, expiry: number) {
-  const key = generatePrivateKey();
+/** Store a new session key; `key` when it was generated earlier (the gasless join stores it only after the wallet signed). */
+export async function newSessionKey(account: Address, expiry: number, key: Hex = generatePrivateKey()) {
   await tx("readwrite", (st) => st.put({ key, expiry }, id(account)));
   return { key, expiry, signer: privateKeyToAccount(key) };
 }

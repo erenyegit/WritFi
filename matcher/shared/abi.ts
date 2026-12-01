@@ -48,6 +48,21 @@ export const clearingAbi = [
   { type: "function", name: "authorizeSession", stateMutability: "nonpayable", inputs: [{ name: "key", type: "address" }, { name: "expiry", type: "uint64" }], outputs: [] },
   { type: "function", name: "revokeSession", stateMutability: "nonpayable", inputs: [{ name: "key", type: "address" }], outputs: [] },
   { type: "function", name: "bumpEpoch", stateMutability: "nonpayable", inputs: [], outputs: [] },
+  { type: "function", name: "authorizeSessionBySig", stateMutability: "nonpayable", inputs: [
+    { name: "g", type: "tuple", components: [
+      { name: "account", type: "address" }, { name: "sessionKey", type: "address" }, { name: "sessionExpiry", type: "uint64" },
+      { name: "claimFaucet", type: "bool" }, { name: "deadline", type: "uint64" }, { name: "nonce", type: "uint256" },
+    ] },
+    { name: "sig", type: "bytes" },
+  ], outputs: [] },
+  { type: "function", name: "revokeBySig", stateMutability: "nonpayable", inputs: [
+    { name: "r", type: "tuple", components: [
+      { name: "account", type: "address" }, { name: "sessionKey", type: "address" }, { name: "bumpEpoch", type: "bool" },
+      { name: "deadline", type: "uint64" }, { name: "nonce", type: "uint256" },
+    ] },
+    { name: "sig", type: "bytes" },
+  ], outputs: [] },
+  { type: "function", name: "actionNonceUsed", stateMutability: "view", inputs: [{ type: "address" }, { type: "uint256" }], outputs: [{ type: "bool" }] },
   { type: "function", name: "cancelOrders", stateMutability: "nonpayable", inputs: [{ name: "nonces", type: "uint256[]" }], outputs: [] },
   { type: "function", name: "fundVault", stateMutability: "nonpayable", inputs: [{ name: "amount", type: "uint256" }], outputs: [] },
   { type: "function", name: "recordNormal", stateMutability: "nonpayable", inputs: [{ name: "id", type: "uint256" }, { name: "data", type: "bytes" }], outputs: [] },
@@ -82,12 +97,15 @@ export const clearingAbi = [
     "NonceBoundToOtherOrder()", "OrderClosedErr()", "Overfill()", "ReduceOnlyExceeded()", "FokIncomplete()",
     "InsufficientBalance(address)", "InsufficientFree(address)", "BadSession()", "SessionLimit()", "KeyRevokedForever()",
     "BadDeadline()", "ActionNonceUsed()", "OutsideWindow()", "AlreadyRecorded()", "NotSettleable()",
+    // Token errors that bubble up through the clearing (the sponsored faucet path).
+    "FaucetCooldown(uint256)", "OnlyClearing()",
   ]),
 ] as const;
 
 export const tokenAbi = [
   { type: "function", name: "faucet", stateMutability: "nonpayable", inputs: [], outputs: [] },
   { type: "function", name: "faucetCooldown", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
+  { type: "function", name: "FAUCET_AMOUNT", stateMutability: "view", inputs: [], outputs: [{ type: "uint256" }] },
   { type: "function", name: "balanceOf", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "nonces", stateMutability: "view", inputs: [{ type: "address" }], outputs: [{ type: "uint256" }] },
   { type: "function", name: "name", stateMutability: "view", inputs: [], outputs: [{ type: "string" }] },

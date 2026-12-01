@@ -2,6 +2,10 @@
  * TEAM_MAKER_ADDRESS: an explicit address is checksummed; anything else is
  * refused at start; unset on a local chain it falls back to the deployment's
  * maker, and with no deployment nothing is labelled.
+ * Relayer keys: both or neither, two different keys, neither the filler's nor
+ * the keeper's; the limits default to the plan's suggestions.
+ * RELAY_TRUSTED_PROXIES: addresses or CIDR ranges, "none", or by default the
+ * private ranges; anything else is refused at start.
  */
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -11,7 +15,7 @@ import { after, test } from "node:test";
 
 import { privateKeyToAccount } from "viem/accounts";
 
-import { loadConfig } from "../src/config.ts";
+import { PRIVATE_RANGES, loadConfig } from "../src/config.ts";
 import { KEYS } from "./harness.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "writ-config-"));
@@ -69,4 +73,58 @@ test("R30b unset: the local deployment's maker on a local chain, otherwise nothi
   assert.equal(local.teamMaker, privateKeyToAccount(KEYS[2]).address);
   const bare = withEnv({ TEAM_MAKER_ADDRESS: undefined, DEPLOYMENT_FILE: join(dir, "missing.json") }, () => loadConfig({ ...base }));
   assert.equal(bare.teamMaker, null);
+});
+
+test("R30c relayer keys: both or neither, different from each other and from the filler and keeper keys; plan defaults", () => {
+  const none = join(dir, "missing.json");
+  const clean = {
+    DEPLOYMENT_FILE: none,
+    TEAM_MAKER_ADDRESS: undefined,
+    RELAYER_JOIN_PRIVATE_KEY: undefined,
+    RELAYER_REVOKE_PRIVATE_KEY: undefined,
+    RELAY_JOINS_PER_ACCOUNT_DAY: undefined,
+    RELAY_JOINS_PER_IP_DAY: undefined,
+    RELAY_REVOKES_PER_ACCOUNT_DAY: undefined,
+    RELAY_REVOKES_PER_IP_DAY: undefined,
+    RELAY_DAILY_GAS_BUDGET_ETH: undefined,
+    RELAY_REVOKE_BUDGET_SHARE: undefined,
+    RELAY_MIN_RESERVE_ETH: undefined,
+    RELAY_TRUSTED_PROXIES: undefined,
+  };
+  const load = (env: Record<string, string | undefined>, over: Record<string, unknown> = {}) => withEnv({ ...clean, ...env }, () => loadConfig({ ...base, ...over } as any));
+  assert.equal(load({}).relayer, null);
+  const on = load({ RELAYER_JOIN_PRIVATE_KEY: KEYS[7], RELAYER_REVOKE_PRIVATE_KEY: KEYS[8] }).relayer!;
+  assert.equal(on.joinKey, KEYS[7]);
+  assert.equal(on.revokeKey, KEYS[8]);
+  assert.deepEqual(
+    { a: on.joinsPerAccountDay, ip: on.joinsPerIpDay, r: on.revokesPerAccountDay, rIp: on.revokesPerIpDay, budget: on.dailyGasBudgetWei, share: on.revokeBudgetShare, min: on.minReserveWei },
+    { a: 3, ip: 10, r: 5, rIp: 20, budget: 10_000_000_000_000_000n, share: 0.2, min: 30_000_000_000_000n },
+  );
+  assert.throws(() => load({ RELAYER_JOIN_PRIVATE_KEY: KEYS[7] }), /must be set together/);
+  assert.throws(() => load({ RELAYER_REVOKE_PRIVATE_KEY: KEYS[8] }), /must be set together/);
+  assert.throws(() => load({ RELAYER_JOIN_PRIVATE_KEY: KEYS[7], RELAYER_REVOKE_PRIVATE_KEY: KEYS[7] }), /must be different keys/);
+  assert.throws(() => load({ RELAYER_JOIN_PRIVATE_KEY: KEYS[1], RELAYER_REVOKE_PRIVATE_KEY: KEYS[8] }), /must differ from FILLER_PRIVATE_KEY/);
+  assert.throws(() => load({ RELAYER_JOIN_PRIVATE_KEY: KEYS[7], RELAYER_REVOKE_PRIVATE_KEY: KEYS[9] }, { keeperKey: KEYS[9] }), /must differ from KEEPER_PRIVATE_KEY/);
+  assert.throws(() => load({ RELAYER_JOIN_PRIVATE_KEY: "0x1234", RELAYER_REVOKE_PRIVATE_KEY: KEYS[8] }), /RELAYER_JOIN_PRIVATE_KEY is not a valid private key/);
+  const keys = { RELAYER_JOIN_PRIVATE_KEY: KEYS[7], RELAYER_REVOKE_PRIVATE_KEY: KEYS[8] };
+  assert.throws(() => load({ ...keys, RELAY_REVOKE_BUDGET_SHARE: "1.5" }), /RELAY_REVOKE_BUDGET_SHARE/);
+  assert.throws(() => load({ ...keys, RELAY_DAILY_GAS_BUDGET_ETH: "lots" }), /RELAY_DAILY_GAS_BUDGET_ETH/);
+  assert.throws(() => load({ ...keys, RELAY_JOINS_PER_ACCOUNT_DAY: "-1" }), /RELAY_JOINS_PER_ACCOUNT_DAY/);
+  assert.throws(() => load({ ...keys, RELAY_MIN_RESERVE_ETH: "some" }), /RELAY_MIN_RESERVE_ETH/);
+  assert.throws(() => load({ ...keys, RELAY_REVOKES_PER_IP_DAY: "1.5" }), /RELAY_REVOKES_PER_IP_DAY/);
+  const tuned = load({ ...keys, RELAY_JOINS_PER_ACCOUNT_DAY: "1", RELAY_DAILY_GAS_BUDGET_ETH: "0.005", RELAY_REVOKE_BUDGET_SHARE: "0.5" }).relayer!;
+  assert.equal(tuned.joinsPerAccountDay, 1);
+  assert.equal(tuned.dailyGasBudgetWei, 5_000_000_000_000_000n);
+  assert.equal(tuned.revokeBudgetShare, 0.5);
+});
+
+test("R30d RELAY_TRUSTED_PROXIES: private ranges by default, \"none\", or a list of addresses and CIDR ranges", () => {
+  const load = (v: string | undefined) => withEnv({ DEPLOYMENT_FILE: join(dir, "missing.json"), TEAM_MAKER_ADDRESS: undefined, RELAY_TRUSTED_PROXIES: v }, () => loadConfig({ ...base }));
+  assert.deepEqual(load(undefined).trustedProxies, PRIVATE_RANGES);
+  assert.ok(PRIVATE_RANGES.includes("172.16.0.0/12") && PRIVATE_RANGES.includes("127.0.0.0/8") && PRIVATE_RANGES.includes("::1/128"));
+  assert.deepEqual(load("none").trustedProxies, []);
+  assert.deepEqual(load(" 10.0.0.5 , 2001:db8::/32").trustedProxies, ["10.0.0.5/32", "2001:db8::/32"]);
+  assert.throws(() => load("10.0.0.0/33"), /RELAY_TRUSTED_PROXIES: "10.0.0.0\/33"/);
+  assert.throws(() => load("proxy.internal"), /RELAY_TRUSTED_PROXIES/);
+  assert.throws(() => load("10.0.0.1/8/1"), /RELAY_TRUSTED_PROXIES/);
 });

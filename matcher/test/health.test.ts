@@ -74,15 +74,32 @@ test("R25a the local test stack is reported as not preview-ready, check by check
   assert.match(r.out, /\[FAIL\] dev hooks\s+dev\/set_feed answered/);
   assert.match(r.out, /\[PASS\] chain\s+chain 91342 · clearing has code/);
   assert.match(r.out, /\[FAIL\] trader .*built with a local matcher URL/);
+  // No relayer keys on this stack: zero-ETH join is off, and that is not preview-ready.
+  assert.match(r.out, /\[FAIL\] relayer gas\s+relayer disabled/);
 });
 
-test("R25b a healthy preview stand-in passes every check; R25c a skipped or warned check is not healthy", async () => {
+test("R25b a healthy preview stand-in passes every check; R25c a skipped or warned check is not healthy; R25e a stuck relayer queue fails", async () => {
   const head = Number(await s.pub.getBlockNumber());
   const filler = privateKeyToAccount(KEYS[1]).address;
   const keeper = privateKeyToAccount(KEYS[9]).address;
+  const relayJoin = privateKeyToAccount(KEYS[7]).address;
+  const relayRevoke = privateKeyToAccount(KEYS[8]).address;
   const name = "BTC-29NOV26-60000-C";
   // team_lots on every level: a number when the matcher knows the team maker, null when it does not.
   let teamLots: number | null = 5;
+  const idle = () => ({
+    enabled: true,
+    join_sender: relayJoin,
+    revoke_sender: relayRevoke,
+    queue: { join: 0, revoke: 0 },
+    in_flight: { join: null as string | null, revoke: null as string | null },
+    in_flight_age_s: { join: null as number | null, revoke: null as number | null },
+    oldest_queued_age_s: { join: null as number | null, revoke: null as number | null },
+    recovering: false,
+    last_error: null as string | null,
+    budget: { day: "2026-12-01", used_eth: "0.0001", total_eth: "0.01" },
+  });
+  let relayer = idle();
   const { url, server } = await serve(async (req, res) => {
     const json = (body: unknown) => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -103,6 +120,7 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
         in_flight: 0,
         recovering: false,
         keeper: { address: keeper, proof_source: "hermes", last_error: null },
+        relayer,
         stuck: {},
         indexer_cursor: String(head),
       });
@@ -125,11 +143,12 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   const traderUrl = await trader(url);
   const r = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
   assert.equal(r.code, 0, r.out);
-  for (const check of ["health", "feeds", "submitter", "keeper", "series", "book", "websocket", "dev hooks", "chain", "filler gas", "keeper gas", "trader"]) {
+  for (const check of ["health", "feeds", "submitter", "keeper", "series", "book", "websocket", "dev hooks", "chain", "filler gas", "keeper gas", "relayer gas", "trader"]) {
     assert.match(r.out, new RegExp(`\\[PASS\\] ${check}\\s`), `${check}:\n${r.out}`);
   }
   assert.match(r.out, /\[PASS\] book\s+1 of 1 open series have both bids and asks · team maker depth labelled on 1/);
-  assert.match(r.out, /All 12 checks PASS\.\nResult: healthy \(exit 0\)\./);
+  assert.match(r.out, new RegExp(`\\[PASS\\] relayer gas\\s+join ${relayJoin} [0-9.]+ ETH · revoke ${relayRevoke} [0-9.]+ ETH .*budget 0\\.0001 of 0\\.01 ETH used today`));
+  assert.match(r.out, /All 13 checks PASS\.\nResult: healthy \(exit 0\)\./);
 
   // R25c: what the runbook calls "every line PASS" is what the exit code checks.
   const noTrader = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl });
@@ -143,6 +162,41 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   assert.equal(lowGas.code, 1);
   assert.match(lowGas.out, /\[WARN\] filler gas .*0\.0015 ETH/);
   assert.match(lowGas.out, /not met: filler gas WARN/);
+
+  // Either relayer key low is enough: below 0.002 ETH warns, below 0.001 ETH fails.
+  await s.anvilRpc("anvil_setBalance", [relayRevoke, "0x5543DF729C000"]); // 0.0015 ETH
+  const lowRelay = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  await s.anvilRpc("anvil_setBalance", [relayRevoke, "0x38D7EA4C68000"]); // 0.001 ETH: still not below the fail line
+  await s.anvilRpc("anvil_setBalance", [relayJoin, "0x2386F26FC1000"]); // 0.000625 ETH
+  const emptyRelay = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  await s.anvilRpc("anvil_setBalance", [relayJoin, "0x21E19E0C9BAB2400000"]);
+  await s.anvilRpc("anvil_setBalance", [relayRevoke, "0x21E19E0C9BAB2400000"]);
+  assert.equal(lowRelay.code, 1);
+  assert.match(lowRelay.out, /\[WARN\] relayer gas .*revoke 0x[0-9a-fA-F]{40} 0\.0015 ETH/);
+  assert.match(lowRelay.out, /not met: relayer gas WARN/);
+  assert.equal(emptyRelay.code, 1);
+  assert.match(emptyRelay.out, /\[FAIL\] relayer gas .*join 0x[0-9a-fA-F]{40} 0\.000625 ETH/);
+
+  // R25e the relayer's queues: recovering or a last error warns; a request in flight
+  // on one key for over 5 minutes fails, and the line says which and how long.
+  relayer = { ...idle(), last_error: "revoke: rebroadcast refused (max fee per gas less than block base fee)" };
+  const lastError = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  relayer = { ...idle(), recovering: true };
+  const recovering = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  relayer = { ...idle(), queue: { join: 0, revoke: 3 }, in_flight: { join: null, revoke: `0x${"ab".repeat(32)}` }, in_flight_age_s: { join: null, revoke: 400 }, oldest_queued_age_s: { join: null, revoke: 420 } };
+  const stuck = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  relayer = { ...idle(), queue: { join: 1, revoke: 0 }, in_flight: { join: `0x${"cd".repeat(32)}`, revoke: null }, in_flight_age_s: { join: 12, revoke: null }, oldest_queued_age_s: { join: 12, revoke: null } };
+  const busy = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+  relayer = idle();
+  assert.equal(lastError.code, 1);
+  assert.match(lastError.out, /\[WARN\] relayer gas .*last error: revoke: rebroadcast refused/);
+  assert.match(lastError.out, /not met: relayer gas WARN/);
+  assert.equal(recovering.code, 1);
+  assert.match(recovering.out, /\[WARN\] relayer gas .*· recovering/);
+  assert.equal(stuck.code, 1);
+  assert.match(stuck.out, /\[FAIL\] relayer gas .*revoke request in flight for 400 s \(fail above 300\) · revoke queue 3 \(oldest 420 s\)/);
+  assert.equal(busy.code, 0, busy.out);
+  assert.match(busy.out, /\[PASS\] relayer gas .*join queue 1 \(oldest 12 s\)/);
 
   // Unlabelled depth is a warning, and the note says which setting is wrong.
   teamLots = null;
@@ -170,7 +224,7 @@ test("R25d checks that could not run count as not met", async () => {
   const r = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: url });
   assert.equal(r.code, 1);
   assert.match(r.out, /\[FAIL\] health\s/);
-  for (const check of ["feeds", "submitter", "keeper", "chain", "filler gas", "keeper gas"]) {
+  for (const check of ["feeds", "submitter", "keeper", "chain", "filler gas", "keeper gas", "relayer gas"]) {
     assert.match(r.out, new RegExp(`\\[FAIL\\] ${check}\\s+not run: an earlier check failed`), check);
   }
   assert.match(r.out, /Result: NOT HEALTHY \(exit 1\)\./);

@@ -1,14 +1,17 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
+import { BlockList, isIP } from "node:net";
 
 import { recoverMessageAddress } from "viem";
 import { WebSocketServer, type WebSocket } from "ws";
 
 import { instrumentName, loginMessage, orderFromJson, type Address, type Hex, type OrderJson } from "../shared/orders.ts";
+import { safeError } from "./chain.ts";
 import type { Config } from "./config.ts";
 import type { Engine } from "./engine.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Keeper } from "./keeper.ts";
+import { RelayError, type Relayer } from "./relayer.ts";
 import type { Submitter } from "./submitter.ts";
 
 interface Auth {
@@ -50,13 +53,17 @@ export class Api {
   private submitter: Submitter;
   private indexer: Indexer;
   private keeper: Keeper | null;
+  private relayer: Relayer | null;
+  private trusted: BlockList;
 
-  constructor(cfg: Config, engine: Engine, submitter: Submitter, indexer: Indexer, keeper: Keeper | null = null) {
+  constructor(cfg: Config, engine: Engine, submitter: Submitter, indexer: Indexer, keeper: Keeper | null = null, relayer: Relayer | null = null) {
     this.cfg = cfg;
     this.engine = engine;
     this.submitter = submitter;
     this.indexer = indexer;
     this.keeper = keeper;
+    this.relayer = relayer;
+    this.trusted = trustedProxyList(cfg.trustedProxies ?? []);
     this.server = createServer((req, res) =>
       void this.http(req, res).catch((err) => {
         console.error("[api] http:", (err as Error).message);
@@ -65,7 +72,7 @@ export class Api {
     );
     this.wss = new WebSocketServer({ server: this.server, path: "/ws", maxPayload: MAX_BODY });
     this.wss.on("error", (err) => console.error("[api] ws server:", err.message));
-    this.wss.on("connection", (ws, req) => this.ws(ws, isLoopback(req.socket.remoteAddress)));
+    this.wss.on("connection", (ws, req) => this.ws(ws, isLoopback(req.socket.remoteAddress), clientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress, this.trusted)));
     engine.on((topic, data) => this.onEvent(topic, data as any));
   }
 
@@ -117,7 +124,7 @@ export class Api {
     }
     const bearer = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
     const auth = bearer ? this.tokens.get(bearer) : undefined;
-    this.send(res, await this.handle(msg, auth, isLoopback(req.socket.remoteAddress)));
+    this.send(res, await this.handle(msg, auth, isLoopback(req.socket.remoteAddress), clientIp(req.headers["x-forwarded-for"], req.socket.remoteAddress, this.trusted)));
   }
 
   private send(res: ServerResponse, payload: unknown) {
@@ -125,7 +132,7 @@ export class Api {
     res.end(JSON.stringify(payload, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
   }
 
-  private ws(ws: WebSocket, peerLocal: boolean) {
+  private ws(ws: WebSocket, peerLocal: boolean, ip: string | null) {
     const state = { channels: new Set<string>(), auth: undefined as Auth | undefined };
     this.subs.set(ws, state);
     ws.on("close", () => this.subs.delete(ws));
@@ -165,7 +172,7 @@ export class Api {
           ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, result: chans }));
           return;
         }
-        const out = await this.handle(msg, state.auth, peerLocal);
+        const out = await this.handle(msg, state.auth, peerLocal, ip);
         if (msg.method === "private/login" && (out as any).result?.token) state.auth = this.tokens.get((out as any).result.token);
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(out, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
       } catch (err) {
@@ -174,18 +181,21 @@ export class Api {
     });
   }
 
-  private async handle(msg: any, auth: Auth | undefined, peerLocal: boolean) {
+  private async handle(msg: any, auth: Auth | undefined, peerLocal: boolean, ip: string | null = null) {
     const id = msg?.id ?? null;
+    const method = String(msg?.method ?? "");
     try {
-      const method = String(msg?.method ?? "");
       // Test hooks answer only on a local chain and only to this machine, even
       // when the matcher listens on every interface.
       if (method.startsWith("dev/") && method !== "dev/status" && !(this.cfg.local && peerLocal)) throw new RpcError(-32601, "local only");
-      const result = await this.dispatch(method, msg?.params ?? {}, auth);
+      const result = await this.dispatch(method, msg?.params ?? {}, auth, ip);
       return { jsonrpc: "2.0", id, result };
     } catch (err) {
-      if (err instanceof RpcError) return { jsonrpc: "2.0", id, error: { code: err.code, message: err.message, data: err.data } };
-      console.error("[api]", err);
+      if (err instanceof RpcError || err instanceof RelayError) return { jsonrpc: "2.0", id, error: { code: err.code, message: err.message, data: err.data } };
+      // A relay call's error can carry its request (a database error's .params
+      // holds the signed payload): only the one safe line, never the object.
+      if (method.startsWith("public/relay_")) console.error(`[api] ${method}:`, safeError(err));
+      else console.error("[api]", err);
       return { jsonrpc: "2.0", id, error: { code: -32603, message: (err as Error).message } };
     }
   }
@@ -217,9 +227,27 @@ export class Api {
     throw new RpcError(-32602, `unknown instrument ${name}`);
   }
 
-  private async dispatch(method: string, p: any, auth?: Auth): Promise<unknown> {
+  private relay(): Relayer {
+    if (!this.relayer) throw new RelayError(-32010, "relay disabled: sponsored transactions are off on this matcher");
+    return this.relayer;
+  }
+
+  private async dispatch(method: string, p: any, auth?: Auth, ip: string | null = null): Promise<unknown> {
     const e = this.engine;
     switch (method) {
+      // Sponsored (zero-ETH) join and emergency revoke; see relayer.ts.
+      case "public/relay_info":
+        return this.relayer ? this.relayer.info(p, ip) : RELAY_OFF;
+      case "public/relay_session_grant":
+        return this.relay().grant(p, ip);
+      case "public/relay_revoke":
+        return this.relay().revoke(p, ip);
+      case "public/relay_status":
+        return this.relay().requestStatus(p);
+      case "dev/hold_relayer": {
+        if (!this.cfg.local) throw new RpcError(-32601, "local only");
+        return this.relay().setHold(p ?? {});
+      }
       case "public/get_time":
         return Date.now();
       case "public/get_all_instruments":
@@ -547,6 +575,7 @@ export class Api {
       in_flight: this.submitter.inFlight,
       recovering: this.submitter.recovering,
       keeper: this.keeper?.status() ?? null,
+      relayer: this.relayer?.status() ?? { enabled: false },
       stuck: Object.fromEntries(this.submitter.stuck),
       indexer_cursor: this.indexer.cursor.toString(),
       orders: this.engine.orders.size,
@@ -628,6 +657,70 @@ export class Api {
       if (id != null) this.publish(`ticker.${name}`, this.ticker(id));
     }
   }
+}
+
+/** relay_info when no relayer was constructed (the server always builds one; this is a fallback). */
+const RELAY_OFF = {
+  enabled: false,
+  join_sender: null,
+  revoke_sender: null,
+  faucet_amount: "25000.000000",
+  max_session_ttl_s: 604_800,
+  max_deadline_s: 3_600,
+  budget: { join_ok: false, revoke_ok: false },
+};
+
+/** RELAY_TRUSTED_PROXIES (config, as address/bits) as a lookup. */
+export function trustedProxyList(cidrs: string[]): BlockList {
+  const list = new BlockList();
+  for (const c of cidrs) {
+    const [ip, bits] = c.split("/");
+    list.addSubnet(ip, Number(bits), isIP(ip) === 6 ? "ipv6" : "ipv4");
+  }
+  return list;
+}
+
+/**
+ * The client for per-IP limits, as a bucket: an IPv4 address, or the /64 of an
+ * IPv6 one (what one subscriber usually holds). X-Forwarded-For is believed
+ * only when the socket peer is a trusted proxy, and then only its rightmost
+ * hop: the one that proxy appended. Anything left of it is what the client
+ * sent. Only a salted hash of the bucket is stored.
+ */
+export function clientIp(xff: string | string[] | undefined, peer: string | undefined, trusted: BlockList): string | null {
+  let ip = plainIp(peer);
+  if (ip && xff !== undefined && trusted.check(ip.addr, ip.family)) {
+    const hops = (Array.isArray(xff) ? xff.join(",") : xff).split(",");
+    ip = plainIp(hops[hops.length - 1]) ?? ip;
+  }
+  if (!ip) return null;
+  return ip.family === "ipv6" ? prefix64(ip.addr) : ip.addr;
+}
+
+/** An address without port, brackets, zone or IPv4-mapped prefix; null when it is not one. */
+function plainIp(raw: string | undefined): { addr: string; family: "ipv4" | "ipv6" } | null {
+  let a = (raw ?? "").trim();
+  const bracketed = a.match(/^\[([^\]]+)\](?::\d+)?$/);
+  if (bracketed) a = bracketed[1];
+  else if (/^[\d.]+:\d+$/.test(a)) a = a.slice(0, a.lastIndexOf(":"));
+  a = a.split("%")[0];
+  if (/^::ffff:[\d.]+$/i.test(a)) a = a.slice(7);
+  const v = isIP(a);
+  return v === 4 ? { addr: a, family: "ipv4" } : v === 6 ? { addr: a.toLowerCase(), family: "ipv6" } : null;
+}
+
+/** The /64 an IPv6 address is in, e.g. 2001:db8:1:2::/64. */
+function prefix64(addr: string): string {
+  const [head, tail] = addr.includes("::") ? addr.split("::") : [addr, undefined];
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  // An embedded IPv4 tail counts as two groups; it sits in the low half, which is dropped.
+  const size = (g: string[]) => g.reduce((n, x) => n + (x.includes(".") ? 2 : 1), 0);
+  const groups = tail === undefined ? h : [...h, ...Array<string>(8 - size(h) - size(t)).fill("0"), ...t];
+  return `${groups
+    .slice(0, 4)
+    .map((g) => parseInt(g, 16).toString(16))
+    .join(":")}::/64`;
 }
 
 /** 127.0.0.0/8 and ::1, also as IPv4-mapped IPv6. */

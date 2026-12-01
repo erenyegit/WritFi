@@ -153,5 +153,7 @@ full specification (Turkish) is the Fable prompt the work was built from.
 - Local runs can use labelled stand-ins (`coinbase_spot` index,
   `local_fixture` IV, mock oracle via `MOCK_ORACLE=1` and `PROOF_SOURCE=mock`)
   and `dev/*` RPC hooks. All of them refuse a non-local chain.
-- The sponsored (zero-ETH) contract path exists (`authorizeSessionBySig`,
-  `revokeBySig`, `faucetFor`); the relayer service is not built yet.
+- The sponsored (zero-ETH) contract path (`authorizeSessionBySig`,
+  `revokeBySig`, `faucetFor`): the matcher's relayer (`matcher/src/relayer.ts`)
+  submits these calls from two keys of its own, one for joins and one for
+  revokes, and has no role on chain. P8 on the preview is still open.

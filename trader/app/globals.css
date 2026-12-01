@@ -119,6 +119,15 @@ select:focus {
   background: var(--blue-soft);
 }
 
+a.tag {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+a.tag:hover {
+  border-color: var(--blue);
+}
+
 .btn {
   border: 1px solid var(--line-2);
   background: var(--panel-2);
@@ -374,6 +383,22 @@ tr.sel td {
 
 .kv span:first-child {
   color: var(--muted);
+}
+
+/* The ticket's premium line: what the order pays or receives at its limit. */
+.premium {
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  background: var(--panel-2);
+  padding: 7px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.premium b {
+  color: var(--white);
+  font-weight: 650;
 }
 
 .bottom {
