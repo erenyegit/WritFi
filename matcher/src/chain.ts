@@ -201,7 +201,7 @@ export class Chain {
 
   async readAccount(account: Address, seriesIds: number[]): Promise<AccountChain> {
     const c = { address: this.clearing, abi: clearingAbi } as const;
-    const [balance, locked, epoch, ...rest] = await Promise.all([
+    const [balance, locked, epoch, ...rest] = await withReadRetry(() => Promise.all([
       this.client.readContract({ ...c, functionName: "balance", args: [account] }),
       this.client.readContract({ ...c, functionName: "locked", args: [account] }),
       this.client.readContract({ ...c, functionName: "epoch", args: [account] }),
@@ -209,7 +209,7 @@ export class Chain {
         this.client.readContract({ ...c, functionName: "position", args: [BigInt(id), account] }),
         this.client.readContract({ ...c, functionName: "accountSettled", args: [BigInt(id), account] }),
       ]),
-    ]);
+    ]));
     const positions = new Map<number, bigint>();
     const settled = new Map<number, boolean>();
     seriesIds.forEach((id, i) => {
@@ -417,6 +417,29 @@ export function isRevertError(err: any): boolean {
 }
 
 /** Did the RPC fail to answer (network, timeout, HTTP error) rather than the chain say no? */
+/** A read refused for load (rate limit, overload) or lost in transport: asking again later can work. */
+export function isRetryableRead(err: any): boolean {
+  if (isTransportError(err)) return true;
+  for (let e = err, i = 0; e && i < 8; e = e.cause, i++) {
+    const code = Number(e?.code);
+    if (code === -32016 || code === -32005 || code === 429) return true;
+    if (/rate limit|too many requests/i.test(String(e?.details ?? ""))) return true;
+  }
+  return false;
+}
+
+/** Run a read, retrying a rate-limited or transport failure a few times with backoff (about 3.5 s in all). */
+export async function withReadRetry<T>(fn: () => Promise<T>, tries = 4): Promise<T> {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (i >= tries || !isRetryableRead(err)) throw err;
+      await new Promise((r) => setTimeout(r, 250 * 2 ** i));
+    }
+  }
+}
+
 export function isTransportError(err: any): boolean {
   // Classify by error class and native error codes. Text is only read from
   // non-viem errors (viem messages also carry the RPC URL and request body).

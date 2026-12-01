@@ -196,7 +196,8 @@ export class Api {
       // holds the signed payload): only the one safe line, never the object.
       if (method.startsWith("public/relay_")) console.error(`[api] ${method}:`, safeError(err));
       else console.error("[api]", err);
-      return { jsonrpc: "2.0", id, error: { code: -32603, message: (err as Error).message } };
+      const viem = typeof (err as any)?.shortMessage === "string" || typeof (err as any)?.version === "string";
+      return { jsonrpc: "2.0", id, error: { code: -32603, message: viem ? "chain RPC unavailable; try again" : (err as Error).message } };
     }
   }
 

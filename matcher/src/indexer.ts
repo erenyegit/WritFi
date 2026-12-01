@@ -77,6 +77,7 @@ export class Indexer {
             withdrawn.add(a.account);
             break;
           case "Trade":
+            this.engine.noteTrade(Number(a.seriesId), a.maker, a.taker);
             dirty.add(a.maker);
             dirty.add(a.taker);
             break;

@@ -150,3 +150,14 @@ test("S25b team maker flags: per level, on either side of a fill, and null (unkn
   assert.deepEqual(u.fillView(u.fills.get("fill-1")!).legs.map((l) => l.team_maker), [null]);
   assert.equal(u.isTeam(B), null);
 });
+
+test("R33 an account refresh reads only the series it can hold: its own orders, trades seen by the indexer, cached positions", () => {
+  const { e, put } = engine();
+  for (const id of [0, 1, 2, 3]) e.series.set(id, { id } as any);
+  put("order_accepted", { order: orderToJson(order(A, 1, true, 1, TIF.GTC)), sig: "0x", instrument: "X" }); // series 0
+  e.noteTrade(2, B, A);
+  e.accounts.set(A.toLowerCase(), { positions: new Map([[3, -1n], [1, 0n]]), settled: new Map() } as any);
+  assert.deepEqual(e.seriesIdsFor(A), [0, 2, 3]);
+  assert.deepEqual(e.seriesIdsFor(B), [2]);
+  assert.deepEqual(e.seriesIdsFor("0x00000000000000000000000000000000000000cc" as Address), [], "a new account: no series reads at all");
+});

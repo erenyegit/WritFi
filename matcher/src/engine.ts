@@ -375,8 +375,35 @@ export class Engine {
     return [...this.series.keys()];
   }
 
+  /** Series an account has traded on chain, as seen by the indexer since this process started. */
+  tradedSeries = new Map<string, Set<number>>();
+
+  noteTrade(seriesId: number, ...accounts: string[]) {
+    for (const a of accounts) {
+      const k = a.toLowerCase();
+      let s = this.tradedSeries.get(k);
+      if (!s) this.tradedSeries.set(k, (s = new Set()));
+      s.add(seriesId);
+    }
+  }
+
+  /**
+   * The series an account can hold a position on: those of its own orders (every
+   * fill has one, and orders are in the persisted log), those the indexer saw it
+   * trade, and any the cache holds a position on. A refresh reads only these, so
+   * a new account costs 3 chain reads instead of 3 + 2 per listed series.
+   */
+  seriesIdsFor(account: Address): number[] {
+    const k = account.toLowerCase();
+    const ids = new Set<number>(this.tradedSeries.get(k) ?? []);
+    for (const r of this.orders.values()) if (r.order.account.toLowerCase() === k) ids.add(r.seriesId);
+    const cached = this.accounts.get(k);
+    if (cached) for (const [id, p] of cached.positions) if (p !== 0n) ids.add(id);
+    return [...ids].filter((id) => this.series.has(id)).sort((x, y) => x - y);
+  }
+
   async refreshAccount(account: Address): Promise<AccountChain> {
-    const a = await this.chain.readAccount(account, this.seriesIds());
+    const a = await this.chain.readAccount(account, this.seriesIdsFor(account));
     this.accounts.set(account.toLowerCase(), a);
     this.emit("balances", { account: account.toLowerCase() });
     return a;

@@ -100,6 +100,10 @@ export class Keeper {
       const block = await this.chain.client.getBlock({ blockTag: "latest" });
       const now = Number(block.timestamp);
       for (const s of [...this.engine.series.values()]) {
+        // No read while there is nothing to do: an open series far from its expiry,
+        // or a finalized one whose accounts are all settled.
+        if (s.state === 0 && now < s.expiry - 30) continue;
+        if (s.state !== 0 && this.done.has(s.id)) continue;
         const fresh = await this.chain.getSeries(s.id);
         this.engine.series.set(s.id, fresh);
         if (fresh.state === 0) await this.drive(fresh, now);
