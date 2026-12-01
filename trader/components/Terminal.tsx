@@ -296,8 +296,35 @@ export default function Terminal() {
   /** A series the user picked: it replaces any automatic pick. */
   const chooseSeries = (name: string) => {
     setAutoFor(null);
+    setFollow(null);
     setSelected(name);
   };
+
+  // An expiry tab carries the selection over: the same strike and type in the
+  // new expiry, once its quote has arrived. Without that series, or without a
+  // price on it, nothing stays selected, so the book and the ticket never show
+  // a series of another expiry than the chain.
+  const [follow, setFollow] = useState<string | null>(null);
+  const switchExpiry = (e: number) => {
+    setAutoFor(null);
+    setExpiry(e);
+    if (!inst) {
+      setFollow(null);
+      setAutoFor(e);
+      return;
+    }
+    if (inst.expiry === e) return;
+    const target = instruments.find((i) => i.expiry === e && i.strike === inst.strike && i.option_type === inst.option_type && isLive(i, now));
+    setSelected(null);
+    setFollow(target ? target.instrument_name : null);
+  };
+  useEffect(() => {
+    if (!follow) return;
+    const t = tickers[follow];
+    if (!t) return;
+    if (t.best_bid_price != null || t.best_ask_price != null) setSelected(follow);
+    setFollow(null);
+  }, [follow, tickers]);
 
   useEffect(() => {
     if (!selected || !channels.current) return;
@@ -1267,10 +1294,7 @@ export default function Terminal() {
                 key={e}
                 className={e === expiry ? "on" : ""}
                 data-testid={`expiry-${e}`}
-                onClick={() => {
-                  setAutoFor(null);
-                  setExpiry(e);
-                }}
+                onClick={() => switchExpiry(e)}
               >
                 {fmtExpiry(e)}
               </button>
@@ -1403,7 +1427,9 @@ export default function Terminal() {
                   ? "No live series right now."
                   : autoFor != null
                     ? "Finding the series nearest the BTC index…"
-                    : "Select a bid or ask in the chain."}
+                    : follow != null
+                      ? "Loading the same strike in this expiry…"
+                      : "Select a bid or ask in the chain."}
             </div>
           )}
         </section>
