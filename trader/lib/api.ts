@@ -33,17 +33,25 @@ export class Channels {
   private loginParams: (() => Promise<unknown>) | null = null;
   onStatus: (up: boolean) => void = () => {};
 
-  /** Private channels need a logged-in socket; re-signed on every reconnect. */
+  /**
+   * Private channels need a logged-in socket; re-signed on every reconnect.
+   * A new login (another account, a new key) or none: private subscriptions
+   * wait for this login's answer, not an earlier one's.
+   */
   setLogin(fn: (() => Promise<unknown>) | null) {
     this.loginParams = fn;
+    this.authed = false;
     if (fn && this.ws?.readyState === WebSocket.OPEN) void this.sendLogin();
   }
 
   private authed = false;
 
   private async sendLogin() {
-    if (!this.loginParams || this.ws?.readyState !== WebSocket.OPEN) return;
-    const params = await this.loginParams();
+    const fn = this.loginParams;
+    if (!fn || this.ws?.readyState !== WebSocket.OPEN) return;
+    const params = await fn();
+    // Replaced while it was being signed (another account): the newer login is sent instead.
+    if (this.loginParams !== fn || this.ws?.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: -1, method: "private/login", params }));
   }
 
@@ -97,6 +105,14 @@ export class Channels {
         this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "public/subscribe", params: { channels: [key] } }));
     }
     set.add(h);
-    return () => set!.delete(h);
+    return () => {
+      set!.delete(h);
+      if (set!.size || this.handlers.get(key) !== set) return;
+      // The last listener of an account channel is gone (another account, a
+      // closed session): the socket stops receiving it.
+      this.handlers.delete(key);
+      if (key.startsWith("0x") && this.ws?.readyState === WebSocket.OPEN)
+        this.ws.send(JSON.stringify({ jsonrpc: "2.0", id: 0, method: "public/unsubscribe", params: { channels: [key] } }));
+    };
   }
 }

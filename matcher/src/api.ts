@@ -133,7 +133,9 @@ export class Api {
   }
 
   private ws(ws: WebSocket, peerLocal: boolean, ip: string | null) {
-    const state = { channels: new Set<string>(), auth: undefined as Auth | undefined };
+    // loginGen: the last login sent on this socket is the one that counts, also
+    // when an earlier one (another account, before a wallet switch) finishes later.
+    const state = { channels: new Set<string>(), auth: undefined as Auth | undefined, loginGen: 0 };
     this.subs.set(ws, state);
     ws.on("close", () => this.subs.delete(ws));
     // A broken frame or a reset socket ends this connection, never the process.
@@ -172,8 +174,13 @@ export class Api {
           ws.send(JSON.stringify({ jsonrpc: "2.0", id: msg.id ?? null, result: chans }));
           return;
         }
+        const gen = msg.method === "private/login" ? ++state.loginGen : 0;
         const out = await this.handle(msg, state.auth, peerLocal, ip);
-        if (msg.method === "private/login" && (out as any).result?.token) state.auth = this.tokens.get((out as any).result.token);
+        // A refused login also ends the earlier one: the socket is not left on the previous account.
+        if (msg.method === "private/login" && gen === state.loginGen) {
+          const token = (out as any).result?.token;
+          state.auth = token ? this.tokens.get(token) : undefined;
+        }
         if (ws.readyState === ws.OPEN) ws.send(JSON.stringify(out, (_, v) => (typeof v === "bigint" ? v.toString() : v)));
       } catch (err) {
         console.error("[api] ws message:", (err as Error).message);
@@ -593,8 +600,9 @@ export class Api {
     const isPrivate = channel.toLowerCase().startsWith("0x");
     for (const [ws, st] of this.subs) {
       if (!st.channels.has(isPrivate ? channel.toLowerCase() : channel)) continue;
-      // A socket whose login ran out or whose session key was revoked stops getting account data.
-      if (isPrivate && !this.authValid(st.auth)) continue;
+      // A socket whose login ran out or whose session key was revoked stops getting account data,
+      // and so does one that logged in as another account since it subscribed (a wallet switch).
+      if (isPrivate && (!this.authValid(st.auth) || !channel.toLowerCase().startsWith(st.auth!.account.toLowerCase() + "."))) continue;
       if (ws.readyState === ws.OPEN) ws.send(msg);
     }
   }

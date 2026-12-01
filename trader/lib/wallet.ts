@@ -38,6 +38,25 @@ const set = (patch: Partial<WalletState>) => {
   listeners.forEach((l) => l());
 };
 
+/**
+ * The wallet's account right now, read outside React. An action keeps the
+ * account it started for; before it signs or sends, it checks that the wallet
+ * is still on that account (a switch in MetaMask changes this at once, before
+ * the page renders again).
+ */
+export const isCurrentAccount = (a: Address | null | undefined) => !!a && !!state.address && a.toLowerCase() === state.address.toLowerCase();
+
+/** The wallet moved to another account while an action for the previous one was under way. */
+export class AccountChangedError extends Error {
+  constructor() {
+    super("the wallet switched to another account; nothing more was signed or sent for the previous one");
+  }
+}
+
+const expectAccount = (from: Address) => {
+  if (!isCurrentAccount(from)) throw new AccountChangedError();
+};
+
 export function useWallet(): WalletState {
   return useSyncExternalStore(
     (l) => {
@@ -73,6 +92,13 @@ export async function connectInjected() {
   if (!eth) throw new Error("no browser wallet found");
   const [address] = (await eth.request({ method: "eth_requestAccounts" })) as Address[];
   await switchToGiwa(eth);
+  watchInjected(eth);
+  // The wallet moved to another account during the network prompt (the
+  // watcher already follows it): keep that one, not the address read before.
+  if (state.mode === "injected" && state.address && !isCurrentAccount(address)) {
+    set({ requests: state.requests + 1 });
+    return;
+  }
   client = createWalletClient({ account: address, chain, transport: custom(eth) });
   set({ address, mode: "injected", requests: state.requests + 1 });
 }
@@ -91,10 +117,39 @@ export async function restoreWallet() {
   }
   const eth = (window as any).ethereum;
   if (!eth) return;
+  // Also before any account is granted: connecting from MetaMask itself then connects the page.
+  watchInjected(eth);
   const [address] = ((await eth.request({ method: "eth_accounts" })) ?? []) as Address[];
   if (!address || state.address) return;
   client = createWalletClient({ account: address, chain, transport: custom(eth) });
   set({ address, mode: "injected" });
+}
+
+let watched: unknown = null;
+
+/**
+ * Follow the browser wallet's account without a reload. MetaMask reports
+ * accountsChanged with the accounts this site may use, the one in use first:
+ * the page moves to that account. An empty list (the site was disconnected,
+ * or the wallet was locked) disconnects; the account that comes back after an
+ * unlock is used again. MetaMask does not report a switch to an account this
+ * site is not connected to; the page stays on the connected one until the
+ * user connects the new one in MetaMask.
+ */
+function watchInjected(eth: any) {
+  if (watched === eth || typeof eth?.on !== "function") return;
+  watched = eth;
+  eth.on("accountsChanged", (accounts: unknown) => {
+    if (state.mode === "dev") return;
+    const next = Array.isArray(accounts) && typeof accounts[0] === "string" ? (accounts[0] as Address) : null;
+    if (!next) {
+      if (state.address) disconnect();
+      return;
+    }
+    if (isCurrentAccount(next)) return;
+    client = createWalletClient({ account: next, chain, transport: custom(eth) });
+    set({ address: next, mode: "injected", prompt: null });
+  });
 }
 
 /** Have the browser wallet use GIWA Sepolia; nothing is asked when it already does. */
@@ -147,23 +202,39 @@ async function ask(kind: Prompt["kind"], label: string) {
   if (!ok) throw new Error("rejected in wallet");
 }
 
-export async function mainWrite(label: string, req: { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[] }) {
+/**
+ * A transaction from the main wallet, for `from`: refused once the wallet is on
+ * another account, also when the switch came while the wallet was asking.
+ */
+export async function mainWrite(
+  label: string,
+  req: { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[] },
+  from: Address,
+) {
   if (!client || !state.address) throw new Error("connect a wallet first");
+  expectAccount(from);
+  const c = client;
   await ask("Transaction", label);
-  const hash = await client.writeContract({ ...(req as any), account: client.account ?? state.address, chain });
+  expectAccount(from);
+  const hash = await c.writeContract({ ...(req as any), account: c.account ?? from, chain });
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`${label}: transaction reverted`);
   return receipt;
 }
 
 /**
- * An EIP-712 signature from the main wallet, always with v 27 or 28: some
- * wallets return v 0 or 1, which the relayer and the contract's
- * ECDSA.tryRecover refuse.
+ * An EIP-712 signature from the main wallet for `from`, always with v 27 or
+ * 28: some wallets return v 0 or 1, which the relayer and the contract's
+ * ECDSA.tryRecover refuse. A signature that comes back after the wallet moved
+ * to another account is dropped, so nothing is sent with it.
  */
-export async function mainSignTypedData(label: string, params: any): Promise<Hex> {
+export async function mainSignTypedData(label: string, params: any, from: Address): Promise<Hex> {
   if (!client || !state.address) throw new Error("connect a wallet first");
+  expectAccount(from);
+  const c = client;
   await ask("Signature", label);
-  const sig = await client.signTypedData({ ...params, account: client.account ?? state.address });
+  expectAccount(from);
+  const sig = await c.signTypedData({ ...params, account: c.account ?? from });
+  expectAccount(from);
   return serializeSignature(parseSignature(sig));
 }

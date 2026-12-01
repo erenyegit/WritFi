@@ -53,9 +53,11 @@ import {
 import { isLive, liveExpiries, nextExpiry, pickSeries } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
 import {
+  AccountChangedError,
   answerPrompt,
   connectDev,
   connectInjected,
+  isCurrentAccount,
   mainSignTypedData,
   mainWrite,
   publicClient,
@@ -371,6 +373,8 @@ export default function Terminal() {
           >)
         : Promise.resolve(null),
     ]);
+    // The wallet moved to another account during the reads: these are not its numbers.
+    if (!isCurrentAccount(account)) return;
     setChainState({ eth, walletUsdc, clearing: clearingBal, faucetWait: Number(wait) });
     // A newer key came in during the reads (the stored one after a reload, or
     // a new grant): its own read sets the session state, not this older one.
@@ -387,13 +391,18 @@ export default function Terminal() {
 
   useEffect(() => {
     if (!account) return;
+    let live = true;
     void loadSession(account)
       .then((s) => {
+        if (!live) return;
         setSession(s ? { signer: s.signer, expiry: s.expiry } : null);
         // No stored key: nothing to read on chain.
         if (!s) setRestoredFor(account);
       })
-      .catch(() => setRestoredFor(account));
+      .catch(() => live && setRestoredFor(account));
+    return () => {
+      live = false;
+    };
   }, [account]);
 
   useEffect(() => {
@@ -415,6 +424,7 @@ export default function Terminal() {
     if (!account) return undefined;
     try {
       const info = await rpc<RelayInfo>("public/relay_info", { account });
+      if (!isCurrentAccount(account)) return undefined;
       setRelayInfo(info);
       setRelayFails(0);
       // A refusal that pointed to the gas path is lifted once the relayer can help again.
@@ -480,6 +490,8 @@ export default function Terminal() {
       return { account, signer: session.signer.address, timestamp: ts, signature };
     };
     const r = await rpc<{ token: string }>("private/login", await mk());
+    // A login that comes back after a switch in the wallet is not used.
+    if (!isCurrentAccount(account)) throw new AccountChangedError();
     tokenRef.current = r.token;
     setToken(r.token);
     channels.current?.setLogin(mk);
@@ -489,9 +501,12 @@ export default function Terminal() {
   // One login at a time, shared by every call whose token was refused.
   const loginInFlight = useRef<Promise<string> | null>(null);
   const relogin = useCallback(() => {
-    loginInFlight.current ??= login().finally(() => {
-      loginInFlight.current = null;
-    });
+    if (!loginInFlight.current) {
+      const p: Promise<string> = login().finally(() => {
+        if (loginInFlight.current === p) loginInFlight.current = null;
+      });
+      loginInFlight.current = p;
+    }
     return loginInFlight.current;
   }, [login]);
 
@@ -519,6 +534,48 @@ export default function Terminal() {
   // (matcher down or restarting) is retried with backoff instead of leaving
   // the account side dead until the page is reloaded.
   const [loginRetry, setLoginRetry] = useState(0);
+
+  // Another account in the wallet (a switch in MetaMask): from this render on,
+  // nothing of the previous account's is shown or used. Reset while rendering,
+  // so no frame shows the new address with the old session, token or tables.
+  // The previous account's session key stays stored in this browser for when
+  // it comes back; it signs nothing while another account is selected.
+  const [shownFor, setShownFor] = useState<Address | null>(account);
+  if (shownFor !== account) {
+    setShownFor(account);
+    // Looked up again for this account, also when it is the one shown before
+    // the switch (A -> B -> A): until then the ticket waits and the tables say
+    // "loading", instead of offering onboarding or "none".
+    setRestoredFor(null);
+    setLoadedFor(null);
+    setSession(null);
+    setSessionOnChain(null);
+    setToken(null);
+    tokenRef.current = null;
+    setChainState(null);
+    setBalance(null);
+    setPositions([]);
+    setOpenOrders([]);
+    setOrders([]);
+    setMyTrades([]);
+    setManualExit(null);
+    setCloseBlocked({});
+    setRelayFails(0);
+    setLoginRetry(0);
+    // The previous account's login still in flight is not shared with this one.
+    loginInFlight.current = null;
+  }
+
+  // The live socket drops the previous account's login, and says so once.
+  const lastAccount = useRef<Address | null>(account);
+  useEffect(() => {
+    const prev = lastAccount.current;
+    lastAccount.current = account;
+    if (prev && account && prev.toLowerCase() !== account.toLowerCase())
+      toast(`Wallet switched to ${short(account)}. Showing its balance, orders and session; ${short(prev)} places no orders from this page now.`);
+    if (!account) return;
+    return () => channels.current?.setLogin(null);
+  }, [account, toast]);
   useEffect(() => {
     if (!sessionActive && token) {
       setToken(null);
@@ -549,6 +606,7 @@ export default function Terminal() {
       priv("private/get_orders", { limit: 50 }),
       priv("private/get_trades", {}),
     ]);
+    if (!isCurrentAccount(account)) return;
     setBalance(b);
     setPositions(p);
     setOpenOrders(o);
@@ -606,7 +664,8 @@ export default function Terminal() {
   const getUsdc = () =>
     run("Get test USDC", async () => {
       requireGas("The faucet");
-      await mainWrite("Get test USDC (faucet)", { address: cfg.token, abi: tokenAbi, functionName: "faucet" });
+      if (!account) return;
+      await mainWrite("Get test USDC (faucet)", { address: cfg.token, abi: tokenAbi, functionName: "faucet" }, account);
       toast("25,000 test USDC added to your wallet");
     });
 
@@ -620,13 +679,17 @@ export default function Terminal() {
       if (amount === 0n) {
         // Funds are already in the clearing account (a session ended or was
         // revoked): only a new session key is needed, one transaction.
-        await mainWrite("Authorize a new session key (24 h)", {
-          address: cfg.clearing,
-          abi: clearingAbi,
-          functionName: "authorizeSession",
-          args: [s.signer.address, BigInt(expiry)],
-        });
-        setSession({ signer: s.signer, expiry });
+        await mainWrite(
+          "Authorize a new session key (24 h)",
+          {
+            address: cfg.clearing,
+            abi: clearingAbi,
+            functionName: "authorizeSession",
+            args: [s.signer.address, BigInt(expiry)],
+          },
+          account,
+        );
+        if (isCurrentAccount(account)) setSession({ signer: s.signer, expiry });
         toast("Session key active for 24 h");
         return;
       }
@@ -646,16 +709,21 @@ export default function Terminal() {
         },
         primaryType: "Permit",
         message: { owner: account, spender: cfg.clearing, value: amount, nonce, deadline },
-      });
+      }, account);
       const { r, s: ss, v, yParity } = parseSignature(sig);
       const vv = Number(v ?? BigInt(27 + (yParity ?? 0)));
-      await mainWrite("Deposit and authorize session key (24 h)", {
-        address: cfg.clearing,
-        abi: clearingAbi,
-        functionName: "depositWithPermit",
-        args: [amount, deadline, vv, r, ss, s.signer.address, BigInt(expiry)],
-      });
-      setSession({ signer: s.signer, expiry });
+      await mainWrite(
+        "Deposit and authorize session key (24 h)",
+        {
+          address: cfg.clearing,
+          abi: clearingAbi,
+          functionName: "depositWithPermit",
+          args: [amount, deadline, vv, r, ss, s.signer.address, BigInt(expiry)],
+        },
+        account,
+      );
+      // The key is stored for this account either way; it is shown only while the wallet is still on it.
+      if (isCurrentAccount(account)) setSession({ signer: s.signer, expiry });
       toast("Deposited. Session key active for 24 h");
     });
 
@@ -696,7 +764,7 @@ export default function Terminal() {
       if (p.kind === "grant") {
         for (let i = 0; i < 10 && !signal.aborted && !(await landedOnChain(acct, p)); i++) await sleep(1_000, signal);
         const s = await loadSession(acct);
-        if (!signal.aborted && s && s.signer.address.toLowerCase() === p.session_key.toLowerCase()) setSession({ signer: s.signer, expiry: s.expiry });
+        if (!signal.aborted && isCurrentAccount(acct) && s && s.signer.address.toLowerCase() === p.session_key.toLowerCase()) setSession({ signer: s.signer, expiry: s.expiry });
       }
       void loadRelayInfo();
       return { outcome: "confirmed", record };
@@ -716,6 +784,12 @@ export default function Terminal() {
    * stays off; `final` resolves then (at once for any other outcome).
    */
   const followRelay = async (acct: Address, p: PendingRelay, first: RelaySubmit | null, maybeUnknown: boolean) => {
+    // After a switch in the wallet, the request stays saved for its account
+    // and is followed again when that account is shown; this page leaves it.
+    if (!isCurrentAccount(acct)) {
+      const gone: RelayResult = { outcome: "aborted", record: null };
+      return { ...gone, final: Promise.resolve(gone) };
+    }
     const signal = relayCtl.current.signal;
     relayJobId.current = p.request_id;
     showJob(p.kind, p.request_id, first ?? { status: maybeUnknown ? "checking" : "queued" });
@@ -748,7 +822,7 @@ export default function Terminal() {
       if (!account || !chainState) return;
       setJoinIssue(null);
       const fail = (pr: RelayProblem) => {
-        setJoinIssue(pr);
+        if (isCurrentAccount(account)) setJoinIssue(pr);
         throw new Error(pr.text);
       };
       const got = await loadRelayInfo();
@@ -775,19 +849,22 @@ export default function Terminal() {
           ? "Join without gas: authorize a 24 h session key and credit 25,000 test USDC to your trading balance. Writ pays the gas."
           : "Authorize a 24 h session key. Writ pays the gas.",
         grantTyped(grant),
+        account,
       );
       await newSessionKey(account, expiry, key);
       let p: PendingRelay = { kind: "grant", request_id: grantId(grant), session_key: signer.address, expiry, claim_faucet: claimFaucet, at: Date.now() };
       savePending(account, p);
-      relayJobId.current = p.request_id;
-      showJob("grant", p.request_id, { status: "sending" });
+      if (isCurrentAccount(account)) {
+        relayJobId.current = p.request_id;
+        showJob("grant", p.request_id, { status: "sending" });
+      }
       let first: RelaySubmit | null = null;
       try {
         first = await relaySubmit<RelaySubmit>("public/relay_session_grant", { grant: grantJson(grant), signature });
       } catch (e) {
         if (e instanceof ApiError) {
           clearPending(account, p.request_id);
-          setRelayJob(null);
+          if (isCurrentAccount(account)) setRelayJob(null);
           void loadRelayInfo();
           return fail(relayProblem(e));
         }
@@ -836,6 +913,7 @@ export default function Terminal() {
 
   const signAndSend = async (o: Omit<Order, "account" | "signer" | "nonce" | "epoch" | "expiry">, opts: { main?: boolean; expirySec?: number } = {}) => {
     if (!account || !token || !inst) throw new Error("not ready");
+    if (!isCurrentAccount(account)) throw new AccountChangedError();
     const epoch = (await publicClient.readContract({ address: cfg.clearing, abi: clearingAbi, functionName: "epoch", args: [account] })) as bigint;
     const now = Math.floor(Date.now() / 1000);
     const order: Order = {
@@ -848,8 +926,11 @@ export default function Terminal() {
     };
     const typed = { domain: eip712Domain(cfg.clearing), types: ORDER_TYPES, primaryType: "Order" as const, message: order };
     const signature = opts.main
-      ? await mainSignTypedData("Sign one reduce-only exit order with your main wallet", typed)
+      ? await mainSignTypedData("Sign one reduce-only exit order with your main wallet", typed, account)
       : await session!.signer.signTypedData(typed);
+    // The wallet moved to another account since this order was started: the
+    // previous account's session places nothing.
+    if (!isCurrentAccount(account)) throw new AccountChangedError();
     const r = await priv("private/order", { order: orderToJson(order), signature });
     void refreshAccount().catch(() => undefined);
     return r;
@@ -876,6 +957,7 @@ export default function Terminal() {
 
   const cancel = (nonce: string) =>
     run("Cancel", async () => {
+      if (!isCurrentAccount(account)) throw new AccountChangedError();
       const r = await priv("private/cancel", { nonce });
       if (!r.ok) throw new Error(r.reason);
       toast(`Cancelled ${r.remaining_cancelled} lot(s)`);
@@ -885,14 +967,16 @@ export default function Terminal() {
   const cancelOnChain = (nonce: string) =>
     run("Cancel on-chain", async () => {
       requireGas("Cancel on-chain");
-      await mainWrite("Close this order on-chain", { address: cfg.clearing, abi: clearingAbi, functionName: "cancelOrders", args: [[BigInt(nonce)]] });
+      if (!account) return;
+      await mainWrite("Close this order on-chain", { address: cfg.clearing, abi: clearingAbi, functionName: "cancelOrders", args: [[BigInt(nonce)]] }, account);
       toast("Order closed on-chain");
     });
 
   const cancelAllOnChain = () =>
     run("Cancel all on-chain", async () => {
       requireGas("Cancel all on-chain");
-      await mainWrite("Invalidate every order signed so far", { address: cfg.clearing, abi: clearingAbi, functionName: "bumpEpoch" });
+      if (!account) return;
+      await mainWrite("Invalidate every order signed so far", { address: cfg.clearing, abi: clearingAbi, functionName: "bumpEpoch" }, account);
       toast("All signed orders invalidated");
     });
 
@@ -903,6 +987,7 @@ export default function Terminal() {
       chooseSeries(pi.instrument_name);
       const long = p.amount_lots > 0;
       const blocked = (why: string) => {
+        if (!isCurrentAccount(account)) throw new AccountChangedError();
         setCloseBlocked((b) => ({ ...b, [p.instrument_name]: true }));
         toast(`${why} Manual exit is now available for this position.`, true);
       };
@@ -930,6 +1015,7 @@ export default function Terminal() {
 
   const signAndSendFor = async (pi: Inst, o: Omit<Order, "account" | "signer" | "nonce" | "epoch" | "expiry">, opts: { main?: boolean; expirySec?: number } = {}) => {
     if (!account || !token) throw new Error("not ready");
+    if (!isCurrentAccount(account)) throw new AccountChangedError();
     const epoch = (await publicClient.readContract({ address: cfg.clearing, abi: clearingAbi, functionName: "epoch", args: [account] })) as bigint;
     const now = Math.floor(Date.now() / 1000);
     const order: Order = {
@@ -942,8 +1028,11 @@ export default function Terminal() {
     };
     const typed = { domain: eip712Domain(cfg.clearing), types: ORDER_TYPES, primaryType: "Order" as const, message: order };
     const signature = opts.main
-      ? await mainSignTypedData("Sign one reduce-only exit order with your main wallet", typed)
+      ? await mainSignTypedData("Sign one reduce-only exit order with your main wallet", typed, account)
       : await session!.signer.signTypedData(typed);
+    // The wallet moved to another account since this order was started: the
+    // previous account's session places nothing.
+    if (!isCurrentAccount(account)) throw new AccountChangedError();
     const r = await priv("private/order", { order: orderToJson(order), signature });
     void refreshAccount().catch(() => undefined);
     return r;
@@ -959,11 +1048,13 @@ export default function Terminal() {
   const openManualExit = async (p: any) => {
     const pi = instruments.find((i) => i.instrument_name === p.instrument_name)!;
     const long = p.amount_lots > 0;
+    const acct = account;
     const quote = await loadExitQuote(p).catch((e) => {
       toast(`Exit quote failed: ${e.message}`, true);
       return null;
     });
-    if (!quote) return;
+    // A quote that comes back after a switch in the wallet is the previous account's.
+    if (!quote || !isCurrentAccount(acct)) return;
     setManualExit({ p, pi, best: quote.levels[0] ?? null, long, quote, ticker: tickers[p.instrument_name] });
     // The user sets the worst price; nothing is suggested. Size defaults to the position (max 100 lots per order).
     setManualPrice("");
@@ -975,7 +1066,9 @@ export default function Terminal() {
 
   const refreshManualExit = async () => {
     if (!manualExit) return null;
+    const acct = account;
     const quote = await loadExitQuote(manualExit.p).catch(() => null);
+    if (!isCurrentAccount(acct)) throw new AccountChangedError();
     if (quote) setManualExit({ ...manualExit, quote, best: quote.levels[0] ?? null, ticker: tickers[manualExit.p.instrument_name] });
     return quote;
   };
@@ -1026,6 +1119,8 @@ export default function Terminal() {
       const key = session.signer.address;
       const forgetLocal = async () => {
         await forgetSession(account);
+        // After a switch in the wallet, the page shows another account: leave its session alone.
+        if (!isCurrentAccount(account)) return;
         channels.current?.setLogin(null);
         setSession(null);
         setToken(null);
@@ -1040,26 +1135,28 @@ export default function Terminal() {
       if (!info?.enabled) {
         if (info === undefined && noGas) throw new Error("Could not reach the gasless relayer. Nothing was signed; try again in a moment");
         requireGas("Revoking the session key on chain");
-        await mainWrite("Revoke this session key", { address: cfg.clearing, abi: clearingAbi, functionName: "revokeSession", args: [key] });
+        await mainWrite("Revoke this session key", { address: cfg.clearing, abi: clearingAbi, functionName: "revokeSession", args: [key] }, account);
         await forgetLocal();
         toast("Session key revoked");
         return;
       }
       const revoke: AccountRevoke = { account, sessionKey: key, bumpEpoch: false, deadline: relayDeadline(info), nonce: randomNonce() };
-      const signature = await mainSignTypedData("Close session: revoke this session key and cancel its open orders. Writ pays the gas.", revokeTyped(revoke));
+      const signature = await mainSignTypedData("Close session: revoke this session key and cancel its open orders. Writ pays the gas.", revokeTyped(revoke), account);
       // Saved before the submit: a lost answer or a reload follows this
       // request by its id instead of signing again.
       let p: PendingRelay = { kind: "revoke", request_id: revokeId(revoke), session_key: key, expiry: session.expiry, claim_faucet: false, at: Date.now() };
       savePending(account, p);
-      relayJobId.current = p.request_id;
-      showJob("revoke", p.request_id, { status: "sending" });
+      if (isCurrentAccount(account)) {
+        relayJobId.current = p.request_id;
+        showJob("revoke", p.request_id, { status: "sending" });
+      }
       let r: RevokeSubmit | null = null;
       try {
         r = await relaySubmit<RevokeSubmit>("public/relay_revoke", { revoke: revokeJson(revoke), signature });
       } catch (e) {
         if (e instanceof ApiError) {
           clearPending(account, p.request_id);
-          setRelayJob(null);
+          if (isCurrentAccount(account)) setRelayJob(null);
           // A refusal that carries offchain_cancelled came after the signature
           // was accepted: the matcher already cancelled the key's orders and
           // refuses it, only the on-chain revoke is not sponsored.
@@ -1102,7 +1199,7 @@ export default function Terminal() {
         toast(`Session closed: ${r.offchain_cancelled} open order(s) cancelled. ${r.sponsored === false ? "The on-chain revoke was not sponsored." : "Writ is revoking the key on chain…"}`);
         if (r.sponsored === false) {
           clearPending(account, p.request_id);
-          setRelayJob(null);
+          if (isCurrentAccount(account)) setRelayJob(null);
           return;
         }
         // Followed in the background: the session is already closed for trading.
@@ -1941,7 +2038,7 @@ export default function Terminal() {
               <button className="btn" onClick={() => setManualExit(null)}>
                 Back
               </button>
-              <button className="btn" onClick={() => void refreshManualExit()}>
+              <button className="btn" onClick={() => void refreshManualExit().catch(() => undefined)}>
                 Refresh
               </button>
             </div>

@@ -167,6 +167,61 @@ test("R23e revoking a session key ends its logins and its private feed at once",
   c.ws.close();
 });
 
+test("R23g a socket that logs in as another account (a wallet switch) stops getting the first account's feed", async () => {
+  const a = await s.trader(10_000n);
+  const b = await s.trader(10_000n);
+  const la = a.address.toLowerCase();
+  const lb = b.address.toLowerCase();
+  const c = await socket();
+  await wsLogin(c, a, 1);
+  c.send({ jsonrpc: "2.0", id: 2, method: "public/subscribe", params: { channels: [`${la}.orders`] } });
+  assert.deepEqual((await c.reply(2)).result, [`${la}.orders`]);
+  const seen = async (pred: (m: any) => boolean, ms: number) => {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (c.got.some(pred)) return true;
+      await sleep(50);
+    }
+    return false;
+  };
+  const first = await s.order(a, ser, { isBuy: false, lots: 1, price: 151 });
+  assert.equal(first.status, "open");
+  assert.ok(await seen((m) => m.params?.channel === `${la}.orders` && m.params.data.order_status === "open", 5_000), "A's feed works while A is logged in");
+
+  await wsLogin(c, b, 3);
+  c.send({ jsonrpc: "2.0", id: 4, method: "public/subscribe", params: { channels: [`${lb}.orders`] } });
+  assert.deepEqual((await c.reply(4)).result, [`${lb}.orders`]);
+  const before = c.got.length;
+  const second = await s.order(a, ser, { isBuy: false, lots: 1, price: 152 });
+  assert.equal(second.status, "open");
+  const mine = await s.order(b, ser, { isBuy: false, lots: 1, price: 153 });
+  assert.equal(mine.status, "open");
+  assert.ok(await seen((m) => m.params?.channel === `${lb}.orders` && m.params.data.order_status === "open", 5_000), "B's own feed works");
+  await sleep(500);
+  assert.ok(!c.got.slice(before).some((m) => m.params?.channel === `${la}.orders`), "nothing of A's is pushed to the socket now logged in as B");
+  c.ws.close();
+});
+
+test("R23h a refused login on a socket ends its earlier login: no account data is pushed after it", async () => {
+  const a = await s.trader(10_000n);
+  const la = a.address.toLowerCase();
+  const c = await socket();
+  await wsLogin(c, a, 1);
+  c.send({ jsonrpc: "2.0", id: 2, method: "public/subscribe", params: { channels: [`${la}.orders`] } });
+  assert.deepEqual((await c.reply(2)).result, [`${la}.orders`]);
+  // Another account's login that fails (here a stale timestamp) replaces A's.
+  const b = await s.trader(1_000n);
+  c.send({ jsonrpc: "2.0", id: 3, method: "private/login", params: { account: b.address, signer: b.session!.address, timestamp: 1, signature: "0x" + "11".repeat(65) } });
+  assert.ok((await c.reply(3)).error, "the login is refused");
+  const before = c.got.length;
+  assert.equal((await s.order(a, ser, { isBuy: false, lots: 1, price: 154 })).status, "open");
+  await sleep(800);
+  assert.ok(!c.got.slice(before).some((m) => m.params?.channel === `${la}.orders`), "A's feed stopped with the refused login");
+  c.send({ jsonrpc: "2.0", id: 4, method: "public/subscribe", params: { channels: [`${la}.orders`] } });
+  assert.deepEqual((await c.reply(4)).result, [], "and A's channel needs a new login");
+  c.ws.close();
+});
+
 test("R23f a non-numeric login timestamp is refused", async () => {
   const a = await s.trader(1_000n);
   for (const timestamp of ["abc", "1e400", null, 1.5]) {
