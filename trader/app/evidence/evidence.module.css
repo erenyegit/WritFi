@@ -31,6 +31,7 @@
 .top a,
 .contracts a,
 .series a,
+.checks a,
 .foot a {
   color: var(--blue);
   text-decoration: none;
@@ -39,6 +40,7 @@
 .top a:hover,
 .contracts a:hover,
 .series a:hover,
+.checks a:hover,
 .foot a:hover,
 .hash:hover {
   text-decoration: underline;
@@ -159,6 +161,11 @@
 
 .checks li::marker {
   color: var(--dim);
+}
+
+/* A short list under a section's transactions. */
+.after {
+  margin-top: 12px;
 }
 
 .contracts {
