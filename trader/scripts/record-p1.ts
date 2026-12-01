@@ -164,8 +164,8 @@ try {
   await sleep(1200);
   await click('[data-testid="ticket-submit"]', "submit buy");
   await click('[data-testid="tab-open"]', "open orders tab");
-  await until(`document.querySelector('.bottom').innerText.includes('0.01\\t0.00')`, "1 lot filled, 2 resting", 30_000);
-  summary.after_buy = await text(".bottom");
+  await until(`document.querySelector('.account').innerText.includes('0.01\\t0.00')`, "1 lot filled, 2 resting", 30_000);
+  summary.after_buy = await text(".account");
   await sleep(2500);
 
   await caption("cancel the remaining 2 lots (no wallet)");
@@ -176,7 +176,7 @@ try {
   await caption("close the 1 lot before expiry (reduce-only IOC inside the band)");
   await click('[data-testid="tab-positions"]', "positions tab");
   // The positions table's Close (the banner's Close session shares the prefix).
-  const closeSel = '.bottom [data-testid^="close-BTC-"]';
+  const closeSel = '.account [data-testid^="close-BTC-"]';
   await until(q(closeSel), "close button");
   await sleep(1200);
   await click(closeSel, "close");
@@ -193,10 +193,10 @@ try {
   await caption("history and trades");
   await click('[data-testid="tab-history"]', "history tab");
   await sleep(2500);
-  summary.history = await text(".bottom");
+  summary.history = await text(".account");
   await click('[data-testid="tab-trades"]', "trades tab");
   await sleep(2500);
-  summary.trades = await text(".bottom");
+  summary.trades = await text(".account");
   summary.main_wallet_requests_at_end = await text('[data-testid="wallet-requests"]');
   await caption("done");
   await sleep(2000);

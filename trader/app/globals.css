@@ -55,19 +55,30 @@ select:focus {
   font-variant-numeric: tabular-nums;
 }
 
+/*
+ * The page is one screen: a header, then the workspace. On the left the chain
+ * and the book, with the account tables right under them; on the right the
+ * ticket. Each part scrolls inside itself, so a long ticket pushes nothing down.
+ */
 .app {
-  display: grid;
-  grid-template-rows: auto auto 1fr auto;
-  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  min-height: 600px;
+  /* The chain and book need 771 px, the ticket 390: below this the page scrolls sideways. */
+  min-width: 1180px;
+  overflow: hidden;
 }
 
 .top {
   display: flex;
   align-items: center;
-  gap: 18px;
-  padding: 8px 14px;
+  gap: 14px;
+  padding: 8px 16px;
   border-bottom: 1px solid var(--line);
   background: var(--panel);
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .brand {
@@ -75,10 +86,15 @@ select:focus {
   letter-spacing: 0.02em;
 }
 
+.brand {
+  font-size: 15px;
+}
+
 .brand small {
   color: var(--muted);
   font-weight: 500;
   margin-left: 6px;
+  font-size: 12.5px;
 }
 
 .stat {
@@ -105,6 +121,12 @@ select:focus {
   font-size: 11px;
   color: var(--muted);
   white-space: nowrap;
+}
+
+.tag.net {
+  color: var(--text);
+  border-color: rgba(79, 140, 255, 0.55);
+  background: var(--blue-soft);
 }
 
 .tag.purple {
@@ -170,23 +192,104 @@ a.tag:hover {
   padding: 0;
 }
 
-.banner {
-  padding: 6px 14px;
+/* The gasless request's status, only while there is one. */
+.strip {
+  padding: 5px 16px;
   border-bottom: 1px solid var(--line);
   color: var(--muted);
-  display: flex;
-  gap: 10px;
-  align-items: center;
-  flex-wrap: wrap;
   font-size: 12px;
+  flex: 0 0 auto;
 }
 
-.main {
+.workspace {
+  flex: 1 1 auto;
+  min-height: 0;
   display: grid;
-  grid-template-columns: minmax(540px, 1.5fr) minmax(250px, 0.75fr) 380px;
+  grid-template-columns: minmax(0, 1fr) 390px;
   gap: 1px;
   background: var(--line);
+}
+
+.left {
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* The chain sets this row's height; the book scrolls inside it. */
+.market {
+  flex: 0 0 auto;
+  max-height: 62%;
+  min-height: min(390px, 46%);
+  display: grid;
+  grid-template-columns: minmax(530px, 1.6fr) minmax(240px, 0.75fr);
+  gap: 1px;
+}
+
+.market > .panel {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.fill {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.fill-inner {
+  position: absolute;
+  inset: 0;
+  overflow: auto;
+}
+
+.account {
+  flex: 1 1 auto;
+  min-height: 150px;
+}
+
+.account .scroll {
+  flex: 1 1 auto;
+}
+
+.account table {
+  font-size: 13.5px;
+}
+
+.account td {
+  padding: 6px 10px;
+}
+
+.account th {
+  padding: 6px 10px;
+}
+
+.account-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  padding-right: 10px;
+  flex: 0 0 auto;
+}
+
+.account-bar .tabs {
+  border-bottom: none;
+}
+
+.account-bar .tabs button {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.session-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 6px;
+  white-space: nowrap;
 }
 
 .panel {
@@ -213,6 +316,10 @@ a.tag:hover {
 .scroll {
   overflow: auto;
   min-height: 0;
+}
+
+.panel > .scroll {
+  flex: 1 1 auto;
 }
 
 table {
@@ -329,10 +436,10 @@ tr.sel td {
 }
 
 .ticket {
-  padding: 12px;
+  padding: 12px 14px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
 }
 
 .seg {
@@ -401,15 +508,6 @@ tr.sel td {
   font-weight: 650;
 }
 
-.bottom {
-  background: var(--panel);
-  border-top: 1px solid var(--line);
-  min-height: 230px;
-  max-height: 34vh;
-  display: flex;
-  flex-direction: column;
-}
-
 .onboard {
   padding: 14px;
   display: flex;
@@ -472,12 +570,13 @@ tr.sel td {
 
 .toasts {
   position: fixed;
-  right: 14px;
+  left: 14px;
   bottom: 14px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   z-index: 60;
+  pointer-events: none;
 }
 
 .toast {
@@ -528,9 +627,14 @@ tr.sel td {
   align-items: flex-end;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 14px 10px;
+  padding: 10px 14px 9px;
   border-bottom: 1px solid var(--line);
   flex-wrap: wrap;
+  flex: 0 0 auto;
+}
+
+.chain-expiry .small {
+  margin-top: 4px;
 }
 
 .chain-head .spot {
@@ -677,18 +781,19 @@ table.chain td.cell:hover {
 }
 
 .chain-note {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+  padding: 9px 14px 10px;
   color: var(--muted);
   font-size: 12px;
 }
 
 /* ------------------------------------------------------------------ ticket */
 
+.ticket-panel {
+  min-height: 0;
+}
+
 .ticket-panel .scroll {
-  flex: 1;
+  flex: 1 1 auto;
 }
 
 .contract-title {
@@ -893,4 +998,18 @@ details.more .row2 {
   width: 430px;
   max-height: calc(100vh - 32px);
   overflow: auto;
+}
+
+.account .btn.small {
+  font-size: 12.5px;
+  padding: 3px 11px;
+}
+
+.account td .btn.small:not(.link) {
+  border-color: rgba(79, 140, 255, 0.55);
+}
+
+.series-tag {
+  margin-top: 6px;
+  color: var(--text);
 }

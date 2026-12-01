@@ -22,11 +22,11 @@ type Props = {
 };
 
 const W = 320;
-const H = 150;
+const H = 134;
 const L = 6;
 const R = 314;
 const T = 22;
-const B = 118;
+const B = 104;
 
 const money = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 const dollars = (v: number) => `$${Math.round(v).toLocaleString("en-US")}`;

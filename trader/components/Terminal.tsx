@@ -211,6 +211,19 @@ type CloseCalc = {
   note: string | null;
 };
 
+/** Whether a CSS media query matches; false on the server and before the first effect. */
+function useMedia(query: string): boolean {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    const m = window.matchMedia(query);
+    const update = () => setOn(m.matches);
+    update();
+    m.addEventListener("change", update);
+    return () => m.removeEventListener("change", update);
+  }, [query]);
+  return on;
+}
+
 let nonceCounter = 0;
 const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000);
 
@@ -417,6 +430,24 @@ export default function Terminal() {
   }, [selected]);
 
   const tk = selected ? tickers[selected] : undefined;
+  // Narrower screens drop the chain's Greeks first: delta under 1400 px, IV
+  // under 1280 px. The selected contract's IV and delta stay in its details.
+  const noDelta = useMedia("(max-width: 1399px)");
+  const noIv = useMedia("(max-width: 1279px)");
+  const sideCols = 5 - (noDelta ? 1 : 0) - (noIv ? 1 : 0);
+
+  // The book opens centred on the spread for each contract, so a deep book
+  // still shows the best ask and the best bid; later updates keep the user's scroll.
+  const spreadRow = useRef<HTMLTableRowElement | null>(null);
+  const centredFor = useRef<string | null>(null);
+  useEffect(() => {
+    if (!selected || centredFor.current === selected || (!book.asks.length && !book.bids.length)) return;
+    const row = spreadRow.current;
+    const box = row?.closest(".fill-inner") as HTMLElement | null;
+    if (!row || !box) return;
+    centredFor.current = selected;
+    box.scrollTop = Math.max(0, row.offsetTop - (box.clientHeight - row.offsetHeight) / 2);
+  }, [selected, book]);
 
   // ------------------------------------------------------------- account
 
@@ -1763,10 +1794,14 @@ export default function Terminal() {
     <div className="app">
       <header className="top">
         <div className="brand">
-          Writ Trader<small>BTC options · GIWA Sepolia testnet</small>
+          Writ Trader<small>BTC options</small>
         </div>
-        <span className="tag">Single-tick test series</span>
-        <span className="tag">Test USDC · no real value</span>
+        <span className="tag net" data-testid="network-tag">
+          GIWA Sepolia testnet
+        </span>
+        <span className="tag" data-testid="test-money-tag">
+          Test USDC · no real value
+        </span>
         {localFeed && <span className="tag purple">Local test feed · not market data</span>}
         <a className="tag" href="/evidence" data-testid="evidence-link" title="GIWA Sepolia transactions from the preview, each with what it proves">
           Preview evidence
@@ -1782,16 +1817,16 @@ export default function Terminal() {
         )}
         {account && (
           <div className="stat">
-            <span>Main wallet requests</span>
-            <span className="num" data-testid="wallet-requests">
-              {wallet.requests}
-            </span>
+            <span>Session</span>
+            <span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span>
           </div>
         )}
         {account && (
-          <div className="stat">
-            <span>Session</span>
-            <span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `active · until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span>
+          <div className="stat" title="Requests your main wallet was asked to sign or send from this page">
+            <span>Wallet requests</span>
+            <span className="num" data-testid="wallet-requests">
+              {wallet.requests}
+            </span>
           </div>
         )}
         {account ? (
@@ -1808,32 +1843,12 @@ export default function Terminal() {
         <span className="tag" title="live data connection">{wsUp ? "live" : "offline"}</span>
       </header>
 
-      <div className="banner">
-        <span>
-          Prototype. Prices are USDC per 1 BTC; one lot is 0.01 BTC. The team maker is labelled; its depth is not organic volume.
-          Settlement: first Pyth BTC/USD tick in [T, T+60 s], fallback at T+5 min, cancel after T+7 days.
-        </span>
-        {sessionActive && (
-          <>
-            <button
-              className="btn small"
-              data-testid="close-session"
-              onClick={revokeSession}
-              disabled={!!busy || revokeInFlight}
-              title={relayOn ? "One signature from your main wallet; Writ pays the gas" : `revokeSession: a transaction from your main wallet; needs ${GAS_ETH}`}
-            >
-              {relayOn ? "Close session" : "Revoke session"}
-            </button>
-            <button className="btn small" onClick={cancelAllOnChain} disabled={!!busy} title={`bumpEpoch: a transaction from your main wallet; needs ${GAS_ETH}`}>
-              Cancel all on-chain
-            </button>
-          </>
-        )}
-        {relayLine}
-      </div>
+      {relayLine && <div className="strip">{relayLine}</div>}
 
-      <main className="main">
-        <section className="panel">
+      <main className="workspace">
+        <div className="left">
+        <div className="market">
+        <section className="panel chain-panel">
           <div className="chain-head">
             <div>
               <div className="eyebrow">BTC price now</div>
@@ -1851,23 +1866,24 @@ export default function Terminal() {
                   </button>
                 ))}
               </div>
+              {expiry && <div className="dim small">Trading stops {fmtTime(expiry - 60)} · expiry {fmtTime(expiry)}</div>}
             </div>
           </div>
           <div className="scroll">
             <table className="chain">
               <thead>
                 <tr className="sides">
-                  <th colSpan={5} className="side-calls">
+                  <th colSpan={sideCols} className="side-calls">
                     Calls <span>pay if BTC ends above the strike</span>
                   </th>
                   <th className="strike" />
-                  <th colSpan={5} className="side-puts">
+                  <th colSpan={sideCols} className="side-puts">
                     Puts <span>pay if BTC ends below the strike</span>
                   </th>
                 </tr>
                 <tr>
-                  <th>IV</th>
-                  <th>Δ</th>
+                  {!noIv && <th>IV</th>}
+                  {!noDelta && <th>Δ</th>}
                   <th>Mark</th>
                   <th>Bid</th>
                   <th>Ask</th>
@@ -1875,8 +1891,8 @@ export default function Terminal() {
                   <th>Bid</th>
                   <th>Ask</th>
                   <th>Mark</th>
-                  <th>Δ</th>
-                  <th>IV</th>
+                  {!noDelta && <th>Δ</th>}
+                  {!noIv && <th>IV</th>}
                 </tr>
               </thead>
               <tbody>
@@ -1901,8 +1917,8 @@ export default function Terminal() {
                   const px = (v: number | null | undefined) => (v != null ? usd(v, 0) : "—");
                   const row = (
                     <tr key={r.strike}>
-                      {cell(r.call, c?.iv ? `${(c.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selCall, itmCall)}
-                      {cell(r.call, c?.delta?.toFixed(2) ?? "—", "dim", "delta", selCall, itmCall)}
+                      {!noIv && cell(r.call, c?.iv ? `${(c.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selCall, itmCall)}
+                      {!noDelta && cell(r.call, c?.delta?.toFixed(2) ?? "—", "dim", "delta", selCall, itmCall)}
                       {cell(r.call, px(c?.mark_price), "mark", "mark", selCall, itmCall)}
                       {cell(r.call, px(c?.best_bid_price), "bid", "bid", selCall, itmCall)}
                       {cell(r.call, px(c?.best_ask_price), "ask edge", "ask", selCall, itmCall)}
@@ -1912,14 +1928,14 @@ export default function Terminal() {
                       {cell(r.put, px(pu?.best_bid_price), "bid edge", "bid", selPut, itmPut)}
                       {cell(r.put, px(pu?.best_ask_price), "ask", "ask", selPut, itmPut)}
                       {cell(r.put, px(pu?.mark_price), "mark", "mark", selPut, itmPut)}
-                      {cell(r.put, pu?.delta?.toFixed(2) ?? "—", "dim", "delta", selPut, itmPut)}
-                      {cell(r.put, pu?.iv ? `${(pu.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selPut, itmPut)}
+                      {!noDelta && cell(r.put, pu?.delta?.toFixed(2) ?? "—", "dim", "delta", selPut, itmPut)}
+                      {!noIv && cell(r.put, pu?.iv ? `${(pu.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selPut, itmPut)}
                     </tr>
                   );
                   const marker =
                     spotPx != null && idx === spotRow ? (
                       <tr key="spot" className="spot-row" data-testid="chain-spot">
-                        <td colSpan={11}>
+                        <td colSpan={sideCols * 2 + 1}>
                           <span className="num">BTC now ${usd(spotPx, 0)}</span>
                         </td>
                       </tr>
@@ -1927,7 +1943,7 @@ export default function Terminal() {
                   const tail =
                     spotPx != null && idx === chainRows.length - 1 && spotRow === chainRows.length ? (
                       <tr key="spot" className="spot-row" data-testid="chain-spot">
-                        <td colSpan={11}>
+                        <td colSpan={sideCols * 2 + 1}>
                           <span className="num">BTC now ${usd(spotPx, 0)}</span>
                         </td>
                       </tr>
@@ -1938,19 +1954,13 @@ export default function Terminal() {
             </table>
             {expiry && (
               <div className="chain-note">
-                <div>
-                  Prices are tUSDC per 1 BTC. One lot is 0.01 BTC, so a price of 800 costs 8.00 tUSDC per lot. Click a call or a put to open it in the ticket.
-                </div>
-                <div className="dim">
-                  Trading stops {fmtTime(expiry - 60)}, expiry {fmtExpiryFull(expiry)}. Mark is a model estimate (Black-Scholes, r = 0) · IV source{" "}
-                  {tickers[chainRows[0]?.call?.instrument_name ?? ""]?.iv_source ?? "—"}.
-                </div>
+                Prices in tUSDC per 1 BTC · 1 lot = 0.01 BTC, so 800 costs 8.00 tUSDC · click a call or a put to trade it
               </div>
             )}
           </div>
         </section>
 
-        <section className="panel">
+        <section className="panel book-panel">
           <h3>
             Order book{" "}
             <span className="h3-title" data-testid="book-instrument" title={selected ?? undefined}>
@@ -1958,7 +1968,8 @@ export default function Terminal() {
             </span>
           </h3>
           {selected ? (
-            <div className="scroll">
+            <div className="fill">
+            <div className="fill-inner">
               <table>
                 <thead>
                   <tr>
@@ -1977,7 +1988,7 @@ export default function Terminal() {
                       <td className="l dim" style={wrap}>{teamLabel(lv)}</td>
                     </tr>
                   ))}
-                  <tr>
+                  <tr ref={spreadRow}>
                     <td colSpan={4} className="spread num">
                       {book.asks[0] && book.bids[0] ? `spread ${book.asks[0].price - book.bids[0].price}` : "no two-sided market"} · mark{" "}
                       {tk?.mark_price != null ? usd(tk.mark_price) : "—"} ({tk?.mark_status ?? "—"})
@@ -2015,6 +2026,7 @@ export default function Terminal() {
                 </tbody>
               </table>
             </div>
+            </div>
           ) : (
             <div className="empty" data-testid="book-empty">
               {!instruments.length
@@ -2030,6 +2042,239 @@ export default function Terminal() {
           )}
         </section>
 
+        </div>
+        <section className="panel account">
+          <div className="account-bar">
+            <div className="tabs">
+              {(["positions", "open", "history", "trades", "balance"] as const).map((t) => (
+                <button key={t} className={tab === t ? "on" : ""} data-testid={`tab-${t}`} onClick={() => setTab(t)}>
+                  {{
+                    positions: accountLoaded ? `Positions (${positions.filter((x) => x.amount_lots !== 0 && x.series_state === "open").length})` : "Positions",
+                    open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders",
+                    history: "Order history",
+                    trades: "Trades",
+                    balance: "Balance",
+                  }[t]}
+                </button>
+              ))}
+            </div>
+            {sessionActive && (
+              <div className="session-tools">
+                <button
+                  className="btn small"
+                  data-testid="close-session"
+                  onClick={revokeSession}
+                  disabled={!!busy || revokeInFlight}
+                  title={relayOn ? "One signature from your main wallet; Writ pays the gas" : `revokeSession: a transaction from your main wallet; needs ${GAS_ETH}`}
+                >
+                  {relayOn ? "Close session" : "Revoke session"}
+                </button>
+                <button className="btn small" onClick={cancelAllOnChain} disabled={!!busy} title={`bumpEpoch: a transaction from your main wallet; needs ${GAS_ETH}`}>
+                  Cancel all on-chain
+                </button>
+              </div>
+            )}
+          </div>
+          <div className="scroll">
+            {tab === "positions" && (
+              <table>
+                <thead>
+                  <tr>
+                    <th className="l">Contract</th>
+                    <th>Size BTC</th>
+                    <th>Avg price</th>
+                    <th>Mark</th>
+                    <th>Unrealized P&L (est.)</th>
+                    <th>Realized P&L</th>
+                    <th>Locked</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {positions.map((ps) => (
+                    <tr key={ps.instrument_name}>
+                      <td className="l" title={ps.instrument_name}>{nameOf(ps.instrument_name)}</td>
+                      <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
+                      <td className="num">{ps.average_price ?? "—"}</td>
+                      <td className="num">{ps.mark_price ?? "—"}</td>
+                      <td className={`num ${(ps.unrealized_pnl ?? 0) >= 0 ? "pos" : "neg"}`}>{ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
+                      <td className={`num ${ps.realized_pnl >= 0 ? "pos" : "neg"}`}>{usd(ps.realized_pnl)}</td>
+                      <td className="num">{usd(Number(ps.collateral_locked))}</td>
+                      <td>
+                        {ps.amount_lots !== 0 && ps.series_state === "open" && (
+                          <>
+                            <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
+                              Close
+                            </button>{" "}
+                            {(ps.mark_status !== "ok" || closeBlocked[ps.instrument_name]) && (
+                              <button className="btn small link" data-testid={`manual-exit-${ps.instrument_name}`} onClick={() => void openManualExit(ps)}>
+                                Manual exit
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                  {positions.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="empty" data-testid="positions-empty">
+                        {emptyText("positions")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+            {tab === "open" && (
+              <table>
+                <thead>
+                  <tr>
+                    <th className="l">Contract</th>
+                    <th>Side</th>
+                    <th>Limit</th>
+                    <th>Size BTC</th>
+                    <th>Filled</th>
+                    <th>Pending</th>
+                    <th>TIF</th>
+                    <th>Signed by</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {openOrders.map((o) => (
+                    <tr key={o.order_id}>
+                      <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
+                      <td className={o.direction === "buy" ? "bid" : "ask"}>{o.direction}</td>
+                      <td className="num">{o.limit_price}</td>
+                      <td className="num">{btc(o.amount_lots)}</td>
+                      <td className="num">{btc(o.filled_lots)}</td>
+                      <td className="num">{btc(o.pending_lots)}</td>
+                      <td>{o.time_in_force}</td>
+                      <td>{o.signed_by}</td>
+                      <td>
+                        <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy}>
+                          Cancel
+                        </button>{" "}
+                        <button
+                          className="btn small link"
+                          onClick={() => cancelOnChain(o.nonce)}
+                          disabled={!!busy}
+                          title={`cancelOrders: a transaction from your main wallet; needs ${GAS_ETH}. Cancel needs no gas.`}
+                        >
+                          Cancel on-chain
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                  {openOrders.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="empty" data-testid="open-empty">
+                        {emptyText("open orders")}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            )}
+            {tab === "history" && (
+              <table>
+                <thead>
+                  <tr>
+                    <th className="l">Time</th>
+                    <th className="l">Contract</th>
+                    <th>Side</th>
+                    <th>Limit</th>
+                    <th>Size BTC</th>
+                    <th>Filled</th>
+                    <th>Status</th>
+                    <th className="l">Reason</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {orders.map((o) => (
+                    <tr key={o.order_id}>
+                      <td className="l num dim">{new Date(o.creation_timestamp).toISOString().slice(11, 19)}</td>
+                      <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
+                      <td className={o.direction === "buy" ? "bid" : "ask"}>
+                        {o.direction}
+                        {o.reduce_only ? " · RO" : ""}
+                      </td>
+                      <td className="num">{o.limit_price}</td>
+                      <td className="num">{btc(o.amount_lots)}</td>
+                      <td className="num">{btc(o.filled_lots)}</td>
+                      <td data-testid={`status-${o.nonce}`}>{o.order_status}</td>
+                      <td className="l dim">{o.cancel_reason ?? ""}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {tab === "trades" && (
+              <table>
+                <thead>
+                  <tr>
+                    <th className="l">Time</th>
+                    <th className="l">Contract</th>
+                    <th>Side</th>
+                    <th>Price</th>
+                    <th>Size BTC</th>
+                    <th>Role</th>
+                    <th className="l">Counterparty</th>
+                    <th>Status</th>
+                    <th className="l">Transaction</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {myTrades.map((t, i) => (
+                    <tr key={`${t.fill_id}-${i}`}>
+                      <td className="l num dim">{new Date(t.timestamp).toISOString().slice(11, 19)}</td>
+                      <td className="l" title={t.instrument_name}>{nameOf(t.instrument_name)}</td>
+                      <td className={t.direction === "buy" ? "bid" : "ask"}>{t.direction}</td>
+                      <td className="num">{t.price}</td>
+                      <td className="num">{btc(t.lots)}</td>
+                      <td>{t.liquidity}</td>
+                      <td className="l dim">{teamFlag(t.counterparty_team_maker)}</td>
+                      <td>{t.status}</td>
+                      <td className="l num">
+                        {t.tx_hash ? cfg.local ? short(t.tx_hash) : <a href={`${cfg.explorer}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)}</a> : "pending"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            {tab === "balance" && balance && (
+              <div style={{ padding: 12, maxWidth: 520 }}>
+                <div className="kv">
+                  <span>Spendable (free)</span>
+                  <span className="num">{usd(Number(balance.free))}</span>
+                </div>
+                <div className="kv">
+                  <span>Reserved for open orders</span>
+                  <span className="num">{usd(Number(balance.reserve))}</span>
+                </div>
+                <div className="kv">
+                  <span>Locked as short collateral</span>
+                  <span className="num">{usd(Number(balance.locked))}</span>
+                </div>
+                <div className="kv">
+                  <span>Processing (settled series not yet credited)</span>
+                  <span className="num">{usd(Number(balance.pending_credit) + Number(balance.pending_release))}</span>
+                </div>
+                <div className="kv">
+                  <span>Clearing balance</span>
+                  <span className="num">{usd(Number(balance.balance))}</span>
+                </div>
+                <div className="dim" style={{ marginTop: 8 }}>
+                  Faucet and test subsidies are not trading profit. Test USDC has no value, and this test economy is not a mainnet risk engine.
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+        </div>
+
         <section className="panel ticket-panel">
           <h3>Ticket</h3>
           <div className="scroll">
@@ -2043,6 +2288,11 @@ export default function Terminal() {
                     {inst.option_type === "call" ? "Pays if BTC ends above" : "Pays if BTC ends below"} ${inst.strike.toLocaleString("en-US")} at expiry ·{" "}
                     {fmtExpiryFull(inst.expiry)}
                   </div>
+                  {inst.label && (
+                    <span className="tag series-tag" data-testid="series-label">
+                      {inst.label}
+                    </span>
+                  )}
                 </div>
                 <div className="seg">
                   <button className={`buy ${side === "buy" ? "on" : ""}`} data-testid="side-buy" onClick={() => setSide("buy")}>
@@ -2201,6 +2451,10 @@ export default function Terminal() {
                     <span className="num">{inst.instrument_name}</span>
                   </div>
                   <div className="kv">
+                    <span>Series type</span>
+                    <span>{inst.label}</span>
+                  </div>
+                  <div className="kv">
                     <span>Series id</span>
                     <span className="num">{inst.series_id}</span>
                   </div>
@@ -2253,6 +2507,10 @@ export default function Terminal() {
                     {inst.fallback_recorded && inst.state === "open" && <> · fallback price recorded (used only if no normal price by T+7 days)</>}
                     {inst.state === "cancelled" && <> · no price by the deadline: collateral released, no payoff</>}.
                   </div>
+                  <div className="dim small" data-testid="preview-notes">
+                    Marks are a model estimate (Black-Scholes, r = 0). Prototype on the GIWA Sepolia testnet with test USDC; the team maker is labelled
+                    in the book, and its depth is not organic volume.
+                  </div>
                 </details>
               </div>
             ) : (
@@ -2266,213 +2524,6 @@ export default function Terminal() {
           </div>
         </section>
       </main>
-
-      <section className="bottom">
-        <div className="tabs">
-          {(["positions", "open", "history", "trades", "balance"] as const).map((t) => (
-            <button key={t} className={tab === t ? "on" : ""} data-testid={`tab-${t}`} onClick={() => setTab(t)}>
-              {{ positions: "Positions", open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders", history: "Order history", trades: "Trades", balance: "Balance" }[t]}
-            </button>
-          ))}
-        </div>
-        <div className="scroll">
-          {tab === "positions" && (
-            <table>
-              <thead>
-                <tr>
-                  <th className="l">Contract</th>
-                  <th>Size BTC</th>
-                  <th>Avg price</th>
-                  <th>Mark</th>
-                  <th>Unrealized P&L (est.)</th>
-                  <th>Realized P&L</th>
-                  <th>Locked</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {positions.map((ps) => (
-                  <tr key={ps.instrument_name}>
-                    <td className="l" title={ps.instrument_name}>{nameOf(ps.instrument_name)}</td>
-                    <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
-                    <td className="num">{ps.average_price ?? "—"}</td>
-                    <td className="num">{ps.mark_price ?? "—"}</td>
-                    <td className={`num ${(ps.unrealized_pnl ?? 0) >= 0 ? "pos" : "neg"}`}>{ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
-                    <td className={`num ${ps.realized_pnl >= 0 ? "pos" : "neg"}`}>{usd(ps.realized_pnl)}</td>
-                    <td className="num">{usd(Number(ps.collateral_locked))}</td>
-                    <td>
-                      {ps.amount_lots !== 0 && ps.series_state === "open" && (
-                        <>
-                          <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
-                            Close
-                          </button>{" "}
-                          {(ps.mark_status !== "ok" || closeBlocked[ps.instrument_name]) && (
-                            <button className="btn small link" data-testid={`manual-exit-${ps.instrument_name}`} onClick={() => void openManualExit(ps)}>
-                              Manual exit
-                            </button>
-                          )}
-                        </>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-                {positions.length === 0 && (
-                  <tr>
-                    <td colSpan={8} className="empty" data-testid="positions-empty">
-                      {emptyText("positions")}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-          {tab === "open" && (
-            <table>
-              <thead>
-                <tr>
-                  <th className="l">Contract</th>
-                  <th>Side</th>
-                  <th>Limit</th>
-                  <th>Size BTC</th>
-                  <th>Filled</th>
-                  <th>Pending</th>
-                  <th>TIF</th>
-                  <th>Signed by</th>
-                  <th />
-                </tr>
-              </thead>
-              <tbody>
-                {openOrders.map((o) => (
-                  <tr key={o.order_id}>
-                    <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
-                    <td className={o.direction === "buy" ? "bid" : "ask"}>{o.direction}</td>
-                    <td className="num">{o.limit_price}</td>
-                    <td className="num">{btc(o.amount_lots)}</td>
-                    <td className="num">{btc(o.filled_lots)}</td>
-                    <td className="num">{btc(o.pending_lots)}</td>
-                    <td>{o.time_in_force}</td>
-                    <td>{o.signed_by}</td>
-                    <td>
-                      <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy}>
-                        Cancel
-                      </button>{" "}
-                      <button
-                        className="btn small link"
-                        onClick={() => cancelOnChain(o.nonce)}
-                        disabled={!!busy}
-                        title={`cancelOrders: a transaction from your main wallet; needs ${GAS_ETH}. Cancel needs no gas.`}
-                      >
-                        Cancel on-chain
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-                {openOrders.length === 0 && (
-                  <tr>
-                    <td colSpan={9} className="empty" data-testid="open-empty">
-                      {emptyText("open orders")}
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-          {tab === "history" && (
-            <table>
-              <thead>
-                <tr>
-                  <th className="l">Time</th>
-                  <th className="l">Contract</th>
-                  <th>Side</th>
-                  <th>Limit</th>
-                  <th>Size BTC</th>
-                  <th>Filled</th>
-                  <th>Status</th>
-                  <th className="l">Reason</th>
-                </tr>
-              </thead>
-              <tbody>
-                {orders.map((o) => (
-                  <tr key={o.order_id}>
-                    <td className="l num dim">{new Date(o.creation_timestamp).toISOString().slice(11, 19)}</td>
-                    <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
-                    <td className={o.direction === "buy" ? "bid" : "ask"}>
-                      {o.direction}
-                      {o.reduce_only ? " · RO" : ""}
-                    </td>
-                    <td className="num">{o.limit_price}</td>
-                    <td className="num">{btc(o.amount_lots)}</td>
-                    <td className="num">{btc(o.filled_lots)}</td>
-                    <td data-testid={`status-${o.nonce}`}>{o.order_status}</td>
-                    <td className="l dim">{o.cancel_reason ?? ""}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {tab === "trades" && (
-            <table>
-              <thead>
-                <tr>
-                  <th className="l">Time</th>
-                  <th className="l">Contract</th>
-                  <th>Side</th>
-                  <th>Price</th>
-                  <th>Size BTC</th>
-                  <th>Role</th>
-                  <th className="l">Counterparty</th>
-                  <th>Status</th>
-                  <th className="l">Transaction</th>
-                </tr>
-              </thead>
-              <tbody>
-                {myTrades.map((t, i) => (
-                  <tr key={`${t.fill_id}-${i}`}>
-                    <td className="l num dim">{new Date(t.timestamp).toISOString().slice(11, 19)}</td>
-                    <td className="l" title={t.instrument_name}>{nameOf(t.instrument_name)}</td>
-                    <td className={t.direction === "buy" ? "bid" : "ask"}>{t.direction}</td>
-                    <td className="num">{t.price}</td>
-                    <td className="num">{btc(t.lots)}</td>
-                    <td>{t.liquidity}</td>
-                    <td className="l dim">{teamFlag(t.counterparty_team_maker)}</td>
-                    <td>{t.status}</td>
-                    <td className="l num">
-                      {t.tx_hash ? cfg.local ? short(t.tx_hash) : <a href={`${cfg.explorer}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)}</a> : "pending"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
-          {tab === "balance" && balance && (
-            <div style={{ padding: 12, maxWidth: 520 }}>
-              <div className="kv">
-                <span>Spendable (free)</span>
-                <span className="num">{usd(Number(balance.free))}</span>
-              </div>
-              <div className="kv">
-                <span>Reserved for open orders</span>
-                <span className="num">{usd(Number(balance.reserve))}</span>
-              </div>
-              <div className="kv">
-                <span>Locked as short collateral</span>
-                <span className="num">{usd(Number(balance.locked))}</span>
-              </div>
-              <div className="kv">
-                <span>Processing (settled series not yet credited)</span>
-                <span className="num">{usd(Number(balance.pending_credit) + Number(balance.pending_release))}</span>
-              </div>
-              <div className="kv">
-                <span>Clearing balance</span>
-                <span className="num">{usd(Number(balance.balance))}</span>
-              </div>
-              <div className="dim" style={{ marginTop: 8 }}>
-                Faucet and test subsidies are not trading profit. Test USDC has no value, and this test economy is not a mainnet risk engine.
-              </div>
-            </div>
-          )}
-        </div>
-      </section>
 
       {wallet.prompt && (
         <div className="overlay">
