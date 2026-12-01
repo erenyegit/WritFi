@@ -32,6 +32,7 @@ import {
   TEST_MESSAGE,
   decide,
   isWeeklyFixing,
+  findToken,
   main,
   openGroups,
   parseExpiry,
@@ -1072,7 +1073,7 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
   const WRITER = "0x00000000000000000000000000000000000000dd";
   const TX_KEEPER = `0x${"ab".repeat(32)}` as Hex;
   const TX_WRITER = `0x${"cd".repeat(32)}` as Hex;
-  const TG_TOKEN = "7777777:TELEGRAM-TOKEN-do-not-print";
+  const TG_TOKEN = "7777777:TELEGRAM-TOKEN-do-not-print-0123456";
   let expiry = 0;
   const env = (over: Record<string, string> = {}) => ({
     ALERT_RPC_URL: rpc.url,
@@ -1225,11 +1226,10 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
   test("--telegram-chats lists the chats the bot has seen and never prints the token", async () => {
     const updates = { ok: true, result: [{ update_id: 1, message: { chat: { id: -1001234567890, type: "supergroup", title: "Writ Ops" }, text: "/start@writ_ops_bot" } }] };
     const tg = await serve((req, _body, res) => {
-      res.writeHead(200, { "content-type": "application/json" });
-      if (req.url === `/bot${TG_TOKEN}/getMe`) return res.end(JSON.stringify({ ok: true, result: { username: "writ_ops_bot" } }));
-      if (req.url === `/bot${TG_TOKEN}/getUpdates`) return res.end(JSON.stringify(updates));
-      res.writeHead(404);
-      res.end(JSON.stringify({ ok: false, description: "Not Found" }));
+      const body =
+        req.url === `/bot${TG_TOKEN}/getMe` ? { ok: true, result: { username: "writ_ops_bot" } } : req.url === `/bot${TG_TOKEN}/getUpdates` ? updates : null;
+      res.writeHead(body ? 200 : 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(body ?? { ok: false, description: "Not Found" }));
     });
     const r = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: TG_TOKEN, ALERT_TELEGRAM_API_URL: tg });
     assert.equal(r.code, 0, r.stderr);
@@ -1268,5 +1268,11 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
     assert.match(none.stdout, /no chats yet\. In the group, send \/start@writ_ops_bot/);
     const badToken = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: "not-a-token", ALERT_TELEGRAM_API_URL: tg });
     assert.equal(badToken.code, 2);
+    assert.match(badToken.stderr, /no bot token in what arrived \(11 characters\)/);
+    // A whole copied line, with the invisible marks a chat app adds, still works.
+    updates.result = [{ update_id: 5, message: { chat: { id: -1001234567890, type: "supergroup", title: "Writ Ops" }, text: "hi" } }] as any;
+    const copied = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: `Token: \u2066${TG_TOKEN.replace("7777777", "77777770")}\u2069 thanks\n`, ALERT_TELEGRAM_API_URL: tg });
+    assert.equal(copied.code, 1, "a different token reaches the API (the stand-in answers 404)");
+    assert.doesNotMatch(copied.stdout + copied.stderr, /TELEGRAM-TOKEN|77777770/);
   });
 });

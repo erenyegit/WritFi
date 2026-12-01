@@ -1146,23 +1146,39 @@ async function askHidden(prompt: string): Promise<string> {
 }
 
 /**
+ * The bot token inside a pasted or copied text: digits, a colon, then the
+ * secret part. Invisible formatting characters that chat apps add on copy are
+ * dropped first, so a whole copied message line works too. null when none.
+ */
+export function findToken(raw: string): string | null {
+  const clean = String(raw).replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, "");
+  const m = clean.match(/(?<!\d)\d{5,}:[A-Za-z0-9_-]{30,}/);
+  return m ? m[0] : null;
+}
+
+/**
  * The chats the bot has seen lately (Telegram keeps updates for 24 h), to find
  * ALERT_TELEGRAM_CHAT_ID. Sends nothing; prints the chat ids, never the token.
  */
 export async function telegramChats(env: Record<string, string | undefined>, ask: (prompt: string) => Promise<string>): Promise<number> {
-  let token = env.ALERT_TELEGRAM_BOT_TOKEN ?? "";
+  let raw = env.ALERT_TELEGRAM_BOT_TOKEN ?? "";
   try {
-    if (!token) token = await ask("Telegram bot token (not shown as you type or paste): ");
+    if (!raw.trim()) raw = await ask("Telegram bot token (not shown as you type or paste): ");
   } catch (err) {
     console.error(`earn-alert: ${err instanceof ConfigError ? err.message : why(err)}`);
     return 2;
   }
-  const secrets = secretValues({ ALERT_TELEGRAM_BOT_TOKEN: token });
-  const say = (s: string) => console.log(redact(s, secrets));
-  if (!/^\d+:[\w-]{20,}$/.test(token)) {
-    console.error("earn-alert: that does not look like a bot token (digits, a colon, then letters)");
+  const token = findToken(raw);
+  if (!token) {
+    console.error(
+      raw.trim()
+        ? `earn-alert: no bot token in what arrived (${raw.trim().length} characters). A token is digits, a colon, then about 35 letters, digits, - or _.`
+        : "earn-alert: nothing arrived: paste the token (Cmd+V), then press Enter",
+    );
     return 2;
   }
+  const secrets = secretValues({ ALERT_TELEGRAM_BOT_TOKEN: token });
+  const say = (s: string) => console.log(redact(s, secrets));
   const api = (env.ALERT_TELEGRAM_API_URL || TELEGRAM_API).replace(/\/$/, "");
   const call = async (method: string) => {
     const r = await fetch(`${api}/bot${token}/${method}`, { signal: AbortSignal.timeout(10_000) });
