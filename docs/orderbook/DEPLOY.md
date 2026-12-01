@@ -545,6 +545,113 @@ page with the four preview transactions of 30 Nov 2026 and one line each on
 what they prove. It is prerendered at build time and reads neither the chain
 nor the env, so a change of config cannot change it.
 
+## Earn late-settlement alert
+
+`matcher/scripts/earn-settlement-alert.ts` runs as a scheduled task in the
+matcher container. Each run is one check. It counts the Earn positions (the
+desk's core, WritOptions v2 `0xca0470B69c5fb9f28C64d65228f3e4879b85b4F2`)
+that are still Open `ALERT_AFTER_MIN` after their expiry, grouped by expiry,
+and posts to the team's chat:
+- when an expiry first has positions waiting that long, for example
+  `Writ Earn: 37 positions of the 2026-12-04 08:00 UTC fixing are still unsettled 12 min after expiry. Keeper 0xFCCF… 0.0094 ETH · Pyth ok. https://writ.fi/api/health`;
+- again when the count rises, or falls by a quarter or more since the last
+  message (the keeper working through a batch does not post every minute);
+- about every `ALERT_REPEAT_MIN` while positions are still waiting, with the
+  current count;
+- once when none is left ("resolved");
+- when the chain cannot be read for `ALERT_AFTER_MIN` in a row (nothing is
+  being watched then), and once when it can be read again.
+
+For the Friday 4 Dec 08:00 UTC fixing (11:00 Istanbul), the first possible
+alert is at 08:10 UTC (11:10). Do not rely on the alert alone that day: at
+08:10 UTC, open the task's log in Coolify and check that the last line is a
+minute old and says `overdue: none` or names the fixing.
+
+The script reads the chain only. It sends no transaction and needs no key.
+The count comes from the chain alone. `/api/health` only adds the keeper's ETH
+and the Pyth status to a message, and it is called only on runs that send.
+The script never prints a webhook URL, bot token, chat id or heartbeat URL.
+
+| Env (on the matcher app) | Value |
+| --- | --- |
+| `ALERT_WEBHOOK_KIND` | `discord`, `slack` or `telegram` |
+| `ALERT_WEBHOOK_URL` | secret; Discord or Slack incoming webhook URL |
+| `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Telegram only; the token is a secret |
+| `ALERT_AFTER_MIN` | optional, default `10` |
+| `ALERT_REPEAT_MIN` | optional, default `15` |
+| `ALERT_STATE_FILE` | optional, default `/data/earn-alert-state.json`; must be on the volume. Without it, a redeploy forgets what was sent, and every expiry still overdue is alerted once more. |
+| `ALERT_RPC_URL` | optional; default `RPC_URL`, else `https://sepolia-rpc.giwa.io` |
+| `ALERT_HEALTH_URL` | optional; default `https://writ.fi/api/health`, `off` to skip it |
+| `EARN_CORE_ADDRESS` | optional; default the address above (`web/lib/deployments.ts`) |
+| `ALERT_HEARTBEAT_URL` | optional, secret; called (GET) after every check that read the chain. Point it at a dead-man switch (a monitor that warns when the calls stop), so a task that stopped running is noticed too. A failed call is logged and changes nothing else. |
+
+The script must be in the image Coolify builds, which comes from the pushed
+`orderbook-v1` branch. So, in order:
+1. Commit and push `matcher/scripts/earn-settlement-alert.ts` (with its test).
+2. Set the env above on the matcher app.
+3. Redeploy the matcher, so that its image has the script and its container
+   has the env. Do this well before Friday 08:00 UTC, never between 07:30 and
+   08:30 UTC that day, and not near an orderbook series' T or T + 5 min.
+4. Add the scheduled task below and run the tests under "Testing".
+
+Coolify scheduled task (matcher app → Scheduled Tasks → Add):
+- name `earn-settlement-alert`;
+- command `node /app/matcher/scripts/earn-settlement-alert.ts`;
+- frequency `* * * * *`;
+- container name empty (the matcher is one container);
+- timeout, if the form asks, `120` seconds.
+
+Exit codes:
+- 0: checked; sent or nothing to send. A chain read that failed also exits 0:
+  the failure is recorded in the state, and once reads have failed for
+  `ALERT_AFTER_MIN` minutes in a row it becomes its own message. One slow RPC answer does not
+  mark the run as failed.
+- 1: a send failed, or the state could not be saved after a send. Coolify
+  marks the run as failed. After a failed send the state is left as it was,
+  so the next minute sends again. With `--dry-run`, a failed read is also 1.
+- 2: configuration. A webhook env is missing, or the state file's directory
+  does not exist.
+
+If Coolify's own notifications are set up, turn on its scheduled task failure
+notice too. A lock next to the state file stops a slow run from overlapping
+the next minute's.
+
+Getting a webhook:
+- **Discord:** Server Settings → Integrations → Webhooks → New Webhook. Pick
+  the channel and copy the webhook URL. The message never pings
+  `@everyone` or a role.
+- **Slack:** create an app at api.slack.com/apps. Turn on Incoming
+  Webhooks, then "Add New Webhook to Workspace". Pick the channel and copy the
+  URL.
+- **Telegram:** create a bot with `@BotFather` (`/newbot`), which gives the
+  token, and add the bot to the team's group. Then send a command in the group
+  (for example `/start@<bot name>`). In your own browser, open
+  `https://api.telegram.org/bot<token>/getUpdates` and read `chat.id`; a
+  group's id is negative, `-100…`.
+
+Testing, from the matcher container's terminal in Coolify:
+1. Run `node /app/matcher/scripts/earn-settlement-alert.ts --dry-run`. It
+   reads the chain and the saved state and prints what a run would send. It
+   sends nothing and writes nothing, and it needs no webhook env. On 1 Dec
+   2026 it printed:
+   ```
+   earn-alert: block 42794701 · 907 of 907 positions read (ids 1-907) · overdue: none
+   earn-alert: --dry-run: nothing to send
+   ```
+   When something is overdue, it prints `--dry-run: would send via …`
+   followed by the message.
+2. Once the webhook env is set, run
+   `node /app/matcher/scripts/earn-settlement-alert.ts --send-test`. It posts
+   one example message to the channel (a real message) and touches no state.
+3. After the task is saved, its log has one line a minute, in the form
+   `earn-alert: block … · … of … positions read (ids …) · overdue: none`.
+   A check reads from the lowest position id that was still Open at the
+   previous check. Settled is final, so nothing below that id can be Open.
+
+`--once` (one check, then exit) is the default. Tests:
+`cd matcher && node --test test/earn-alert.test.ts`. They use local stand-ins
+for the chain and for each webhook kind.
+
 ## Moving the preview to HTTPS
 
 Use your own subdomains: one A record per app, pointing to the server's IP
