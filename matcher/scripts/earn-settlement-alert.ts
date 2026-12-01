@@ -2,7 +2,7 @@
  * Earn late-settlement alert. Read-only on chain: it never signs or sends a
  * transaction, and needs no key.
  *
- *   node matcher/scripts/earn-settlement-alert.ts [--once] [--dry-run] [--send-test]
+ *   node matcher/scripts/earn-settlement-alert.ts [--once] [--dry-run] [--send-test] [--report <expiry>] [--telegram-chats]
  *
  * Each run is one check (--once is the default), for a scheduled task every
  * minute. It counts the Earn positions (WritOptions v2, the desk's core) that
@@ -12,6 +12,10 @@
  *   - again when its count changes, or about every ALERT_REPEAT_MIN while it
  *     stays the same;
  *   - once more ("resolved") when none of its positions is left Open;
+ *   - for a weekly Friday 08:00 UTC fixing (ALERT_REPORT), once every one of
+ *     its positions is settled, whether or not it was late: how many, who
+ *     settled them (the keeper, their writer, another wallet) and one example
+ *     transaction. This report replaces "resolved" for such a fixing;
  *   - when the chain cannot be read for ALERT_AFTER_MIN minutes in a row (then
  *     nothing is being watched), and once when it can be read again.
  *
@@ -23,7 +27,12 @@
  * not repeat itself. A failed send exits 1 and leaves the state as it was, so
  * the next run sends it again. --dry-run reads the state but never writes it,
  * and prints the message instead of sending it. --send-test sends one example
- * message, to check the webhook, and touches no state.
+ * message, to check the webhook, and touches no state. --report <expiry> (ISO
+ * time or unix seconds) builds the settlement report of that expiry from the
+ * chain and sends it (or prints it with --dry-run), touching no state.
+ * --telegram-chats lists the chats the bot has seen (getUpdates), to find
+ * ALERT_TELEGRAM_CHAT_ID: it takes the token from ALERT_TELEGRAM_BOT_TOKEN or
+ * asks for it without echoing it, and sends nothing.
  *
  * Env (see docs/orderbook/DEPLOY.md, "Earn late-settlement alert"):
  *   ALERT_WEBHOOK_KIND        discord | slack | telegram (not needed for --dry-run)
@@ -35,6 +44,9 @@
  *   ALERT_STATE_FILE          default /data/earn-alert-state.json
  *   ALERT_RPC_URL             default RPC_URL, else the public GIWA Sepolia RPC
  *   ALERT_HEALTH_URL          default https://writ.fi/api/health; "off" to skip it
+ *   ALERT_REPORT              weekly (default: Friday 08:00 UTC fixings) | all | off
+ *   ALERT_KEEPER_ADDRESSES    the keeper's sender(s), comma separated (default the desk keeper)
+ *   ALERT_EXPLORER_URL        default https://sepolia-explorer.giwa.io
  *   EARN_CORE_ADDRESS         default the deployment's core (web/lib/deployments.ts)
  *
  * No webhook URL, token or chat id is ever printed: every line of output goes
@@ -44,7 +56,7 @@ import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, stat
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createPublicClient, http, isAddress, parseAbi, type Address } from "viem";
+import { createPublicClient, decodeEventLog, encodeEventTopics, http, isAddress, parseAbi, type Address, type Hex } from "viem";
 
 import { isRetryableRead } from "../src/chain.ts";
 
@@ -56,12 +68,20 @@ export const PUBLIC_RPC = "https://sepolia-rpc.giwa.io";
 export const HEALTH_URL = "https://writ.fi/api/health";
 export const TELEGRAM_API = "https://api.telegram.org";
 export const DEFAULT_STATE_FILE = "/data/earn-alert-state.json";
+export const EXPLORER = "https://sepolia-explorer.giwa.io";
+/** The desk keeper's sender (web/scripts/expiry-report.mjs): the quote signer's key, the keeper's fallback. */
+export const DESK_KEEPER: Address = "0xFCCFf4324BE8cB6c42eC1a382942E715EdbeA788";
 
 /** The two reads this needs, as in web/lib/abi.generated.ts (a test keeps them equal). */
 export const earnAbi = parseAbi([
   "struct Position { address writer; address maker; bool isPut; uint64 strike; uint64 qty; uint64 expiry; uint128 collateral; uint128 premium; uint64 settlementPrice; bool assigned; uint8 state; }",
   "function nextPositionId() view returns (uint256)",
   "function getPositions(uint256 fromId, uint256 count) view returns (Position[] page)",
+]);
+
+/** Emitted once per position when it settles (web/lib/abi.generated.ts, coreAbi). */
+export const settledEvent = parseAbi([
+  "event OptionSettled(uint256 indexed id, address indexed writer, uint64 settlementPrice, bool assigned, uint128 intrinsicUsdc, bool viaFallback)",
 ]);
 
 /** PositionState.Open in WritOptions. Settled (2) is final: a settled position never reopens. */
@@ -72,6 +92,26 @@ export const PAGE = 200n;
 const SLACK_SEC = 30;
 /** At most this many fixings get a line of their own in one message. */
 const MAX_LINES = 8;
+/** The public RPC answers at most 10,000 blocks per eth_getLogs. */
+const LOG_CHUNK = 10_000n;
+/**
+ * Chain reads of one run (the check and any reports) stop starting after this
+ * long; one already started may take its 10 s timeout. With a send's three
+ * tries the run stays under 2 minutes, well inside the 3-minute stale lock.
+ */
+export const RUN_READ_MS = 55_000;
+/** A report whose reads fail waits for this many runs, then goes out saying so. */
+export const REPORT_TRIES = 5;
+
+/** A run's chain reads ran out of time (RUN_READ_MS). */
+export class OutOfTime extends Error {
+  constructor() {
+    super("out of time for this run");
+  }
+}
+
+/** A weekly Friday 08:00 UTC fixing, as the desk lists them (web/lib/expiry.ts isGridExpiry). */
+export const isWeeklyFixing = (expiry: number) => (expiry - 86_400 - 8 * 3600) % (7 * 86_400) === 0;
 
 // ---------------------------------------------------------------------- types
 
@@ -84,6 +124,37 @@ export interface PositionRow {
 export interface Group {
   expiry: number;
   count: number;
+}
+
+/** Every Open position of one expiry, due or not, and the lowest id among them. */
+export interface OpenGroup extends Group {
+  minId: bigint;
+}
+
+/** A fixing to report once all of it is settled; see decide. */
+export interface WatchState {
+  /** The lowest id seen Open for it. Positions settle only after their expiry, so every one of them is at or above it. */
+  minId: string;
+  open: number;
+  /** Runs whose report could not be read so far. */
+  reportTries?: number;
+}
+
+export type ReportScope = "weekly" | "all" | "off";
+
+/** Who settled the positions of one expiry, read from the chain when its report is due. */
+export interface SettlementReport {
+  total: number;
+  open: number;
+  keeper: number;
+  writer: number;
+  other: number;
+  fallback: number;
+  /** Settled, but its OptionSettled log was not found. */
+  unknown: number;
+  exampleTx: string | null;
+  /** When the last of them settled (unix seconds), if its log was found. */
+  lastAt: number | null;
 }
 
 export interface ExpiryState {
@@ -115,11 +186,13 @@ export interface AlertState {
   scanFrom: string | null;
   /** Expiries alerted and not yet resolved, by unix seconds. */
   expiries: Record<string, ExpiryState>;
+  /** Fixings in ALERT_REPORT's scope that still had Open positions at the last check. */
+  watch: Record<string, WatchState>;
   failure: FailureState | null;
 }
 
 export type Observation =
-  | { ok: true; core: string; groups: Group[]; scanFrom: bigint; block: bigint; next: bigint; from: bigint; scanned: number }
+  | { ok: true; core: string; groups: Group[]; open?: OpenGroup[]; scanFrom: bigint; block: bigint; next: bigint; from: bigint; scanned: number }
   | { ok: false; core: string; error: string };
 
 export type AlertEvent =
@@ -127,6 +200,16 @@ export type AlertEvent =
   | { kind: "changed"; expiry: number; count: number; was: number; age: number }
   | { kind: "repeat"; expiry: number; count: number; age: number }
   | { kind: "resolved"; expiry: number; firstCount: number; age: number }
+  | {
+      kind: "report";
+      expiry: number;
+      age: number;
+      minId: string;
+      /** The count of the first late alert, when there was one. */
+      firstCount: number | null;
+      /** Filled in by main before the message is written. */
+      report?: SettlementReport | { error: string };
+    }
   | { kind: "check_failing"; since: number; checks: number; error: string; age: number }
   | { kind: "check_restored"; since: number; checks: number; age: number };
 
@@ -147,13 +230,16 @@ export interface Config {
   secrets: string[];
   /** Pinged after each check that read the chain; null when unset. */
   heartbeatUrl?: string | null;
+  report: ReportScope;
+  keepers: Address[];
+  explorer: string;
 }
 
 export class ConfigError extends Error {}
 
 // ----------------------------------------------------------------- pure logic
 
-export const emptyState = (core: string): AlertState => ({ version: 1, core: core.toLowerCase(), scanFrom: null, expiries: {}, failure: null });
+export const emptyState = (core: string): AlertState => ({ version: 1, core: core.toLowerCase(), scanFrom: null, expiries: {}, watch: {}, failure: null });
 
 /** Open positions whose expiry is at least afterSec in the past, counted by expiry (oldest first). */
 export function overdueGroups(rows: PositionRow[], now: number, afterSec: number): Group[] {
@@ -162,6 +248,21 @@ export function overdueGroups(rows: PositionRow[], now: number, afterSec: number
     if (r.state === OPEN && r.expiry + afterSec <= now) byExpiry.set(r.expiry, (byExpiry.get(r.expiry) ?? 0) + 1);
   }
   return [...byExpiry.entries()].sort(([a], [b]) => a - b).map(([expiry, count]) => ({ expiry, count }));
+}
+
+/** Every Open position by expiry, due or not, with the lowest id of each (oldest expiry first). */
+export function openGroups(rows: PositionRow[]): OpenGroup[] {
+  const by = new Map<number, OpenGroup>();
+  for (const r of rows) {
+    if (r.state !== OPEN) continue;
+    const g = by.get(r.expiry);
+    if (!g) by.set(r.expiry, { expiry: r.expiry, count: 1, minId: r.id });
+    else {
+      g.count++;
+      if (r.id < g.minId) g.minId = r.id;
+    }
+  }
+  return [...by.values()].sort((a, b) => a.expiry - b.expiry);
 }
 
 /** Where the next check starts: the lowest Open id read, else `next` (nothing below it can be Open). */
@@ -187,9 +288,16 @@ export function scanStart(state: AlertState, core: string, next: bigint): bigint
  * What to send for one observation, and the state to keep once it is sent.
  * `next` is only written after a successful send (or when nothing is sent).
  */
-export function decide(prev: AlertState, obs: Observation, now: number, cfg: { afterSec: number; repeatSec: number }): { events: AlertEvent[]; next: AlertState } {
+export function decide(
+  prev: AlertState,
+  obs: Observation,
+  now: number,
+  cfg: { afterSec: number; repeatSec: number; report?: ReportScope },
+): { events: AlertEvent[]; next: AlertState } {
   // A state kept for another contract says nothing about this one.
   const base = prev.core === obs.core.toLowerCase() ? prev : emptyState(obs.core);
+  const scope = cfg.report ?? "off";
+  const inScope = (expiry: number) => scope === "all" || (scope === "weekly" && isWeeklyFixing(expiry));
   const events: AlertEvent[] = [];
 
   if (!obs.ok) {
@@ -232,9 +340,32 @@ export function decide(prev: AlertState, obs: Observation, now: number, cfg: { a
       expiries[key] = p;
     }
   }
-  // Alerted before and no longer in the list: every position of it is settled.
+  // Fixings to report once all of them is settled: watched while any position
+  // of them is Open, reported once none is and their expiry has passed.
+  const watch: Record<string, WatchState> = {};
+  const openNow = new Set<string>();
+  for (const g of obs.open ?? []) {
+    const key = String(g.expiry);
+    openNow.add(key);
+    if (!inScope(g.expiry)) continue;
+    const w = base.watch?.[key];
+    // First seen at or after its expiry (a late start, a lost state): some of it
+    // may be settled already, below the lowest Open id, so its report reads from 1.
+    const minId = w ? (BigInt(w.minId) < g.minId ? BigInt(w.minId) : g.minId) : now >= g.expiry ? 1n : g.minId;
+    watch[key] = { minId: String(minId), open: g.count, ...(w?.reportTries ? { reportTries: w.reportTries } : {}) };
+  }
+  const reported = new Set<string>();
+  for (const [key, w] of Object.entries(base.watch ?? {})) {
+    const expiry = Number(key);
+    // Still open, out of scope now, or gone before its expiry: nothing to report.
+    if (openNow.has(key) || !inScope(expiry) || now < expiry) continue;
+    reported.add(key);
+    events.push({ kind: "report", expiry, age: now - expiry, minId: w.minId, firstCount: base.expiries[key]?.firstCount ?? null });
+  }
+  // Alerted before and no longer in the list: every position of it is settled
+  // (said by its report instead, when it has one).
   for (const [key, p] of Object.entries(base.expiries)) {
-    if (!(key in expiries)) events.push({ kind: "resolved", expiry: Number(key), firstCount: p.firstCount, age: now - Number(key) });
+    if (!(key in expiries) && !reported.has(key)) events.push({ kind: "resolved", expiry: Number(key), firstCount: p.firstCount, age: now - Number(key) });
   }
   if (base.failure?.lastSentAt != null) {
     events.push({ kind: "check_restored", since: base.failure.since, checks: base.failure.checks, age: now - base.failure.since });
@@ -243,7 +374,7 @@ export function decide(prev: AlertState, obs: Observation, now: number, cfg: { a
   events.sort((a, b) => order(a) - order(b));
   return {
     events,
-    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), expiries, failure: null },
+    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), expiries, watch, failure: null },
   };
 }
 
@@ -269,6 +400,26 @@ export function fmtAge(sec: number): string {
 const positions = (n: number) => `${n} position${n === 1 ? "" : "s"}`;
 const are = (n: number) => (n === 1 ? "is" : "are");
 
+/** The settlement report of one fixing, as one line. */
+export function reportLine(e: Extract<AlertEvent, { kind: "report" }>, explorer: string): string {
+  const fix = `the ${fmtExpiry(e.expiry)} fixing`;
+  const late = e.firstCount != null ? ` ${e.firstCount} ${e.firstCount === 1 ? "was" : "were"} still unsettled at the first late alert.` : "";
+  const r = e.report;
+  if (!r || "error" in r) {
+    const why = r && "error" in r ? `: ${clip(r.error, 120)}` : "";
+    return `Writ Earn: every position of ${fix} is settled, ${fmtAge(e.age)} after expiry. Who settled them could not be read${why}.${late}`;
+  }
+  if (r.total === 0) return `Writ Earn: ${fix} has no positions left to settle.${late}`;
+  const all = r.open === 0 ? `all ${positions(r.total)}` : `${r.total - r.open} of ${positions(r.total)}`;
+  const when = r.lastAt != null ? `, the last one ${fmtAge(r.lastAt - e.expiry)} after expiry` : "";
+  const by = [`by the keeper ${r.keeper}`, `by their writer ${r.writer}`, `by another wallet ${r.other}`];
+  if (r.fallback) by.push(`at the owner's fallback price ${r.fallback}`);
+  if (r.unknown) by.push(`log not found ${r.unknown}`);
+  const open = r.open ? ` ${positions(r.open)} still open.` : "";
+  const example = r.exampleTx ? ` Example: ${explorer.replace(/\/$/, "")}/tx/${r.exampleTx}` : "";
+  return `Writ Earn: ${all} of ${fix} ${r.open === 0 ? (r.total === 1 ? "is" : "are") : "are"} settled${when}. Settled ${by.join(", ")}.${open}${late}${example}`;
+}
+
 export function eventLine(e: AlertEvent): string {
   switch (e.kind) {
     case "first":
@@ -279,6 +430,8 @@ export function eventLine(e: AlertEvent): string {
       return `Writ Earn: ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} still unsettled ${fmtAge(e.age)} after expiry (unchanged).`;
     case "resolved":
       return `Writ Earn: resolved. Every position of the ${fmtExpiry(e.expiry)} fixing is settled, ${fmtAge(e.age)} after expiry (${e.firstCount} were unsettled at the first alert).`;
+    case "report":
+      return reportLine(e, EXPLORER);
     case "check_failing":
       return `Writ Earn alert: the Earn positions on GIWA Sepolia could not be read for ${fmtAge(e.age)} (${e.checks} failed checks; last error: ${clip(e.error, 120)}). Late settlement is not being watched.`;
     case "check_restored":
@@ -293,9 +446,15 @@ const wantsContext = (e: AlertEvent) => e.kind === "first" || e.kind === "change
  * One message for every event of a run. One event is one line, context
  * appended; several get a line each and the context on a line of its own.
  */
-export function formatMessage(events: AlertEvent[], context: string | null): string {
-  const shown = events.slice(0, MAX_LINES).map(eventLine);
-  const rest = events.slice(MAX_LINES);
+export function formatMessage(events: AlertEvent[], context: string | null, explorer = EXPLORER): string {
+  // A report and every line about a weekly fixing are always shown, first;
+  // only short test expiries beyond MAX_LINES fold into the "more" line.
+  const key = (e: AlertEvent) => (e.kind === "report" || ("expiry" in e && isWeeklyFixing(e.expiry)) ? 0 : 1);
+  const must = events.filter((e) => key(e) === 0);
+  const others = events.filter((e) => key(e) === 1);
+  const room = Math.max(0, MAX_LINES - must.length);
+  const shown = [...must, ...others.slice(0, room)].map((e) => (e.kind === "report" ? reportLine(e, explorer) : eventLine(e)));
+  const rest = others.slice(room);
   if (rest.length) {
     const left = rest.reduce((n, e) => n + ("count" in e ? e.count : 0), 0);
     shown.push(`Writ Earn: and ${rest.length} more fixing${rest.length === 1 ? "" : "s"}${left ? ` with ${positions(left)} unsettled` : ""}.`);
@@ -433,6 +592,10 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
   const core = (env.EARN_CORE_ADDRESS || EARN_CORE) as Address;
   if (!isAddress(core, { strict: false })) throw new ConfigError("EARN_CORE_ADDRESS is not an address");
   const health = env.ALERT_HEALTH_URL ?? HEALTH_URL;
+  const report = (env.ALERT_REPORT || "weekly").trim().toLowerCase();
+  if (report !== "weekly" && report !== "all" && report !== "off") throw new ConfigError("ALERT_REPORT must be weekly, all or off");
+  const keepers = (env.ALERT_KEEPER_ADDRESSES || DESK_KEEPER).split(",").map((a) => a.trim()).filter(Boolean);
+  for (const k of keepers) if (!isAddress(k, { strict: false })) throw new ConfigError("ALERT_KEEPER_ADDRESSES must be 0x addresses, comma separated");
   return {
     target,
     afterSec: number(env, "ALERT_AFTER_MIN", 10, 1, 24 * 60) * 60,
@@ -443,6 +606,9 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
     core,
     secrets,
     heartbeatUrl: env.ALERT_HEARTBEAT_URL ? httpUrl("ALERT_HEARTBEAT_URL", env.ALERT_HEARTBEAT_URL) : null,
+    report,
+    keepers: keepers as Address[],
+    explorer: httpUrl("ALERT_EXPLORER_URL", env.ALERT_EXPLORER_URL || EXPLORER).replace(/\/$/, ""),
   };
 }
 
@@ -468,7 +634,8 @@ export function readState(file: string, core: string): { state: AlertState; warn
   try {
     const s = JSON.parse(readFileSync(file, "utf8"));
     if (s?.version !== 1 || typeof s.core !== "string" || typeof s.expiries !== "object" || s.expiries == null) throw new Error("unknown shape");
-    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, expiries: s.expiries, failure: s.failure ?? null }, warning: null };
+    const watch = typeof s.watch === "object" && s.watch != null ? s.watch : {};
+    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, expiries: s.expiries, watch, failure: s.failure ?? null }, warning: null };
   } catch (err) {
     return { state: emptyState(core), warning: `state file unreadable (${(err as Error).message}); starting from an empty state` };
   }
@@ -555,7 +722,10 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
   const core = cfg.core.toLowerCase();
   const deadline = Date.now() + budgetMs;
   const client = createPublicClient({ transport: http(cfg.rpcUrl, { timeout: 10_000, retryCount: 0 }) });
-  const read = <T>(fn: () => Promise<T>) => withRetry(fn, { deadline });
+  const read = <T>(fn: () => Promise<T>) => {
+    if (Date.now() >= deadline) throw new OutOfTime();
+    return withRetry(fn, { deadline });
+  };
   try {
     const block = await read(() => client.getBlock({ blockTag: "latest" }));
     const at = { address: cfg.core, abi: earnAbi, blockNumber: block.number! } as const;
@@ -570,6 +740,7 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
       ok: true,
       core,
       groups: overdueGroups(rows, now, cfg.afterSec),
+      open: openGroups(rows),
       scanFrom: nextScanFrom(rows, next),
       block: block.number!,
       next,
@@ -579,6 +750,78 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
   } catch (err) {
     return { ok: false, core, error: why(err) };
   }
+}
+
+/**
+ * Who settled the positions of one expiry, from `minId` on. Each settled
+ * position's OptionSettled log is found from the expiry's block on, and the
+ * sender of its transaction says who settled it (as web/scripts/expiry-report.mjs
+ * reads it): the keeper, the position's writer, or another wallet; a log that
+ * says viaFallback was settled at the owner's fallback price.
+ */
+export async function settlementReport(cfg: Config, expiry: number, minId: bigint, budgetMs = 60_000): Promise<SettlementReport> {
+  const deadline = Date.now() + budgetMs;
+  const client = createPublicClient({ transport: http(cfg.rpcUrl, { timeout: 10_000, retryCount: 0 }) });
+  const read = <T>(fn: () => Promise<T>) => {
+    if (Date.now() >= deadline) throw new OutOfTime();
+    return withRetry(fn, { deadline });
+  };
+  const head = await read(() => client.getBlock({ blockTag: "latest" }));
+  const at = { address: cfg.core, abi: earnAbi, blockNumber: head.number! } as const;
+  const next = await read(() => client.readContract({ ...at, functionName: "nextPositionId" }));
+  const mine: { id: bigint; writer: string; state: number }[] = [];
+  for (let id = minId < 1n ? 1n : minId; id < next; id += PAGE) {
+    const page = await read(() => client.readContract({ ...at, functionName: "getPositions", args: [id, PAGE] }));
+    page.forEach((p, i) => {
+      if (Number(p.expiry) === expiry) mine.push({ id: id + BigInt(i), writer: p.writer.toLowerCase(), state: Number(p.state) });
+    });
+  }
+  const settled = new Map(mine.filter((p) => p.state !== OPEN).map((p) => [p.id, p]));
+  // A block is at least a second, so the expiry's block is no earlier than this.
+  const since = BigInt(Math.max(0, Number(head.timestamp) - expiry + 120));
+  const found = new Map<bigint, { tx: Hex; block: bigint; viaFallback: boolean }>();
+  const topic0 = encodeEventTopics({ abi: settledEvent, eventName: "OptionSettled" })[0];
+  for (let from = head.number! > since ? head.number! - since : 0n; from <= head.number! && found.size < settled.size; from += LOG_CHUNK) {
+    const to = from + LOG_CHUNK - 1n < head.number! ? from + LOG_CHUNK - 1n : head.number!;
+    const logs = await read(() => client.getLogs({ address: cfg.core, event: settledEvent[0], fromBlock: from, toBlock: to }));
+    for (const log of logs) {
+      if (log.topics[0] !== topic0) continue;
+      const ev = decodeEventLog({ abi: settledEvent, data: log.data, topics: log.topics });
+      const id = ev.args.id;
+      if (settled.has(id) && !found.has(id)) found.set(id, { tx: log.transactionHash!, block: log.blockNumber!, viaFallback: ev.args.viaFallback });
+    }
+  }
+  const senders = new Map<Hex, string>();
+  for (const tx of new Set([...found.values()].map((l) => l.tx))) {
+    const t = await read(() => client.getTransaction({ hash: tx }));
+    senders.set(tx, t.from.toLowerCase());
+  }
+  const keepers = new Set(cfg.keepers.map((k) => k.toLowerCase()));
+  const r: SettlementReport = { total: mine.length, open: mine.length - settled.size, keeper: 0, writer: 0, other: 0, fallback: 0, unknown: 0, exampleTx: null, lastAt: null };
+  const perTx = new Map<Hex, { n: number; keeper: boolean }>();
+  for (const p of settled.values()) {
+    const log = found.get(p.id);
+    if (!log) {
+      r.unknown++;
+      continue;
+    }
+    const from = senders.get(log.tx)!;
+    if (log.viaFallback) r.fallback++;
+    else if (keepers.has(from)) r.keeper++;
+    else if (from === p.writer) r.writer++;
+    else r.other++;
+    const t = perTx.get(log.tx) ?? { n: 0, keeper: keepers.has(from) };
+    t.n++;
+    perTx.set(log.tx, t);
+  }
+  // The example: the keeper's transaction that settled the most, else any that did.
+  const ranked = [...perTx.entries()].sort(([, a], [, b]) => Number(b.keeper) - Number(a.keeper) || b.n - a.n);
+  r.exampleTx = ranked[0]?.[0] ?? null;
+  if (found.size) {
+    const last = [...found.values()].reduce((m, l) => (l.block > m ? l.block : m), 0n);
+    r.lastAt = Number((await read(() => client.getBlock({ blockNumber: last }))).timestamp);
+  }
+  return r;
 }
 
 /** /api/health's JSON, which it also sends with a 503; a short reason when it cannot be had. */
@@ -671,8 +914,9 @@ export async function deliver(target: Target, text: string, opts: { tries?: numb
 // ---------------------------------------------------------------------- main
 
 export const TEST_MESSAGE =
-  "Writ Earn alert test: late-settlement alerts for Earn fixings will be posted here. " +
-  "Example: Writ Earn: 37 positions of the 2026-12-04 08:00 UTC fixing are still unsettled 12 min after expiry. Keeper 0xFCCF… 0.0094 ETH · Pyth ok.";
+  "Writ Earn alert test: Earn settlement messages will be posted here. The figures below are examples, not real.\n" +
+  "If positions are still unsettled 10 min after a fixing: Writ Earn: 37 positions of the 2026-12-04 08:00 UTC fixing are still unsettled 10 min after expiry. Keeper 0xFCCF… 0.0094 ETH · Pyth ok.\n" +
+  "Once every position of a Friday fixing is settled: Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 226, by their writer 0, by another wallet 0. Example: (a link to one settlement transaction)";
 
 function summary(obs: Observation, prev: AlertState, now: number): string {
   if (!obs.ok) {
@@ -689,18 +933,44 @@ function describe(events: AlertEvent[]): string {
   return events.map((e) => ("expiry" in e ? `${e.kind} ${fmtExpiry(e.expiry)}` : e.kind)).join(", ");
 }
 
-export async function main(argv: string[], env: Record<string, string | undefined>): Promise<number> {
-  const flags = new Set(argv);
-  const known = new Set(["--once", "--dry-run", "--send-test", "--help"]);
+/** "2026-12-04T08:00Z" or unix seconds; null when it is neither. */
+export function parseExpiry(raw: string | undefined): number | null {
+  if (!raw) return null;
+  // Unix seconds (not milliseconds), or an ISO time that names its zone: a
+  // time without one would be read in the machine's own zone.
+  if (/^\d+$/.test(raw)) {
+    const t = Number(raw);
+    return t > 0 && t < 1e11 ? t : null;
+  }
+  if (!/(Z|[+-]\d\d:?\d\d)$/i.test(raw)) return null;
+  const t = Date.parse(raw) / 1000;
+  return Number.isInteger(t) && t > 0 ? t : null;
+}
+
+const USAGE = "usage: node matcher/scripts/earn-settlement-alert.ts [--once] [--dry-run] [--send-test] [--report <expiry>] [--telegram-chats]";
+
+export async function main(argv: string[], env: Record<string, string | undefined>, io: { askSecret?: (prompt: string) => Promise<string> } = {}): Promise<number> {
+  const known = new Set(["--once", "--dry-run", "--send-test", "--help", "--report", "--telegram-chats"]);
+  const flags = new Set<string>();
+  let reportArg: string | undefined;
+  let bad = false;
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (!known.has(a)) bad = true;
+    flags.add(a);
+    if (a === "--report") reportArg = argv[++i];
+  }
   const secrets = secretValues(env);
   const out = (s: string) => console.log(redact(`earn-alert: ${s}`, secrets));
   const fail = (s: string) => console.error(redact(`earn-alert: ${s}`, secrets));
 
-  if (flags.has("--help") || argv.some((a) => !known.has(a))) {
-    (flags.has("--help") ? console.log : console.error)("usage: node matcher/scripts/earn-settlement-alert.ts [--once] [--dry-run] [--send-test]");
+  if (flags.has("--help") || bad || (flags.has("--report") && parseExpiry(reportArg) == null)) {
+    (flags.has("--help") ? console.log : console.error)(USAGE);
     return flags.has("--help") ? 0 : 2;
   }
   const dryRun = flags.has("--dry-run");
+
+  if (flags.has("--telegram-chats")) return telegramChats(env, io.askSecret ?? askHidden);
 
   let cfg: Config;
   try {
@@ -708,6 +978,37 @@ export async function main(argv: string[], env: Record<string, string | undefine
   } catch (err) {
     fail(err instanceof ConfigError ? err.message : why(err));
     return 2;
+  }
+
+  // One expiry's report on demand: built from the chain alone, no state.
+  if (flags.has("--report")) {
+    const expiry = parseExpiry(reportArg)!;
+    const now = Math.floor(Date.now() / 1000);
+    const e: Extract<AlertEvent, { kind: "report" }> = { kind: "report", expiry, age: now - expiry, minId: "1", firstCount: null };
+    try {
+      e.report = await settlementReport(cfg, expiry, 1n, RUN_READ_MS);
+    } catch (err) {
+      fail(`report NOT built: ${why(err)}`);
+      return 1;
+    }
+    if (e.report.total === 0) {
+      fail(`no position has the expiry ${fmtExpiry(expiry)}; nothing was sent`);
+      return 1;
+    }
+    const text = reportLine(e, cfg.explorer);
+    if (dryRun) {
+      out(`--dry-run: would send via ${cfg.target?.kind ?? "(no ALERT_WEBHOOK_KIND set)"}:`);
+      console.log(redact(text, secrets, { keepUrls: true }));
+      return 0;
+    }
+    try {
+      await deliver(cfg.target!, text, { secrets });
+      out(`sent the ${fmtExpiry(expiry)} report via ${cfg.target!.kind}`);
+      return 0;
+    } catch (err) {
+      fail(`report NOT sent: ${err instanceof DeliveryError ? err.message : why(err)}`);
+      return 1;
+    }
   }
 
   if (flags.has("--send-test")) {
@@ -741,12 +1042,41 @@ export async function main(argv: string[], env: Record<string, string | undefine
   }
 
   try {
+    const runEnds = Date.now() + RUN_READ_MS;
     const now = Math.floor(Date.now() / 1000);
     const { state: prev, warning } = readState(cfg.stateFile, cfg.core);
     if (warning) fail(warning);
-    const obs = await observe(cfg, prev, now);
-    const { events, next } = decide(prev, obs, now, cfg);
+    const obs = await observe(cfg, prev, now, Math.min(40_000, RUN_READ_MS));
+    const decided = decide(prev, obs, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec, report: cfg.report });
+    const next = decided.next;
+    let events = decided.events;
     (obs.ok ? out : fail)(summary(obs, prev.core === cfg.core.toLowerCase() ? prev : emptyState(cfg.core), now));
+
+    // A fixing that is all settled: who settled it, read now. When that read
+    // fails, the report waits for the next run (its watch and late alert are
+    // kept); after REPORT_TRIES runs it goes out saying the details could not
+    // be read. --dry-run only shows what it would send.
+    const base = prev.core === cfg.core.toLowerCase() ? prev : emptyState(cfg.core);
+    const postponed = new Set<AlertEvent>();
+    for (const e of events) {
+      if (e.kind !== "report") continue;
+      const key = String(e.expiry);
+      try {
+        e.report = await settlementReport(cfg, e.expiry, BigInt(e.minId), Math.max(0, runEnds - Date.now()));
+      } catch (err) {
+        const tries = (base.watch?.[key]?.reportTries ?? 0) + 1;
+        if (!dryRun && tries < REPORT_TRIES) {
+          postponed.add(e);
+          next.watch[key] = { minId: e.minId, open: 0, reportTries: tries };
+          if (base.expiries[key]) next.expiries[key] = base.expiries[key];
+          fail(`the ${fmtExpiry(e.expiry)} report waits for the next run (${tries} of ${REPORT_TRIES}): ${why(err)}`);
+        } else {
+          e.report = { error: why(err) };
+          fail(`the ${fmtExpiry(e.expiry)} report could not read who settled it: ${why(err)}`);
+        }
+      }
+    }
+    if (postponed.size) events = events.filter((e) => !postponed.has(e));
 
     if (!events.length) {
       if (dryRun) out("--dry-run: nothing to send" + (obs.ok && obs.groups.length ? " (already alerted, no change and no repeat due)" : ""));
@@ -765,7 +1095,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
       const part = "json" in h ? healthContext(h.json, { withOverdue: !obs.ok }) : `health unavailable (${h.error})`;
       context = `${part ?? "health says nothing on settlement"}. ${shown}`;
     }
-    const text = formatMessage(events, context);
+    const text = formatMessage(events, context, cfg.explorer);
 
     if (dryRun) {
       out(`--dry-run: would send via ${cfg.target?.kind ?? "(no ALERT_WEBHOOK_KIND set)"} (${describe(events)}):`);
@@ -789,6 +1119,86 @@ export async function main(argv: string[], env: Record<string, string | undefine
     return 0;
   } finally {
     release?.();
+  }
+}
+
+/** Reads one line from the terminal without echoing it. */
+async function askHidden(prompt: string): Promise<string> {
+  if (!process.stdin.isTTY) throw new ConfigError("no terminal to ask in: set ALERT_TELEGRAM_BOT_TOKEN instead");
+  const { createInterface } = await import("node:readline");
+  const { Writable } = await import("node:stream");
+  let muted = false;
+  const output = new Writable({
+    write(chunk, enc, cb) {
+      if (!muted) process.stdout.write(chunk, enc as BufferEncoding);
+      cb();
+    },
+  });
+  const rl = createInterface({ input: process.stdin, output, terminal: true });
+  return new Promise((done) => {
+    rl.question(prompt, (answer) => {
+      rl.close();
+      process.stdout.write("\n");
+      done(answer.trim());
+    });
+    muted = true;
+  });
+}
+
+/**
+ * The chats the bot has seen lately (Telegram keeps updates for 24 h), to find
+ * ALERT_TELEGRAM_CHAT_ID. Sends nothing; prints the chat ids, never the token.
+ */
+export async function telegramChats(env: Record<string, string | undefined>, ask: (prompt: string) => Promise<string>): Promise<number> {
+  let token = env.ALERT_TELEGRAM_BOT_TOKEN ?? "";
+  try {
+    if (!token) token = await ask("Telegram bot token (not shown as you type or paste): ");
+  } catch (err) {
+    console.error(`earn-alert: ${err instanceof ConfigError ? err.message : why(err)}`);
+    return 2;
+  }
+  const secrets = secretValues({ ALERT_TELEGRAM_BOT_TOKEN: token });
+  const say = (s: string) => console.log(redact(s, secrets));
+  if (!/^\d+:[\w-]{20,}$/.test(token)) {
+    console.error("earn-alert: that does not look like a bot token (digits, a colon, then letters)");
+    return 2;
+  }
+  const api = (env.ALERT_TELEGRAM_API_URL || TELEGRAM_API).replace(/\/$/, "");
+  const call = async (method: string) => {
+    const r = await fetch(`${api}/bot${token}/${method}`, { signal: AbortSignal.timeout(10_000) });
+    const body = (await r.json().catch(() => null)) as any;
+    if (!r.ok || body?.ok !== true) throw new Error(`${method} answered HTTP ${r.status}${body?.description ? `: ${clip(String(body.description), 160)}` : ""}`);
+    return body.result;
+  };
+  try {
+    const me = await call("getMe");
+    say(`bot @${me.username}`);
+    const updates = (await call("getUpdates")) as any[];
+    const chats = new Map<string, { type: string; title: string }>();
+    const dead = new Set<string>();
+    for (const u of updates) {
+      for (const k of ["message", "edited_message", "channel_post", "my_chat_member", "chat_member"]) {
+        const c = u?.[k]?.chat;
+        if (c?.id != null && !dead.has(String(c.id))) chats.set(String(c.id), { type: String(c.type ?? "?"), title: String(c.title ?? c.username ?? c.first_name ?? "") });
+        // A group upgraded to a supergroup gets a new id; the old one stops working.
+        const moved = u?.[k]?.migrate_to_chat_id;
+        if (moved != null && c?.id != null) {
+          dead.add(String(c.id));
+          chats.delete(String(c.id));
+          chats.set(String(moved), { type: "supergroup", title: String(c.title ?? "") });
+        }
+      }
+    }
+    if (!chats.size) {
+      say(`no chats yet. In the group, send /start@${me.username} (or any message that mentions the bot), then run this again within 24 h.`);
+      return 1;
+    }
+    say("chats the bot has seen (use the group's id as ALERT_TELEGRAM_CHAT_ID):");
+    for (const [id, c] of chats) say(`  ${id}  ${c.type}  ${c.title}`);
+    return 0;
+  } catch (err) {
+    console.error(redact(`earn-alert: ${err instanceof Error ? err.message : why(err)}`, secrets));
+    return 1;
   }
 }
 

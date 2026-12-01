@@ -560,10 +560,27 @@ and posts to the team's chat:
   current count;
 - once when none is left ("resolved");
 - when the chain cannot be read for `ALERT_AFTER_MIN` in a row (nothing is
-  being watched then), and once when it can be read again.
+  being watched then), and once when it can be read again;
+- for a weekly Friday 08:00 UTC fixing (`ALERT_REPORT`), once every one of
+  its positions is settled, late or not: the settlement report, for example
+  `Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 226, by their writer 0, by another wallet 0. Example: https://sepolia-explorer.giwa.io/tx/0x…`.
+  It replaces "resolved" for such a fixing, and adds how many were still
+  unsettled at the first late alert when there was one. "Who settled it" is
+  the sender of the transaction that emitted each position's
+  `OptionSettled`, as `web/scripts/expiry-report.mjs` reads it. If those
+  reads fail, the report waits for the next run, up to 5 runs (about 5
+  minutes), and is then sent once, saying the details could not be read.
+
+A fixing is watched from the first check that sees it Open. If that check
+comes after its expiry (the task started late, or the state was lost), the
+report counts its positions from id 1, so the total stays right. Short test
+expiries get late alerts only, no report (`ALERT_REPORT=all` reports them
+too). A message lists a report and the weekly fixings' lines first; only
+short test expiries beyond eight lines fold into an "and N more" line.
 
 For the Friday 4 Dec 08:00 UTC fixing (11:00 Istanbul), the first possible
-alert is at 08:10 UTC (11:10). Do not rely on the alert alone that day: at
+alert is at 08:10 UTC (11:10), and the report comes in the first minute after
+the last position settles. Do not rely on the alert alone that day: at
 08:10 UTC, open the task's log in Coolify and check that the last line is a
 minute old and says `overdue: none` or names the fixing.
 
@@ -583,6 +600,9 @@ The script never prints a webhook URL, bot token, chat id or heartbeat URL.
 | `ALERT_RPC_URL` | optional; default `RPC_URL`, else `https://sepolia-rpc.giwa.io` |
 | `ALERT_HEALTH_URL` | optional; default `https://writ.fi/api/health`, `off` to skip it |
 | `EARN_CORE_ADDRESS` | optional; default the address above (`web/lib/deployments.ts`) |
+| `ALERT_REPORT` | optional; `weekly` (default, Friday 08:00 UTC fixings), `all` or `off` |
+| `ALERT_KEEPER_ADDRESSES` | optional; the keeper's sender(s), comma separated; default `0xFCCFf4324BE8cB6c42eC1a382942E715EdbeA788` |
+| `ALERT_EXPLORER_URL` | optional; default `https://sepolia-explorer.giwa.io` (the report's example link) |
 | `ALERT_HEARTBEAT_URL` | optional, secret; called (GET) after every check that read the chain. Point it at a dead-man switch (a monitor that warns when the calls stop), so a task that stopped running is noticed too. A failed call is logged and changes nothing else. |
 
 The script must be in the image Coolify builds, which comes from the pushed
@@ -599,7 +619,9 @@ Coolify scheduled task (matcher app → Scheduled Tasks → Add):
 - command `node /app/matcher/scripts/earn-settlement-alert.ts`;
 - frequency `* * * * *`;
 - container name empty (the matcher is one container);
-- timeout, if the form asks, `120` seconds.
+- timeout, if the form asks, `120` seconds. A run stops starting chain reads
+  after 55 s and stays under 2 minutes even when the RPC is slow, so it never
+  overlaps the next minute's run past the 3-minute lock.
 
 Exit codes:
 - 0: checked; sent or nothing to send. A chain read that failed also exits 0:
@@ -625,9 +647,13 @@ Getting a webhook:
   URL.
 - **Telegram:** create a bot with `@BotFather` (`/newbot`), which gives the
   token, and add the bot to the team's group. Then send a command in the group
-  (for example `/start@<bot name>`). In your own browser, open
-  `https://api.telegram.org/bot<token>/getUpdates` and read `chat.id`; a
-  group's id is negative, `-100…`.
+  (for example `/start@<bot name>`). To find the group's chat id, run
+  `node matcher/scripts/earn-settlement-alert.ts --telegram-chats` from the
+  repository. It asks for the token without echoing it (or takes
+  `ALERT_TELEGRAM_BOT_TOKEN`), and lists the chats the bot has seen in the
+  last 24 hours. It sends nothing and never prints the token. A group's id is
+  negative, `-100…`. If a token was ever pasted into a chat, revoke it with
+  `@BotFather` (`/revoke`) and put the new one only into Coolify.
 
 Testing, from the matcher container's terminal in Coolify:
 1. Run `node /app/matcher/scripts/earn-settlement-alert.ts --dry-run`. It
@@ -643,6 +669,15 @@ Testing, from the matcher container's terminal in Coolify:
 2. Once the webhook env is set, run
    `node /app/matcher/scripts/earn-settlement-alert.ts --send-test`. It posts
    one example message to the channel (a real message) and touches no state.
+   `--report <expiry>` (an ISO time with its zone, such as
+   `2026-12-04T08:00Z`, or unix seconds) builds one expiry's settlement
+   report from the chain and posts it; with `--dry-run` it only prints it.
+   Neither touches the state. An expiry no position has is refused (exit 1). On 1 Dec 2026,
+   `--report 2026-11-30T05:15Z --dry-run` printed:
+   ```
+   Writ Earn: all 30 positions of the 2026-11-30 05:15 UTC fixing are settled, the last one 1 min after expiry. Settled by the keeper 30, by their writer 0, by another wallet 0. Example: https://sepolia-explorer.giwa.io/tx/0x2b5ab2ffc8bac7c3f34ec292b9d16534323a44fb1f3a17d812481ffdcf846e1f
+   ```
+   `web/scripts/expiry-report.mjs` gave the same figures for that expiry.
 3. After the task is saved, its log has one line a minute, in the form
    `earn-alert: block … · … of … positions read (ids …) · overdue: none`.
    A check reads from the lowest position id that was still Open at the

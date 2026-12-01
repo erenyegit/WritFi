@@ -5,7 +5,9 @@
  * ago), grouping by expiry, the watermark the next check reads from, and the
  * state transitions (first alert, no repeat within ALERT_REPEAT_MIN, a repeat
  * after it, a changed count, one "resolved", the chain-unreadable notice and
- * its recovery). The message matches the agreed wording.
+ * its recovery). The message matches the agreed wording. A weekly fixing is
+ * watched and reported once all of it is settled (who settled it and an
+ * example transaction), instead of "resolved".
  *
  * Delivery: each kind (discord, slack, telegram) against a local HTTP
  * stand-in, payload shape asserted. The script end to end against a stand-in
@@ -20,14 +22,21 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { decodeFunctionData, encodeFunctionResult, toFunctionSelector, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, toEventSelector, toFunctionSelector, type Hex } from "viem";
 
 import {
+  DESK_KEEPER,
   EARN_CORE,
   OPEN,
   PAGE,
   TEST_MESSAGE,
   decide,
+  isWeeklyFixing,
+  main,
+  openGroups,
+  parseExpiry,
+  reportLine,
+  settledEvent,
   deliver,
   earnAbi,
   emptyState,
@@ -206,6 +215,130 @@ describe("state transitions", () => {
   });
 });
 
+describe("weekly settlement report", () => {
+  const W = { ...CFG, report: "weekly" as const };
+  const at = (open: { expiry: number; count: number; minId: bigint }[], groups: { expiry: number; count: number }[] = []): Observation => ({ ...ok(groups), open });
+
+  test("a weekly fixing is a Friday at 08:00 UTC", () => {
+    assert.equal(isWeeklyFixing(FIX), true);
+    assert.equal(isWeeklyFixing(FIX + 7 * 86_400), true);
+    assert.equal(isWeeklyFixing(FIX - 86_400), false, "Thursday");
+    assert.equal(isWeeklyFixing(FIX + 900), false, "a short test expiry");
+    assert.equal(parseExpiry("2026-12-04T08:00Z"), FIX);
+    assert.equal(parseExpiry(String(FIX)), FIX);
+    assert.equal(parseExpiry("soon"), null);
+    assert.equal(parseExpiry("2026-12-04T11:00+03:00"), FIX);
+    assert.equal(parseExpiry("2026-12-04T08:00"), null, "no zone: refused, not read as local time");
+    assert.equal(parseExpiry(String(FIX * 1000)), null, "milliseconds are refused");
+  });
+
+  test("Open positions by expiry keep the lowest id", () => {
+    assert.deepEqual(
+      openGroups([
+        { id: 9n, expiry: FIX, state: OPEN },
+        { id: 4n, expiry: FIX, state: OPEN },
+        { id: 2n, expiry: FIX, state: 2 },
+        { id: 7n, expiry: FIX + 604_800, state: OPEN },
+      ]),
+      [
+        { expiry: FIX, count: 2, minId: 4n },
+        { expiry: FIX + 604_800, count: 1, minId: 7n },
+      ],
+    );
+  });
+
+  test("watched before its expiry, reported once when all of it is settled, even if it was never late", () => {
+    let r = decide(emptyState(CORE), at([{ expiry: FIX, count: 226, minId: 610n }]), FIX - 3600, W);
+    assert.deepEqual(r.events, []);
+    assert.deepEqual(r.next.watch, { [String(FIX)]: { minId: "610", open: 226 } });
+    // The keeper settles a part, then the rest; the lowest id stays the first seen.
+    r = decide(r.next, at([{ expiry: FIX, count: 40, minId: 700n }]), FIX + 120, W);
+    assert.deepEqual(r.events, []);
+    assert.equal(r.next.watch[String(FIX)].minId, "610");
+    r = decide(r.next, at([]), FIX + 360, W);
+    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 360, minId: "610", firstCount: null }]);
+    assert.deepEqual(r.next.watch, {});
+    assert.deepEqual(decide(r.next, at([]), FIX + 420, W).events, [], "reported once");
+  });
+
+  test("first seen at or after its expiry (late start, lost state): the report reads from id 1", () => {
+    const r = decide(emptyState(CORE), at([{ expiry: FIX, count: 186, minId: 640n }]), FIX + 120, W);
+    assert.equal(r.next.watch[String(FIX)].minId, "1");
+    const later = decide(r.next, at([{ expiry: FIX, count: 20, minId: 860n }]), FIX + 240, W);
+    assert.equal(later.next.watch[String(FIX)].minId, "1", "kept once set");
+    assert.equal((decide(later.next, at([]), FIX + 300, W).events[0] as any).minId, "1");
+  });
+
+  test("a late fixing: the first alert, then one report instead of resolved", () => {
+    let r = decide(emptyState(CORE), at([{ expiry: FIX, count: 37, minId: 600n }], [{ expiry: FIX, count: 37 }]), FIX + 600, W);
+    assert.deepEqual(r.events.map((e) => e.kind), ["first"]);
+    r = decide(r.next, at([]), FIX + 1200, W);
+    // First seen 10 min after its expiry: read from id 1.
+    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 1200, minId: "1", firstCount: 37 }]);
+    assert.deepEqual(r.next.expiries, {});
+  });
+
+  test("outside the scope nothing is watched and resolved stays as it was", () => {
+    const short = FIX + 900;
+    let r = decide(emptyState(CORE), at([{ expiry: short, count: 2, minId: 5n }], [{ expiry: short, count: 2 }]), short + 600, W);
+    assert.deepEqual(r.next.watch, {});
+    r = decide(r.next, at([]), short + 700, W);
+    assert.deepEqual(r.events.map((e) => e.kind), ["resolved"]);
+    // ALERT_REPORT=all reports it; off watches nothing at all.
+    const all = decide(decide(emptyState(CORE), at([{ expiry: short, count: 2, minId: 5n }]), short - 60, { ...CFG, report: "all" }).next, at([]), short + 60, { ...CFG, report: "all" });
+    assert.deepEqual(all.events.map((e) => e.kind), ["report"]);
+    assert.deepEqual(decide(emptyState(CORE), at([{ expiry: FIX, count: 2, minId: 5n }]), FIX - 60, { ...CFG, report: "off" }).next.watch, {});
+  });
+
+  test("no report while any position is open, before the expiry, after the scope is switched off, or when the chain cannot be read", () => {
+    const watched = decide(emptyState(CORE), at([{ expiry: FIX, count: 2, minId: 5n }]), FIX - 60, W).next;
+    // Gone before its expiry (not a settlement): dropped without a report.
+    const early = decide(watched, at([]), FIX - 30, W);
+    assert.deepEqual(early.events, []);
+    assert.deepEqual(early.next.watch, {});
+    // Still open, the scope switched off: no report, and it is no longer watched.
+    const off = decide(watched, at([{ expiry: FIX, count: 2, minId: 5n }]), FIX + 60, { ...CFG, report: "off" });
+    assert.deepEqual(off.events, []);
+    assert.deepEqual(off.next.watch, {});
+    // All settled after the scope was switched off: no report either.
+    const offSettled = decide(watched, at([]), FIX + 60, { ...CFG, report: "off" });
+    assert.deepEqual(offSettled.events, []);
+    assert.deepEqual(offSettled.next.watch, {});
+    // A failed read keeps what is watched.
+    assert.deepEqual(decide(watched, down(), FIX + 60, W).next.watch, watched.watch);
+  });
+
+  test("a report and the weekly fixing's lines are never folded into the 'more' line", () => {
+    const short = Array.from({ length: 9 }, (_, i) => ({ kind: "resolved" as const, expiry: FIX - 3600 + i * 60, firstCount: 1, age: 3600 }));
+    const report = { kind: "report" as const, expiry: FIX, age: 300, minId: "1", firstCount: null, report: { total: 226, open: 0, keeper: 226, writer: 0, other: 0, fallback: 0, unknown: 0, exampleTx: "0xabc", lastAt: FIX + 300 } };
+    const late = { kind: "first" as const, expiry: FIX + 7 * 86_400, count: 3, age: 600 };
+    const text = formatMessage([...short, report, late], null, "https://explorer.test");
+    const lines = text.split("\n");
+    assert.match(lines[0], /^Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled/);
+    assert.match(lines[1], /^Writ Earn: 3 positions of the 2026-12-11 08:00 UTC fixing/);
+    assert.equal(lines.length, 9, "the two weekly lines, six short ones, one 'more' line");
+    assert.equal(lines[8], "Writ Earn: and 3 more fixings.");
+  });
+
+  test("the report line: counts, who settled them, the late alert, an example link; a failed read says so", () => {
+    const e = { kind: "report" as const, expiry: FIX, age: 400, minId: "1", firstCount: null as number | null };
+    const full = { total: 226, open: 0, keeper: 220, writer: 5, other: 1, fallback: 0, unknown: 0, exampleTx: "0xabc", lastAt: FIX + 372 };
+    assert.equal(
+      reportLine({ ...e, report: full }, "https://explorer.test/"),
+      "Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 220, by their writer 5, by another wallet 1. Example: https://explorer.test/tx/0xabc",
+    );
+    assert.equal(
+      reportLine({ ...e, firstCount: 37, report: { ...full, fallback: 2, unknown: 1, keeper: 217 } }, "https://explorer.test"),
+      "Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 217, by their writer 5, by another wallet 1, at the owner's fallback price 2, log not found 1. 37 were still unsettled at the first late alert. Example: https://explorer.test/tx/0xabc",
+    );
+    assert.equal(
+      reportLine({ ...e, report: { error: "RPC error -32016: rate limited" } }, "https://explorer.test"),
+      "Writ Earn: every position of the 2026-12-04 08:00 UTC fixing is settled, 6 min after expiry. Who settled them could not be read: RPC error -32016: rate limited.",
+    );
+    assert.match(reportLine({ ...e, report: { ...full, total: 1, keeper: 1, writer: 0, other: 0, exampleTx: null, lastAt: null } }, "x"), /^Writ Earn: all 1 position of .* is settled\. Settled by the keeper 1,/);
+  });
+});
+
 describe("message", () => {
   test("one fixing is one line, in the agreed wording", () => {
     const text = formatMessage([{ kind: "first", expiry: FIX, count: 37, age: 12 * 60 }], "Keeper 0xFCCF… 0.0094 ETH · Pyth ok. https://writ.fi/api/health");
@@ -222,7 +355,7 @@ describe("message", () => {
     );
   });
 
-  test("several events get a line each and the context on its own line; a resolved-only message has none", () => {
+  test("several events get a line each (a weekly fixing first, then oldest first) and the context on its own line; a resolved-only message has none", () => {
     const text = formatMessage(
       [
         { kind: "first", expiry: FIX - 86_400, count: 1, age: 86_400 + 600 },
@@ -232,8 +365,8 @@ describe("message", () => {
     );
     const lines = text.split("\n");
     assert.equal(lines.length, 3);
-    assert.ok(lines[0].startsWith("Writ Earn: 1 position of the 2026-12-03 08:00 UTC fixing is still unsettled 24 h 10 min after expiry."), lines[0]);
-    assert.ok(lines[1].startsWith("Writ Earn: 2 positions of the 2026-12-04 08:00 UTC fixing"), lines[1]);
+    assert.ok(lines[0].startsWith("Writ Earn: 2 positions of the 2026-12-04 08:00 UTC fixing"), lines[0]);
+    assert.ok(lines[1].startsWith("Writ Earn: 1 position of the 2026-12-03 08:00 UTC fixing is still unsettled 24 h 10 min after expiry."), lines[1]);
     assert.equal(lines[2], "CTX");
     assert.equal(formatMessage([{ kind: "resolved", expiry: FIX, firstCount: 3, age: 900 }], "CTX").includes("CTX"), false);
     const many = Array.from({ length: 11 }, (_, i) => ({ kind: "first" as const, expiry: FIX + i * 3600, count: 2, age: 600 }));
@@ -322,6 +455,16 @@ describe("config", () => {
     assert.equal(readConfig({ ALERT_HEALTH_URL: "off" }, { needTarget: false }).healthUrl, null);
   });
 
+  test("the report settings: weekly by default, the desk keeper, the GIWA explorer; a bad value is refused", () => {
+    const c = readConfig({}, { needTarget: false });
+    assert.equal(c.report, "weekly");
+    assert.deepEqual(c.keepers, [DESK_KEEPER]);
+    assert.equal(c.explorer, "https://sepolia-explorer.giwa.io");
+    assert.equal(readConfig({ ALERT_REPORT: "ALL", ALERT_EXPLORER_URL: "https://x.test/" }, { needTarget: false }).explorer, "https://x.test");
+    assert.throws(() => readConfig({ ALERT_REPORT: "daily" }, { needTarget: false }), /ALERT_REPORT must be/);
+    assert.throws(() => readConfig({ ALERT_KEEPER_ADDRESSES: "0x12" }, { needTarget: false }), /ALERT_KEEPER_ADDRESSES/);
+  });
+
   test("the reads and the address match the desk's ABI and deployment (web/lib)", () => {
     const generated = readFileSync(resolve(MATCHER_ROOT, "../web/lib/abi.generated.ts"), "utf8");
     const coreAbi = JSON.parse(generated.match(/export const coreAbi = (\[[\s\S]*?\n\]) as const;/)![1]) as any[];
@@ -332,6 +475,12 @@ describe("config", () => {
       const shape = (outs: any[]) => JSON.stringify(outs.map((o) => [o.type, (o.components ?? []).map((c: any) => [c.name, c.type])]));
       assert.equal(shape(ours.outputs), shape(theirs.outputs), `${name} outputs`);
     }
+    const theirsEv = coreAbi.find((x) => x.type === "event" && x.name === "OptionSettled");
+    assert.equal(toEventSelector(settledEvent[0] as any), toEventSelector(theirsEv), "OptionSettled");
+    assert.deepEqual(
+      (settledEvent[0] as any).inputs.map((i: any) => [i.name, i.type, !!i.indexed]),
+      theirsEv.inputs.map((i: any) => [i.name, i.type, !!i.indexed]),
+    );
     const deployments = readFileSync(resolve(MATCHER_ROOT, "../web/lib/deployments.ts"), "utf8");
     const current = deployments.match(/giwaSepoliaDeployment: Deployment = \{[\s\S]*?core: "(0x[0-9a-fA-F]{40})"/)![1];
     assert.equal(current, EARN_CORE);
@@ -526,15 +675,24 @@ describe("delivery against a local stand-in", () => {
 async function chain() {
   const c = {
     url: "",
-    positions: [] as { expiry: number; state: number }[],
+    positions: [] as { expiry: number; state: number; writer?: string }[],
+    /** OptionSettled logs eth_getLogs answers with; the sender of each transaction. */
+    logs: [] as { id: number; tx: Hex; block: number; viaFallback?: boolean }[],
+    senders: {} as Record<string, string>,
+    /** eth_getLogs answers an error (not one that is retried). */
+    logsDown: false,
+    /** The head block; block n is (head - n) seconds older than now. */
+    head: 100,
+    /** eth_getLogs calls, as [from, to]. */
+    logRanges: [] as [number, number][],
     /** The next n eth_call requests answer -32016. */
     rateLimit: 0,
     limited: 0,
     pages: [] as bigint[],
     down: false,
   };
-  const position = (p: { expiry: number; state: number }) => ({
-    writer: "0x00000000000000000000000000000000000000aa",
+  const position = (p: { expiry: number; state: number; writer?: string }) => ({
+    writer: p.writer ?? "0x00000000000000000000000000000000000000aa",
     maker: "0x00000000000000000000000000000000000000bb",
     isPut: true,
     strike: 6_000_000_000_000n,
@@ -554,12 +712,14 @@ async function chain() {
     };
     if (c.down) return answer({ error: { code: -32603, message: "internal error" } });
     if (req.method === "eth_getBlockByNumber") {
+      const tag = req.params[0];
+      const n = tag === "latest" ? c.head : Number(BigInt(tag));
       return answer({
         result: {
-          number: "0x64",
+          number: `0x${n.toString(16)}`,
           hash: `0x${"11".repeat(32)}`,
           parentHash: `0x${"00".repeat(32)}`,
-          timestamp: `0x${Math.floor(Date.now() / 1000).toString(16)}`,
+          timestamp: `0x${(Math.floor(Date.now() / 1000) - (c.head - n)).toString(16)}`,
           gasLimit: "0x1c9c380",
           gasUsed: "0x0",
           baseFeePerGas: "0x1",
@@ -582,6 +742,54 @@ async function chain() {
       const start = Number(from < 1n ? 1n : from);
       const page = c.positions.slice(start - 1, start - 1 + Number(count)).map(position);
       return answer({ result: encodeFunctionResult({ abi: earnAbi, functionName: "getPositions", result: page as any }) });
+    }
+    if (req.method === "eth_getLogs") {
+      if (c.logsDown) return answer({ error: { code: -32603, message: "internal error" } });
+      const f = req.params[0];
+      const lo = Number(BigInt(f.fromBlock));
+      const hi = Number(BigInt(f.toBlock));
+      c.logRanges.push([lo, hi]);
+      if (hi - lo + 1 > 10_000) return answer({ error: { code: -32602, message: "block range is too wide" } });
+      const logs = c.logs
+        .filter((l) => l.block >= lo && l.block <= hi)
+        .map((l, i) => {
+          const writer = (c.positions[l.id - 1]?.writer ?? "0x00000000000000000000000000000000000000aa") as Hex;
+          return {
+            address: EARN_CORE.toLowerCase(),
+            topics: encodeEventTopics({ abi: settledEvent, eventName: "OptionSettled", args: { id: BigInt(l.id), writer } }),
+            data: encodeAbiParameters([{ type: "uint64" }, { type: "bool" }, { type: "uint128" }, { type: "bool" }], [6_000_000_000_000n, false, 0n, !!l.viaFallback]),
+            blockNumber: `0x${l.block.toString(16)}`,
+            blockHash: `0x${"22".repeat(32)}`,
+            transactionHash: l.tx,
+            transactionIndex: "0x0",
+            logIndex: `0x${i.toString(16)}`,
+            removed: false,
+          };
+        });
+      return answer({ result: logs });
+    }
+    if (req.method === "eth_getTransactionByHash") {
+      const hash = req.params[0] as string;
+      return answer({
+        result: {
+          hash,
+          from: c.senders[hash] ?? "0x00000000000000000000000000000000000000cc",
+          to: EARN_CORE.toLowerCase(),
+          blockHash: `0x${"22".repeat(32)}`,
+          blockNumber: "0x60",
+          transactionIndex: "0x0",
+          nonce: "0x0",
+          gas: "0x5208",
+          gasPrice: "0x1",
+          value: "0x0",
+          input: "0x",
+          type: "0x0",
+          chainId: "0x164ce",
+          v: "0x1b",
+          r: `0x${"33".repeat(32)}`,
+          s: `0x${"44".repeat(32)}`,
+        },
+      });
     }
     answer({ error: { code: -32601, message: `method ${req.method} not found` } });
   });
@@ -853,5 +1061,212 @@ describe("the script end to end (stand-in chain and webhook)", () => {
 
   test("PAGE matches the keeper's page size", () => {
     assert.equal(PAGE, 200n);
+  });
+});
+
+describe("the settlement report and the Telegram chat lookup, end to end", () => {
+  let rpc: Awaited<ReturnType<typeof chain>>;
+  let hook: Awaited<ReturnType<typeof webhook>>;
+  let state = "";
+  const KEEPER = DESK_KEEPER.toLowerCase();
+  const WRITER = "0x00000000000000000000000000000000000000dd";
+  const TX_KEEPER = `0x${"ab".repeat(32)}` as Hex;
+  const TX_WRITER = `0x${"cd".repeat(32)}` as Hex;
+  const TG_TOKEN = "7777777:TELEGRAM-TOKEN-do-not-print";
+  let expiry = 0;
+  const env = (over: Record<string, string> = {}) => ({
+    ALERT_RPC_URL: rpc.url,
+    ALERT_HEALTH_URL: "off",
+    ALERT_STATE_FILE: state,
+    ALERT_WEBHOOK_KIND: "slack",
+    ALERT_WEBHOOK_URL: `${hook.url}/services/T/B/SLACK-TOKEN-do-not-print`,
+    ALERT_REPORT: "all",
+    ALERT_EXPLORER_URL: "https://explorer.test",
+    ...over,
+  });
+
+  before(async () => {
+    rmSync(resolve(DIR, "report"), { recursive: true, force: true });
+    mkdirSync(resolve(DIR, "report"), { recursive: true });
+    state = resolve(DIR, "report/state.json");
+    rpc = await chain();
+    rpc.head = 50_000;
+    hook = await webhook();
+    expiry = Math.floor(Date.now() / 1000) - 20 * 60;
+    // Id 1 an older settled fixing; ids 2-4 the fixing reported here (4 is its writer's own).
+    rpc.positions = [
+      { expiry: expiry - 7 * 86_400, state: 2 },
+      { expiry, state: OPEN },
+      { expiry, state: OPEN },
+      { expiry, state: OPEN, writer: WRITER },
+    ];
+  });
+
+  test("late, then all settled: the first alert, then one report with who settled them and an example", async () => {
+    hook.hits.length = 0;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(hook.hits[0].body.text, /^Writ Earn: 3 positions of the .* fixing are still unsettled 20 min after expiry\./);
+    // First seen 20 min after its expiry, so its report reads from id 1.
+    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).watch, { [String(expiry)]: { minId: "1", open: 3 } });
+
+    rpc.positions[1].state = 2;
+    rpc.positions[2].state = 2;
+    rpc.positions[3].state = 2;
+    // Block = head - seconds before now: the keeper 3 min after expiry, the writer 5 min 30 s after.
+    const blockAt = (t: number) => rpc.head - (Math.floor(Date.now() / 1000) - t);
+    rpc.logs = [
+      { id: 2, tx: TX_KEEPER, block: blockAt(expiry + 180) },
+      { id: 3, tx: TX_KEEPER, block: blockAt(expiry + 180) },
+      { id: 4, tx: TX_WRITER, block: blockAt(expiry + 330) },
+    ];
+    rpc.senders = { [TX_KEEPER]: KEEPER, [TX_WRITER]: WRITER };
+    hook.hits.length = 0;
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.equal(
+      hook.hits[0].body.text,
+      `Writ Earn: all 3 positions of the ${fmtExpiry(expiry)} fixing are settled, the last one 5 min after expiry. Settled by the keeper 2, by their writer 1, by another wallet 0. 3 were still unsettled at the first late alert. Example: https://explorer.test/tx/${TX_KEEPER}`,
+    );
+    // The logs were read from about the expiry's block on, never wider than 10,000 blocks.
+    assert.ok(rpc.logRanges.length >= 1);
+    assert.ok(rpc.logRanges[0][0] <= blockAt(expiry) && rpc.logRanges[0][0] >= blockAt(expiry) - 200, `from ${rpc.logRanges[0][0]}`);
+    assert.ok(rpc.logRanges.every(([a, b]) => b - a + 1 <= 10_000));
+    assert.match(r.stdout, /sent via slack \(report /);
+    const saved = JSON.parse(readFileSync(state, "utf8"));
+    assert.deepEqual(saved.watch, {});
+    assert.deepEqual(saved.expiries, {});
+
+    hook.hits.length = 0;
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 0, "the report is sent once");
+  });
+
+  test("--report builds the report on demand, prints it with --dry-run and touches no state", async () => {
+    const before = readFileSync(state, "utf8");
+    hook.hits.length = 0;
+    const r = await cli(["--report", String(expiry), "--dry-run"], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /Settled by the keeper 2, by their writer 1, by another wallet 0\. Example: https:\/\/explorer\.test\/tx\/0xabab/);
+    assert.doesNotMatch(r.stdout, /first late alert/);
+    assert.equal(hook.hits.length, 0);
+    assert.equal(readFileSync(state, "utf8"), before);
+    const sent = await cli(["--report", String(expiry)], env());
+    assert.equal(sent.code, 0, sent.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.doesNotMatch(sent.stdout + sent.stderr, /SLACK-TOKEN/);
+    assert.equal((await cli(["--report"], env())).code, 2, "--report needs an expiry");
+    assert.equal((await cli(["--report", "soon"], env())).code, 2);
+    // No position with that expiry: refused, nothing sent.
+    hook.hits.length = 0;
+    const none = await cli(["--report", String(expiry + 3600)], env());
+    assert.equal(none.code, 1);
+    assert.match(none.stderr, /no position has the expiry/);
+    assert.equal(hook.hits.length, 0);
+  });
+
+  test("--report on an expiry far back reads the logs in 10,000-block chunks", async () => {
+    const old = Math.floor(Date.now() / 1000) - 6 * 3600;
+    rpc.positions.push({ expiry: old, state: 2 });
+    const id = rpc.positions.length;
+    rpc.logs.push({ id, tx: TX_KEEPER, block: rpc.head - 6 * 3600 + 60 });
+    rpc.logRanges.length = 0;
+    const r = await cli(["--report", String(old), "--dry-run"], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /all 1 position of the .* fixing is settled, the last one 1 min after expiry\. Settled by the keeper 1,/);
+    assert.ok(rpc.logRanges.length >= 1 && rpc.logRanges.every(([a, b]) => b - a + 1 <= 10_000));
+  });
+
+  test("a settled position whose log is not found is counted as such", async () => {
+    // Expired 19 min ago and still open: late-alerted first.
+    rpc.positions.push({ expiry: expiry + 60, state: OPEN });
+    const id = rpc.positions.length;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    rpc.positions[id - 1].state = 2;
+    hook.hits.length = 0;
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(
+      hook.hits[0].body.text,
+      /^Writ Earn: all 1 position of the .* fixing is settled\. Settled by the keeper 0, by their writer 0, by another wallet 0, log not found 1\. 1 was still unsettled at the first late alert\.$/,
+    );
+  });
+
+  test("a report whose details cannot be read waits a few runs, then goes out saying so", async () => {
+    // Expires in a moment: watched, never late.
+    const soon = Math.floor(Date.now() / 1000) + 2;
+    rpc.positions.push({ expiry: soon, state: OPEN });
+    const id = rpc.positions.length;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    await new Promise((d) => setTimeout(d, 2500));
+    rpc.positions[id - 1].state = 2;
+    rpc.logsDown = true;
+    hook.hits.length = 0;
+    for (let k = 1; k < 5; k++) {
+      r = await cli([], env());
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stderr, new RegExp(`report waits for the next run \\(${k} of 5\\)`));
+      assert.equal(JSON.parse(readFileSync(state, "utf8")).watch[String(soon)].reportTries, k);
+    }
+    assert.equal(hook.hits.length, 0, "nothing sent while it waits");
+    r = await cli([], env());
+    rpc.logsDown = false;
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.text, /^Writ Earn: every position of the .* fixing is settled, 0 min after expiry\. Who settled them could not be read: RPC error -32603: internal error\.$/);
+    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).watch, {}, "sent once");
+  });
+
+  test("--telegram-chats lists the chats the bot has seen and never prints the token", async () => {
+    const updates = { ok: true, result: [{ update_id: 1, message: { chat: { id: -1001234567890, type: "supergroup", title: "Writ Ops" }, text: "/start@writ_ops_bot" } }] };
+    const tg = await serve((req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      if (req.url === `/bot${TG_TOKEN}/getMe`) return res.end(JSON.stringify({ ok: true, result: { username: "writ_ops_bot" } }));
+      if (req.url === `/bot${TG_TOKEN}/getUpdates`) return res.end(JSON.stringify(updates));
+      res.writeHead(404);
+      res.end(JSON.stringify({ ok: false, description: "Not Found" }));
+    });
+    const r = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: TG_TOKEN, ALERT_TELEGRAM_API_URL: tg });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /bot @writ_ops_bot/);
+    assert.match(r.stdout, /-1001234567890 {2}supergroup {2}Writ Ops/);
+    assert.doesNotMatch(r.stdout + r.stderr, /TELEGRAM-TOKEN|7777777/);
+
+    // Asked for when not in the env (the prompt is stood in for here).
+    const lines: string[] = [];
+    const log = console.log;
+    console.log = (...a: unknown[]) => lines.push(a.join(" "));
+    try {
+      const code = await main(["--telegram-chats"], { ALERT_TELEGRAM_API_URL: tg }, { askSecret: async () => TG_TOKEN });
+      assert.equal(code, 0);
+    } finally {
+      console.log = log;
+    }
+    assert.ok(lines.some((l) => l.includes("-1001234567890")));
+    assert.ok(!lines.join("\n").includes("TELEGRAM-TOKEN"));
+
+    // A group upgraded to a supergroup: only the new id is listed.
+    updates.result = [
+      { update_id: 2, message: { chat: { id: -4012345678, type: "group", title: "Writ Ops" }, text: "/start@writ_ops_bot" } },
+      { update_id: 3, message: { chat: { id: -4012345678, type: "group", title: "Writ Ops" }, migrate_to_chat_id: -1002222333444 } },
+      { update_id: 4, message: { chat: { id: -1002222333444, type: "supergroup", title: "Writ Ops" }, text: "hi" } },
+    ] as any;
+    const moved = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: TG_TOKEN, ALERT_TELEGRAM_API_URL: tg });
+    assert.equal(moved.code, 0, moved.stderr);
+    assert.match(moved.stdout, /-1002222333444 {2}supergroup {2}Writ Ops/);
+    assert.doesNotMatch(moved.stdout, /-4012345678/);
+
+    // No chat seen yet: a hint, exit 1. A bad token: refused before any call.
+    updates.result = [];
+    const none = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: TG_TOKEN, ALERT_TELEGRAM_API_URL: tg });
+    assert.equal(none.code, 1);
+    assert.match(none.stdout, /no chats yet\. In the group, send \/start@writ_ops_bot/);
+    const badToken = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: "not-a-token", ALERT_TELEGRAM_API_URL: tg });
+    assert.equal(badToken.code, 2);
   });
 });
