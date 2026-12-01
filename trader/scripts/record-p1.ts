@@ -156,7 +156,7 @@ try {
   summary.instrument = askSel.replace("chain-ask-", "");
   await click(`[data-testid="${askSel}"]`, "ask cell");
   await until(q('[data-testid="ticket-submit"]'), "ticket");
-  const askPrice = (await text(`[data-testid="${askSel}"]`)).trim();
+  const askPrice = (await text(`[data-testid="${askSel}"]`)).trim().replace(/,/g, "");
   summary.ask_price = askPrice;
   await caption(`buy 3 lots GTC at ${askPrice}: the book offers 1 lot`);
   await type('[data-testid="ticket-lots"]', "3");
@@ -175,10 +175,20 @@ try {
 
   await caption("close the 1 lot before expiry (reduce-only IOC inside the band)");
   await click('[data-testid="tab-positions"]', "positions tab");
-  await until(q('[data-testid^="close-"]'), "close button");
+  // The positions table's Close (the banner's Close session shares the prefix).
+  const closeSel = '.bottom [data-testid^="close-BTC-"]';
+  await until(q(closeSel), "close button");
   await sleep(1200);
-  await click('[data-testid^="close-"]', "close");
-  await until(`!document.querySelector('[data-testid^="close-"]')`, "position closed", 40_000);
+  await click(closeSel, "close");
+  await until(`!!document.querySelector('[data-testid="close-confirm"]') && !document.querySelector('[data-testid="close-confirm"]').disabled`, "close dialog ready", 20_000);
+  await sleep(1500);
+  summary.close_dialog = await text('[data-testid="close-modal"]');
+  await click('[data-testid="close-confirm"]', "confirm close");
+  await until(q('[data-testid="close-result"]'), "close result", 40_000);
+  await sleep(2500);
+  summary.close_result = await text('[data-testid="close-modal"]');
+  await click('[data-testid="close-done"]', "close dialog");
+  await until(`!document.querySelector(${JSON.stringify(closeSel)})`, "position closed", 40_000);
   await sleep(1500);
   await caption("history and trades");
   await click('[data-testid="tab-history"]', "history tab");

@@ -64,6 +64,7 @@ import {
   restoreWallet,
   useWallet,
 } from "../lib/wallet";
+import PayoffChart from "./PayoffChart";
 
 type Inst = {
   instrument_name: string;
@@ -121,11 +122,26 @@ const GAS_ETH = cfg.local ? "ETH on the local chain (Get gas)" : "GIWA Sepolia E
 const btc = (lots: number) => (lots / 100).toFixed(2);
 const usd = (v: number, d = 2) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
 const fmtTime = (t: number) => new Date(t * 1000).toISOString().slice(11, 16) + " UTC";
-const fmtExpiry = (t: number) => {
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const at8 = (t: number) => {
   const d = new Date(t * 1000);
-  const day = d.toISOString().slice(5, 10);
-  return d.getUTCHours() === 8 && d.getUTCMinutes() === 0 ? `${day} 08:00` : `${day} ${d.toISOString().slice(11, 16)}`;
+  return d.getUTCHours() === 8 && d.getUTCMinutes() === 0;
 };
+const fmtDay = (t: number) => {
+  const d = new Date(t * 1000);
+  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
+};
+/** "Dec 4" for the weekly 08:00 UTC expiries, "Dec 1 14:30 UTC" for a short test series. */
+const fmtExpiry = (t: number) => (at8(t) ? fmtDay(t) : `${fmtDay(t)} ${fmtTime(t)}`);
+/** "Fri Dec 4 2026, 08:00 UTC" */
+const fmtExpiryFull = (t: number) => {
+  const d = new Date(t * 1000);
+  return `${WEEKDAYS[d.getUTCDay()]} ${fmtDay(t)} ${d.getUTCFullYear()}, ${fmtTime(t)}`;
+};
+/** The contract as a person reads it: "BTC $61,000 Call · Dec 4". */
+const titleOf = (i: { strike: number; option_type: "call" | "put"; expiry: number }) =>
+  `BTC $${i.strike.toLocaleString("en-US")} ${i.option_type === "call" ? "Call" : "Put"} · ${fmtExpiry(i.expiry)}`;
 const short = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;
 /**
  * The team maker label, always from the matcher: "team maker" for a level that
@@ -146,6 +162,54 @@ const txLink = (hash: string) =>
       {short(hash)}
     </a>
   );
+
+type CloseResult = {
+  lots: number;
+  limit: number;
+  filled: number;
+  /** tUSDC received (closing a long) or paid (closing a short). */
+  amount: number;
+  avgPx: number | null;
+  /** Against the position's average entry price; null without one. */
+  pnl: number | null;
+  remaining: number;
+  released: number;
+  status: string;
+  reason: string | null;
+  fillIds: string[];
+};
+type CloseFlow = {
+  name: string;
+  pi: Inst;
+  long: boolean;
+  /** Lots held when the dialog opened. */
+  held: number;
+  avg: number | null;
+  lots: string;
+  /** The user changed the amount; until then it follows what can be closed. */
+  lotsTouched: boolean;
+  limit: string;
+  limitTouched: boolean;
+  quote: any | null;
+  quoteErr: string | null;
+  stage: "edit" | "sending" | "done";
+  result: CloseResult | null;
+};
+type CloseCalc = {
+  ready: boolean;
+  n: number | null;
+  max: number;
+  limit: number | null;
+  suggested: number | null;
+  estimate: number;
+  estAvg: number | null;
+  fillable: number;
+  bound: number | null;
+  estPnl: number | null;
+  problem: string | null;
+  manual: boolean;
+  note: string | null;
+};
 
 let nonceCounter = 0;
 const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000);
@@ -182,7 +246,7 @@ export default function Terminal() {
   const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean }[]>([]);
 
   const [side, setSide] = useState<"buy" | "sell">("buy");
-  const [lots, setLots] = useState("3");
+  const [lots, setLots] = useState("1");
   const [price, setPrice] = useState("");
   const [tif, setTif] = useState<"gtc" | "ioc">("gtc");
   const [reduceOnly, setReduceOnly] = useState(false);
@@ -191,6 +255,8 @@ export default function Terminal() {
   const [manualLots, setManualLots] = useState("");
   /** Instruments where a normal Close found nothing executable inside the band. */
   const [closeBlocked, setCloseBlocked] = useState<Record<string, boolean>>({});
+  /** The Close dialog: what closing returns now, then what filled. */
+  const [closeFlow, setCloseFlow] = useState<CloseFlow | null>(null);
   /** undefined: not asked yet; null: this matcher has no relayer or did not answer. */
   const [relayInfo, setRelayInfo] = useState<RelayInfo | null | undefined>(undefined);
   const [relayJob, setRelayJob] = useState<RelayJob | null>(null);
@@ -559,6 +625,7 @@ export default function Terminal() {
     setOrders([]);
     setMyTrades([]);
     setManualExit(null);
+    setCloseFlow(null);
     setCloseBlocked({});
     setRelayFails(0);
     setLoginRetry(0);
@@ -951,8 +1018,27 @@ export default function Terminal() {
         tif: tif === "gtc" ? TIF.GTC : TIF.IOC,
         reduceOnly: tif === "ioc" && reduceOnly,
       });
-      if (r.status === "rejected") toast(`Order rejected: ${r.reason}`, true);
-      else toast(`Order ${r.order?.order_status ?? r.status}: ${r.fills.reduce((a: number, f: any) => a + f.legs.reduce((x: number, l: any) => x + l.lots, 0), 0)} lot(s) matched`);
+      if (r.status === "rejected") {
+        toast(`Order rejected: ${r.reason}`, true);
+        return;
+      }
+      const legs = r.fills.flatMap((f: any) => f.legs) as { lots: number; price: number }[];
+      const got = legs.reduce((a, x) => a + x.lots, 0);
+      const amount = legs.reduce((a, x) => a + x.lots * x.price, 0) / 100;
+      const rest = l - got;
+      // Only an order the matcher still holds open rests in the book; a
+      // cancelled one (an IOC remainder, or a self-match) says why.
+      const st = r.order?.order_status ?? r.status;
+      const why =
+        r.reason === "self_match"
+          ? "your own resting order is the best price; cancel it first"
+          : r.reason === "ioc_remainder"
+            ? "IOC cancels what does not fill at once"
+            : r.reason ?? st;
+      const restText = rest <= 0 ? "" : st === "open" ? `; ${btc(rest)} BTC rests in the book at ${p}` : `; the other ${btc(rest)} BTC was cancelled (${why})`;
+      if (got) toast(`${side === "buy" ? "Bought" : "Sold"} ${btc(got)} BTC for ${usd(amount)} tUSDC${restText}`);
+      else if (st === "open") toast(`Order rests in the book: ${btc(l)} BTC at ${p}`);
+      else toast(`Nothing filled: ${why}`, r.reason === "self_match");
     });
 
   const cancel = (nonce: string) =>
@@ -980,38 +1066,107 @@ export default function Terminal() {
       toast("All signed orders invalidated");
     });
 
-  const closePosition = (p: any) =>
-    run("Close", async () => {
-      const t = await rpc<Ticker>("public/get_ticker", { instrument_name: p.instrument_name });
-      const pi = instruments.find((i) => i.instrument_name === p.instrument_name)!;
-      chooseSeries(pi.instrument_name);
-      const long = p.amount_lots > 0;
-      const blocked = (why: string) => {
-        if (!isCurrentAccount(account)) throw new AccountChangedError();
-        setCloseBlocked((b) => ({ ...b, [p.instrument_name]: true }));
-        toast(`${why} Manual exit is now available for this position.`, true);
-      };
-      // No band (mark unavailable or below a tick) or no session buy at all: a
-      // session Close cannot trade; do not send it.
-      if (!t.band) return blocked("Close needs a valid mark and band.");
-      if (!long && t.band.cap < 1) return blocked("The band allows no session buy in this series.");
-      const lots = Math.min(Math.abs(p.amount_lots), 100);
-      const r = await signAndSendFor(pi, {
-        seriesId: BigInt(pi.series_id),
-        isBuy: !long,
-        lots: BigInt(lots),
-        limitPrice: BigInt(long ? t.band.floor : t.band.cap),
-        tif: TIF.IOC,
-        reduceOnly: true,
-      });
-      const filled = r.fills.reduce((a: number, f: any) => a + f.legs.reduce((x: number, l: any) => x + l.lots, 0), 0);
-      if (r.status === "rejected") {
-        if (r.reason === "nothing_to_close") toast("Close rejected: these lots are tied to your own resting orders. Cancel them first.", true);
-        else if (["price_band", "mark_unavailable", "bad_price"].includes(r.reason)) blocked(`Close rejected (${r.reason}).`);
-        else toast(`Close rejected: ${r.reason}`, true);
-      } else if (filled === 0) blocked("No executable price inside the band.");
-      else toast(`Close matched ${filled} lot(s)${Math.abs(p.amount_lots) > 100 ? "; one order closes at most 100 lots, close again for the rest" : ""}`);
+  /**
+   * Close, in two steps: the dialog first shows what closing would return now
+   * (from the counter orders this session order can reach, inside its band)
+   * and the least it accepts; Confirm sends one reduce-only IOC order signed
+   * by the session key. The same dialog then shows what filled.
+   */
+  // `left`: what the previous close in this dialog left open. The positions
+  // read from the chain lag until that fill lands on GIWA, so it caps them.
+  const openClose = (ps: any, left?: number) => {
+    const pi = instruments.find((i) => i.instrument_name === ps.instrument_name);
+    if (!pi || !account) return;
+    chooseSeries(pi.instrument_name);
+    const held = left != null ? Math.min(Math.abs(ps.amount_lots), left) : Math.abs(ps.amount_lots);
+    setCloseFlow({
+      name: pi.instrument_name,
+      pi,
+      long: ps.amount_lots > 0,
+      held,
+      avg: ps.average_price != null ? Number(ps.average_price) : null,
+      lots: String(Math.min(held, 100)),
+      lotsTouched: false,
+      limit: "",
+      limitTouched: false,
+      quote: null,
+      quoteErr: null,
+      stage: "edit",
+      result: null,
     });
+  };
+
+  const confirmClose = (c: CloseCalc) =>
+    run("Close", async () => {
+      const f = closeFlow;
+      if (!f || f.stage !== "edit" || !c.ready || c.n == null || c.limit == null) return;
+      if (!isCurrentAccount(account)) throw new AccountChangedError();
+      setCloseFlow({ ...f, stage: "sending" });
+      let r: any;
+      try {
+        r = await signAndSendFor(f.pi, {
+          seriesId: BigInt(f.pi.series_id),
+          isBuy: !f.long,
+          lots: BigInt(c.n),
+          limitPrice: BigInt(c.limit),
+          tif: TIF.IOC,
+          reduceOnly: true,
+        });
+      } catch (e) {
+        setCloseFlow((x) => (x && x.name === f.name && x.stage === "sending" ? { ...x, stage: "edit" } : x));
+        throw e;
+      }
+      if (!isCurrentAccount(account)) return;
+      const legs = r.fills.flatMap((x: any) => x.legs) as { lots: number; price: number }[];
+      const filled = legs.reduce((a, l) => a + l.lots, 0);
+      const amount = legs.reduce((a, l) => a + l.lots * l.price, 0) / 100;
+      const result: CloseResult = {
+        lots: c.n,
+        limit: c.limit,
+        filled,
+        amount,
+        avgPx: filled ? (amount * 100) / filled : null,
+        pnl: f.avg != null && filled ? (f.long ? amount - (f.avg * filled) / 100 : (f.avg * filled) / 100 - amount) : null,
+        remaining: f.held - filled,
+        released: f.long ? 0 : filled * Number(f.pi.collateral_per_lot),
+        status: r.status,
+        reason: r.reason ?? null,
+        fillIds: r.fills.map((x: any) => x.fill_id),
+      };
+      setCloseFlow((x) => (x && x.name === f.name ? { ...x, stage: "done", result } : x));
+      // Nothing traded for a band or mark reason: the main-wallet exit is offered next to Close.
+      if (filled === 0 && (r.status !== "rejected" || ["price_band", "mark_unavailable", "bad_price"].includes(r.reason)))
+        setCloseBlocked((b) => ({ ...b, [f.name]: true }));
+    });
+
+  // While the dialog waits for Confirm, the prices it shows follow the book.
+  useEffect(() => {
+    if (!closeFlow || closeFlow.stage !== "edit" || !account) return;
+    const { name, long } = closeFlow;
+    const acct = account;
+    let live = true;
+    const load = async () => {
+      try {
+        const q = await priv("private/get_exit_quote", { instrument_name: name, direction: long ? "sell" : "buy" });
+        if (!live || !isCurrentAccount(acct)) return;
+        setCloseFlow((f) => {
+          if (!f || f.name !== name || f.stage !== "edit") return f;
+          const cap = Math.min(f.held, 100, q.closable_lots ?? f.held);
+          const lots = !f.lotsTouched && cap >= 1 ? String(cap) : f.lots;
+          return { ...f, quote: q, quoteErr: null, lots };
+        });
+      } catch (e: any) {
+        if (live) setCloseFlow((f) => (f && f.name === name && f.stage === "edit" ? { ...f, quoteErr: e.message ?? String(e) } : f));
+      }
+    };
+    void load();
+    const t = setInterval(load, 2_500);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [closeFlow?.name, closeFlow?.stage, account, priv]);
 
   const signAndSendFor = async (pi: Inst, o: Omit<Order, "account" | "signer" | "nonce" | "epoch" | "expiry">, opts: { main?: boolean; expirySec?: number } = {}) => {
     if (!account || !token) throw new Error("not ready");
@@ -1230,22 +1385,40 @@ export default function Terminal() {
   // the mark), also after an automatic pick or roll; a price the user typed for
   // the series stays.
   const pricedFor = useRef<string | null>(null);
+  /** The series whose limit the user set (typed, or took the best quote); Buy/Sell then leaves it alone. */
+  const typedFor = useRef<string | null>(null);
+  const quoteFor = (t: Ticker, s: "buy" | "sell") => String(Math.max(1, Math.round(s === "buy" ? (t.best_ask_price ?? t.mark_price!) : (t.best_bid_price ?? t.mark_price!))));
   useEffect(() => {
     if (!selected || !tk?.mark_price || pricedFor.current === selected) return;
     pricedFor.current = selected;
-    setPrice(String(Math.max(1, Math.round(side === "buy" ? (tk.best_ask_price ?? tk.mark_price) : (tk.best_bid_price ?? tk.mark_price)))));
+    typedFor.current = null;
+    setPrice(quoteFor(tk, side));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, tk?.mark_price]);
+  // Buy starts from the ask and Sell from the bid, unless the user set the limit.
+  useEffect(() => {
+    if (!selected || !tk?.mark_price || typedFor.current === selected) return;
+    setPrice(quoteFor(tk, side));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [side]);
 
   const myPos = positions.find((p) => p.instrument_name === selected)?.amount_lots ?? 0;
   const l = Number(lots) || 0;
   const p = Number(price) || 0;
+  const lotsOk = Number.isInteger(l) && l >= 1 && l <= 100;
+  const priceOk = Number.isInteger(p) && p >= 1;
   // Prices are tUSDC per 1 BTC and a lot is 0.01 BTC: premium = lots x price x 0.01.
-  const premium = Number.isInteger(l) && l >= 1 && Number.isInteger(p) && p >= 1 ? formatUsdc(premiumOf(BigInt(l), BigInt(p))) : null;
+  // There is no trading fee, so at the limit this is the most a buy pays.
+  const premium = lotsOk && priceOk ? formatUsdc(premiumOf(BigInt(l), BigInt(p))) : null;
+  const premiumNum = lotsOk && priceOk ? (l * p) / 100 : 0;
   const collPerLot = inst ? Number(inst.collateral_per_lot) : 0;
   const opening = side === "sell" ? Math.max(0, l - Math.max(0, myPos)) : 0;
   const lockNew = side === "sell" && !(tif === "ioc" && reduceOnly) ? opening * collPerLot : 0;
   const breakeven = inst ? (inst.option_type === "call" ? inst.strike + p : inst.strike - p) : 0;
+  // The order opens a new position only when it does not trade against one
+  // this account already holds; otherwise it closes those lots first, and its
+  // own payoff picture would mislead.
+  const offsets = side === "buy" ? myPos < 0 : myPos > 0;
   const bandWarn =
     tk?.band && p > 0 ? (side === "buy" ? (tk.band.cap < 1 || p > tk.band.cap ? `above the session band (max ${tk.band.cap})` : null) : p < tk.band.floor ? `below the session band (min ${tk.band.floor})` : null) : null;
 
@@ -1253,6 +1426,14 @@ export default function Terminal() {
   // From a ticker that is still polled (the selected series, else the shown
   // expiry), not the first one ever seen, which goes stale after a roll.
   const anyTicker = tk ?? chainRows.map((r) => tickers[r.call?.instrument_name ?? ""] ?? tickers[r.put?.instrument_name ?? ""]).find(Boolean);
+  const spotPx = anyTicker?.index_price ?? null;
+  // Where the BTC index falls between the strikes of the shown expiry.
+  const spotRow = spotPx == null || !chainRows.length ? -1 : (() => {
+    const i = chainRows.findIndex((r) => r.strike > spotPx);
+    return i < 0 ? chainRows.length : i;
+  })();
+  const sourceName = (s: string | null | undefined) =>
+    s === "pyth" ? "Pyth BTC/USD" : s === "coinbase_spot" ? "Coinbase spot (local test feed)" : s ?? "—";
 
   // ------------------------------------------------------------------- render
 
@@ -1301,19 +1482,288 @@ export default function Terminal() {
   );
   const gasNote = lowEth && <div className="dim">These steps are transactions from your wallet and need {GAS_ETH} for gas; this wallet has {noGas ? "none" : "very little"}.</div>;
 
+  const nameOf = (n: string) => {
+    const i = instruments.find((x) => x.instrument_name === n);
+    return i ? titleOf(i) : n;
+  };
+  const bestPx = side === "buy" ? (tk?.best_ask_price ?? null) : (tk?.best_bid_price ?? null);
+  const setTicketPrice = (v: number) => {
+    pricedFor.current = selected;
+    typedFor.current = null;
+    setPrice(String(v));
+  };
+  const lotsError = lotsOk ? null : Number.isInteger(l) && l > 100 ? "One order takes at most 100 lots (1 BTC)." : "Enter a whole number of lots (1 lot = 0.01 BTC).";
+  const isCall = inst?.option_type === "call";
+  const strikeTxt = inst ? `$${inst.strike.toLocaleString("en-US")}` : "";
+  // The order seen as a new position, at its limit: a buyer loses at most the
+  // premium; a seller's loss stops at the collateral locked per lot.
+  const maxLoss = side === "buy" ? premiumNum : Math.max(0, l * collPerLot - premiumNum);
+  const maxLossWhen =
+    side === "buy"
+      ? `the premium, if BTC ends at or ${isCall ? "below" : "above"} ${strikeTxt}`
+      : isCall
+        ? `collateral minus premium, if BTC ends at or above $${inst ? (inst.strike + collPerLot * 100).toLocaleString("en-US") : ""}`
+        : "collateral minus premium, if BTC ends at $0";
+  const maxProfit =
+    side === "buy"
+      ? isCall
+        ? "no cap above breakeven"
+        : `${usd(Math.max(0, (l * (inst?.strike ?? 0)) / 100 - premiumNum))} tUSDC at BTC $0`
+      : `${premium ?? "—"} tUSDC, the premium`;
+
+  // ------------------------------------------------------------ close math
+
+  const closeCalc: CloseCalc | null = (() => {
+    const f = closeFlow;
+    if (!f) return null;
+    const q = f.quote;
+    const band: { floor: number; cap: number } | null = q?.band ?? null;
+    const max = Math.max(0, Math.min(f.held, 100, q?.closable_lots ?? f.held));
+    const n0 = Number(f.lots);
+    const n = Number.isInteger(n0) && n0 >= 1 && n0 <= max ? n0 : null;
+    // The counter orders a limit reaches, best first, for n lots.
+    // One order fills at most single_order_lots (it reaches at most 10 maker orders).
+    const walk = (lim: number) => {
+      let rem = Math.min(n ?? 0, q?.single_order_lots || 100);
+      let sum = 0;
+      let got = 0;
+      let worst: number | null = null;
+      for (const lv of (q?.levels ?? []) as { price: number; lots: number }[]) {
+        if (rem <= 0) break;
+        if (f.long ? lv.price < lim : lv.price > lim) continue;
+        const take = Math.min(rem, lv.lots);
+        sum += take * lv.price;
+        rem -= take;
+        got += take;
+        worst = lv.price;
+      }
+      return { sum, got, worst };
+    };
+    const bandLim = band ? (f.long ? band.floor : band.cap) : null;
+    const reach = bandLim != null ? walk(bandLim) : { sum: 0, got: 0, worst: null };
+    // 5% room past the worst price needed right now, never outside the session band.
+    const suggested =
+      reach.worst == null || !band ? null : f.long ? Math.max(band.floor, Math.floor(reach.worst * 0.95)) : Math.min(band.cap, Math.ceil(reach.worst * 1.05));
+    const typed = Number(f.limit);
+    const limit = f.limitTouched ? (f.limit !== "" && Number.isInteger(typed) && typed >= 1 ? typed : null) : suggested;
+    const inBand = limit != null && band != null && (f.long ? limit >= band.floor : limit <= band.cap);
+    const w = limit != null && inBand ? walk(limit) : reach;
+    const estimate = w.sum / 100;
+    const other = f.long ? "buyer" : "seller";
+    const problem =
+      !q && !f.quoteErr
+        ? "Reading the best prices…"
+        : f.quoteErr
+          ? `Could not read the prices: ${f.quoteErr}`
+          : !band || q.mark_status !== "ok"
+            ? "There is no valid mark right now, so a session close cannot trade."
+            : !f.long && band.cap < 1
+              ? "The session band allows no buy in this series."
+              : max < 1
+                ? "Nothing can be closed now: these lots are tied to your own resting orders. Cancel them first."
+                : n == null
+                  ? `Amount must be 1 to ${max} lots.`
+                  : reach.got === 0
+                    ? q.blocked_by_own_order != null
+                      ? `Your own ${f.long ? "bid" : "ask"} at ${q.blocked_by_own_order} is first in the book; cancel it first.`
+                      : `No ${other} inside the session band right now.`
+                    : limit == null
+                        ? `Set the ${f.long ? "lowest" : "highest"} price you accept.`
+                        : !inBand
+                          ? `The session band allows ${f.long ? `no sale below ${band.floor}` : `no buy above ${band.cap}`}.`
+                          : w.got === 0
+                            ? `No ${other} reaches your price right now; nothing would fill.`
+                            : null;
+    const manual = !!q && (!band || q.mark_status !== "ok" || (!f.long && band.cap < 1) || (n != null && reach.got === 0 && q.blocked_by_own_order == null));
+    const note =
+      problem || n == null
+        ? null
+        : w.got < n && q?.blocked_by_own_order != null
+          ? `Your own ${f.long ? "bid" : "ask"} at ${q.blocked_by_own_order} is next in the book, so this close stops after ${btc(w.got)} BTC; cancel it to close more.`
+          : w.got < n
+          ? `Only ${btc(w.got)} BTC can be ${f.long ? "sold" : "bought back"} at your price right now; the rest stays open.`
+          : f.held > max
+            ? `One order closes at most ${btc(max)} BTC here; close again for the rest.`
+            : null;
+    return {
+      ready: !problem && !!n && limit != null,
+      n,
+      max,
+      limit,
+      suggested,
+      estimate,
+      estAvg: w.got ? w.sum / w.got : null,
+      fillable: w.got,
+      bound: n != null && limit != null ? (n * limit) / 100 : null,
+      estPnl: f.avg != null && w.got ? (f.long ? estimate - (f.avg * w.got) / 100 : (f.avg * w.got) / 100 - estimate) : null,
+      problem,
+      manual,
+      note,
+    };
+  })();
+  const signed = (v: number) => `${v > 0 ? "+" : v < 0 ? "−" : ""}${usd(Math.abs(v))}`;
+  const closeReason = (r: string | null) =>
+    r === "nothing_to_close"
+      ? "These lots are tied to your own resting orders. Cancel them first."
+      : r === "price_band"
+        ? "The price moved outside the session band before the order arrived."
+        : r === "mark_unavailable"
+          ? "There was no valid mark when the order arrived."
+          : r
+            ? `The matcher rejected the order (${r}).`
+            : "No counter order was at your price when the order arrived.";
+
+  const onboardingBlock = (
+    <div className="onboard">
+      {lowEth && relayInfo === undefined ? (
+        <div className="muted">
+          {relayFails >= 3 ? "Could not reach the gasless relayer; retrying. You can also use the gas path below." : "Checking whether you can join without gas…"}
+        </div>
+      ) : gasless ? (
+        <>
+          <div className="muted">
+            {renewing
+              ? "Your session has ended. Renew it with one signature; no ETH needed."
+              : "No GIWA ETH needed. One signature, then orders and cancels never open your wallet."}
+          </div>
+          <div className={`step ${sessionActive ? "done" : ""}`}>
+            <span className="n">1</span>
+            <span>
+              {renewing ? "Renew your session for 24 h" : `Join without gas · ${claimNow ? "25,000 test USDC + 24 h session" : "24 h session"}`} · 1 signature
+            </span>
+            <button className="btn small primary" data-testid="join-gasless" onClick={() => joinGasless()} disabled={!!busy || grantInFlight}>
+              {joinIssue?.retry ? "Sign again" : renewing ? "Renew" : "Join"}
+            </button>
+          </div>
+          <div className="dim" style={{ fontSize: 11.5 }} data-testid="join-notice">
+            Your wallet signs once and Writ pays the gas.{claimNow ? " 25,000 test USDC arrive in your trading balance." : ""} Withdrawing to your
+            wallet later needs GIWA Sepolia ETH.
+          </div>
+          {!claimNow && !renewing && (chainState?.clearing ?? 0n) === 0n && relayAcct && !relayAcct.faucet_ready && (
+            <div className="dim" style={{ fontSize: 11.5 }}>
+              The test USDC faucet for this wallet is ready again in {fmtWait(relayAcct.faucet_cooldown_s)}; until then the trading balance stays empty.
+            </div>
+          )}
+          {(chainState?.walletUsdc ?? 0n) > 0n && (
+            <div className="dim" style={{ fontSize: 11.5 }}>
+              Your wallet already holds {usd(Number(chainState!.walletUsdc) / 1e6)} test USDC. Moving it into the trading balance is a deposit transaction
+              and needs GIWA Sepolia ETH.
+            </div>
+          )}
+        </>
+      ) : (
+        lowEth &&
+        relayJoinBlocked &&
+        relayInfo !== null && <div className="muted">{relayJoinBlocked} Joining without gas is not available right now.</div>
+      )}
+      {joinIssue && (
+        <div className="neg" data-testid="join-issue">
+          {joinIssue.text}.{joinIssue.gasPath ? ` Use the gas path below (needs ${GAS_ETH}), or try again tomorrow.` : ""}
+          {joinIssue.noFaucet && (
+            <>
+              {" "}
+              <button className="btn small link" data-testid="join-no-faucet" onClick={() => joinGasless(true)} disabled={!!busy || grantInFlight}>
+                Join without the faucet
+              </button>
+            </>
+          )}
+        </div>
+      )}
+      {gasless && (
+        <button className="btn small link" style={{ alignSelf: "flex-start" }} onClick={() => setShowGasPath((v) => !v)}>
+          {showGasPath ? "Hide the gas path" : "Have GIWA Sepolia ETH? Use the gas path instead"}
+        </button>
+      )}
+      {(!gasless || showGasPath) && !(lowEth && relayInfo === undefined && relayFails < 3) && (
+        <>
+          <div className="muted">Three steps the first time. After this, orders and cancels do not open your wallet.</div>
+          {gasNote}
+          {cfg.local && (
+            <div className={`step ${ethOk ? "done" : ""}`}>
+              <span className="n">0</span>
+              <span>Gas for this wallet (local chain)</span>
+              <button className="btn small" data-testid="get-gas" onClick={getGas} disabled={ethOk || !!busy}>
+                {ethOk ? "Done" : "Get gas"}
+              </button>
+            </div>
+          )}
+          <div className={`step ${usdcOk ? "done" : ""}`}>
+            <span className="n">1</span>
+            <span>Get 25,000 test USDC · 1 transaction</span>
+            <button className="btn small" data-testid="get-usdc" onClick={getUsdc} disabled={noGas || usdcOk || !!busy}>
+              {usdcOk ? "Done" : "Get test USDC"}
+            </button>
+          </div>
+          <div className={`step ${sessionActive ? "done" : ""}`}>
+            <span className="n">2</span>
+            {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? (
+              <span>Deposit and start a 24 h session · 1 signature + 1 transaction</span>
+            ) : (
+              <span>Start a new 24 h session · 1 transaction (your balance is already deposited)</span>
+            )}
+            <button
+              className="btn small primary"
+              data-testid="deposit-session"
+              onClick={depositAndSession}
+              disabled={!usdcOk || !!busy}
+            >
+              {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session"}
+            </button>
+          </div>
+        </>
+      )}
+      {(busy || grantInFlight) && (
+        <div className="muted" data-testid="onboard-busy">
+          {busy ?? "Join without gas"}
+          {grantInFlight ? `: ${RELAY_STATUS_TEXT[relayJob!.status] ?? relayJob!.status}` : ""}…
+        </div>
+      )}
+    </div>
+  );
+
+  // What the ticket ends with: the order button once a session is active,
+  // otherwise the one step that comes first. Choosing a contract, an amount
+  // and a price never needs a wallet.
+  const action = !account ? (
+    <div className="action">
+      {cfg.local ? (
+        <button className="btn primary wide" data-testid="ticket-connect" onClick={() => connectDev()}>
+          Create local test wallet
+        </button>
+      ) : (
+        <button className="btn primary wide" data-testid="ticket-connect" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>
+          Connect wallet to {side}
+        </button>
+      )}
+      <div className="dim small">Choosing a contract and an amount needs no wallet; placing the order does.</div>
+    </div>
+  ) : restoring ? (
+    <div className="muted" data-testid="session-restoring">
+      Looking up the session key saved in this browser…
+    </div>
+  ) : onboardingNeeded ? (
+    onboardingBlock
+  ) : inst ? (
+    <div className="action">
+      <button
+        className={`btn wide ${side === "buy" ? "primary" : "sell"}`}
+        data-testid="ticket-submit"
+        onClick={submitTicket}
+        disabled={!!busy || !token || !premium || !!lotsError}
+      >
+        {side === "buy" ? "Buy" : "Sell"} {btc(l)} BTC · {side === "buy" ? "pay up to" : "receive at least"} {premium ?? "—"} tUSDC
+      </button>
+      <div className="dim small">
+        {balance ? `Spendable ${usd(Number(balance.free))} tUSDC. ` : ""}Signed in this browser with your session key; your wallet does not open.
+      </div>
+    </div>
+  ) : null;
+
   return (
     <div className="app">
       <header className="top">
         <div className="brand">
           Writ Trader<small>BTC options · GIWA Sepolia testnet</small>
-        </div>
-        <div className="stat">
-          <span>BTC index</span>
-          <span className="num">{anyTicker?.index_price ? usd(anyTicker.index_price) : "—"}</span>
-        </div>
-        <div className="stat">
-          <span>Index source</span>
-          <span>{anyTicker?.index_source ?? "—"}</span>
         </div>
         <span className="tag">Single-tick test series</span>
         <span className="tag">Test USDC · no real value</span>
@@ -1384,22 +1834,37 @@ export default function Terminal() {
 
       <main className="main">
         <section className="panel">
-          <h3>Option chain</h3>
-          <div className="tabs">
-            {expiries.map((e) => (
-              <button
-                key={e}
-                className={e === expiry ? "on" : ""}
-                data-testid={`expiry-${e}`}
-                onClick={() => switchExpiry(e)}
-              >
-                {fmtExpiry(e)}
-              </button>
-            ))}
+          <div className="chain-head">
+            <div>
+              <div className="eyebrow">BTC price now</div>
+              <div className="spot num" data-testid="btc-spot">
+                {spotPx != null ? `$${usd(spotPx)}` : "—"}
+              </div>
+              <div className="dim small">{anyTicker?.index_source ? `${sourceName(anyTicker.index_source)} index` : "waiting for the index…"}</div>
+            </div>
+            <div className="chain-expiry">
+              <div className="eyebrow">Expiry</div>
+              <div className="tabs pills">
+                {expiries.map((e) => (
+                  <button key={e} className={e === expiry ? "on" : ""} data-testid={`expiry-${e}`} onClick={() => switchExpiry(e)} title={fmtExpiryFull(e)}>
+                    {fmtExpiry(e)}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
           <div className="scroll">
-            <table>
+            <table className="chain">
               <thead>
+                <tr className="sides">
+                  <th colSpan={5} className="side-calls">
+                    Calls <span>pay if BTC ends above the strike</span>
+                  </th>
+                  <th className="strike" />
+                  <th colSpan={5} className="side-puts">
+                    Puts <span>pay if BTC ends below the strike</span>
+                  </th>
+                </tr>
                 <tr>
                   <th>IV</th>
                   <th>Δ</th>
@@ -1415,37 +1880,71 @@ export default function Terminal() {
                 </tr>
               </thead>
               <tbody>
-                {chainRows.map((r) => {
+                {chainRows.flatMap((r, idx) => {
                   const c = r.call ? tickers[r.call.instrument_name] : undefined;
                   const pu = r.put ? tickers[r.put.instrument_name] : undefined;
-                  const cell = (i: Inst | undefined, v: React.ReactNode, cls: string, id: string) => (
-                    <td className={`cell num ${cls}`} data-testid={i ? `chain-${id}-${i.instrument_name}` : undefined} onClick={() => i && chooseSeries(i.instrument_name)}>
+                  const selCall = !!r.call && selected === r.call.instrument_name;
+                  const selPut = !!r.put && selected === r.put.instrument_name;
+                  // In the money now: a call below the index, a put above it.
+                  const itmCall = spotPx != null && r.strike < spotPx;
+                  const itmPut = spotPx != null && r.strike > spotPx;
+                  const cell = (i: Inst | undefined, v: React.ReactNode, cls: string, id: string, on: boolean, itm: boolean) => (
+                    <td
+                      className={`cell num ${cls}${on ? " on" : ""}${itm ? " itm" : ""}`}
+                      data-testid={i ? `chain-${id}-${i.instrument_name}` : undefined}
+                      title={i ? `Open ${titleOf(i)} in the ticket` : undefined}
+                      onClick={() => i && chooseSeries(i.instrument_name)}
+                    >
                       {v}
                     </td>
                   );
-                  const sel = selected === r.call?.instrument_name || selected === r.put?.instrument_name;
-                  return (
-                    <tr key={r.strike} className={sel ? "sel" : ""}>
-                      {cell(r.call, c?.iv ? `${(c.iv * 100).toFixed(1)}%` : "—", "dim", "iv")}
-                      {cell(r.call, c?.delta?.toFixed(2) ?? "—", "dim", "delta")}
-                      {cell(r.call, c?.mark_price != null ? usd(c.mark_price, 0) : "—", "", "mark")}
-                      {cell(r.call, c?.best_bid_price ?? "—", "bid", "bid")}
-                      {cell(r.call, c?.best_ask_price ?? "—", "ask", "ask")}
-                      <td className="strike num">{r.strike.toLocaleString("en-US")}</td>
-                      {cell(r.put, pu?.best_bid_price ?? "—", "bid", "bid")}
-                      {cell(r.put, pu?.best_ask_price ?? "—", "ask", "ask")}
-                      {cell(r.put, pu?.mark_price != null ? usd(pu.mark_price, 0) : "—", "", "mark")}
-                      {cell(r.put, pu?.delta?.toFixed(2) ?? "—", "dim", "delta")}
-                      {cell(r.put, pu?.iv ? `${(pu.iv * 100).toFixed(1)}%` : "—", "dim", "iv")}
+                  const px = (v: number | null | undefined) => (v != null ? usd(v, 0) : "—");
+                  const row = (
+                    <tr key={r.strike}>
+                      {cell(r.call, c?.iv ? `${(c.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selCall, itmCall)}
+                      {cell(r.call, c?.delta?.toFixed(2) ?? "—", "dim", "delta", selCall, itmCall)}
+                      {cell(r.call, px(c?.mark_price), "mark", "mark", selCall, itmCall)}
+                      {cell(r.call, px(c?.best_bid_price), "bid", "bid", selCall, itmCall)}
+                      {cell(r.call, px(c?.best_ask_price), "ask edge", "ask", selCall, itmCall)}
+                      <td className={`strike num${selCall || selPut ? " on" : ""}`} data-testid={`chain-strike-${r.strike}`}>
+                        {r.strike.toLocaleString("en-US")}
+                      </td>
+                      {cell(r.put, px(pu?.best_bid_price), "bid edge", "bid", selPut, itmPut)}
+                      {cell(r.put, px(pu?.best_ask_price), "ask", "ask", selPut, itmPut)}
+                      {cell(r.put, px(pu?.mark_price), "mark", "mark", selPut, itmPut)}
+                      {cell(r.put, pu?.delta?.toFixed(2) ?? "—", "dim", "delta", selPut, itmPut)}
+                      {cell(r.put, pu?.iv ? `${(pu.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selPut, itmPut)}
                     </tr>
                   );
+                  const marker =
+                    spotPx != null && idx === spotRow ? (
+                      <tr key="spot" className="spot-row" data-testid="chain-spot">
+                        <td colSpan={11}>
+                          <span className="num">BTC now ${usd(spotPx, 0)}</span>
+                        </td>
+                      </tr>
+                    ) : null;
+                  const tail =
+                    spotPx != null && idx === chainRows.length - 1 && spotRow === chainRows.length ? (
+                      <tr key="spot" className="spot-row" data-testid="chain-spot">
+                        <td colSpan={11}>
+                          <span className="num">BTC now ${usd(spotPx, 0)}</span>
+                        </td>
+                      </tr>
+                    ) : null;
+                  return [marker, row, tail].filter(Boolean);
                 })}
               </tbody>
             </table>
             {expiry && (
-              <div className="empty" style={{ textAlign: "left" }}>
-                Cut-off {fmtTime(expiry - 60)} · expiry {fmtTime(expiry)} · IV source{" "}
-                {tickers[chainRows[0]?.call?.instrument_name ?? ""]?.iv_source ?? "—"} · marks are model estimates (Black-Scholes, r = 0)
+              <div className="chain-note">
+                <div>
+                  Prices are tUSDC per 1 BTC. One lot is 0.01 BTC, so a price of 800 costs 8.00 tUSDC per lot. Click a call or a put to open it in the ticket.
+                </div>
+                <div className="dim">
+                  Trading stops {fmtTime(expiry - 60)}, expiry {fmtExpiryFull(expiry)}. Mark is a model estimate (Black-Scholes, r = 0) · IV source{" "}
+                  {tickers[chainRows[0]?.call?.instrument_name ?? ""]?.iv_source ?? "—"}.
+                </div>
               </div>
             )}
           </div>
@@ -1454,8 +1953,8 @@ export default function Terminal() {
         <section className="panel">
           <h3>
             Order book{" "}
-            <span className="muted" data-testid="book-instrument">
-              {selected ?? ""}
+            <span className="h3-title" data-testid="book-instrument" title={selected ?? undefined}>
+              {inst ? titleOf(inst) : ""}
             </span>
           </h3>
           {selected ? (
@@ -1531,220 +2030,240 @@ export default function Terminal() {
           )}
         </section>
 
-        <section className="panel">
+        <section className="panel ticket-panel">
           <h3>Ticket</h3>
-          {restoring ? (
-            <div className="empty" data-testid="session-restoring">
-              Looking up the session key saved in this browser…
-            </div>
-          ) : onboardingNeeded ? (
-            <div className="onboard">
-              {lowEth && relayInfo === undefined ? (
-                <div className="muted">
-                  {relayFails >= 3 ? "Could not reach the gasless relayer; retrying. You can also use the gas path below." : "Checking whether you can join without gas…"}
+          <div className="scroll">
+            {inst ? (
+              <div className="ticket">
+                <div className="contract">
+                  <div className="contract-title" data-testid="ticket-title">
+                    {titleOf(inst)}
+                  </div>
+                  <div className="dim">
+                    {inst.option_type === "call" ? "Pays if BTC ends above" : "Pays if BTC ends below"} ${inst.strike.toLocaleString("en-US")} at expiry ·{" "}
+                    {fmtExpiryFull(inst.expiry)}
+                  </div>
                 </div>
-              ) : gasless ? (
-                <>
-                  <div className="muted">
-                    {renewing
-                      ? "Your session has ended. Renew it with one signature; no ETH needed."
-                      : "No GIWA ETH needed. One signature, then orders and cancels never open your wallet."}
+                <div className="seg">
+                  <button className={`buy ${side === "buy" ? "on" : ""}`} data-testid="side-buy" onClick={() => setSide("buy")}>
+                    Buy
+                  </button>
+                  <button className={`sell ${side === "sell" ? "on" : ""}`} data-testid="side-sell" onClick={() => setSide("sell")}>
+                    Sell
+                  </button>
+                </div>
+                <div className="row2">
+                  <div className="field">
+                    <label htmlFor="ticket-lots">Amount · lots</label>
+                    <div className="stepper">
+                      <button type="button" aria-label="One lot less" data-testid="lots-minus" onClick={() => setLots(String(Math.max(1, (Math.floor(l) || 1) - 1)))} disabled={l <= 1}>
+                        −
+                      </button>
+                      <input id="ticket-lots" className="num" inputMode="numeric" data-testid="ticket-lots" value={lots} onChange={(e) => setLots(e.target.value.trim())} />
+                      <button type="button" aria-label="One lot more" data-testid="lots-plus" onClick={() => setLots(String(Math.min(100, (Math.floor(l) || 0) + 1)))} disabled={l >= 100}>
+                        +
+                      </button>
+                    </div>
                   </div>
-                  <div className={`step ${sessionActive ? "done" : ""}`}>
-                    <span className="n">1</span>
-                    <span>
-                      {renewing ? "Renew your session for 24 h" : `Join without gas · ${claimNow ? "25,000 test USDC + 24 h session" : "24 h session"}`} · 1 signature
-                    </span>
-                    <button className="btn small primary" data-testid="join-gasless" onClick={() => joinGasless()} disabled={!!busy || grantInFlight}>
-                      {joinIssue?.retry ? "Sign again" : renewing ? "Renew" : "Join"}
+                  <div className="field">
+                    <label htmlFor="ticket-price">Limit · tUSDC per BTC</label>
+                    <input
+                      id="ticket-price"
+                      className="num"
+                      inputMode="numeric"
+                      data-testid="ticket-price"
+                      value={price}
+                      onChange={(e) => {
+                        pricedFor.current = selected;
+                        typedFor.current = selected;
+                        setPrice(e.target.value.trim());
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="quote-line dim">
+                  {side === "buy" ? "Best ask" : "Best bid"}{" "}
+                  {bestPx != null ? (
+                    <button className="btn link num" data-testid="use-best" onClick={() => setTicketPrice(bestPx)} title="Use this price as the limit">
+                      {usd(bestPx, 0)}
                     </button>
-                  </div>
-                  <div className="dim" style={{ fontSize: 11.5 }} data-testid="join-notice">
-                    Your wallet signs once and Writ pays the gas.{claimNow ? " 25,000 test USDC arrive in your trading balance." : ""} Withdrawing to your
-                    wallet later needs GIWA Sepolia ETH.
-                  </div>
-                  {!claimNow && !renewing && (chainState?.clearing ?? 0n) === 0n && relayAcct && !relayAcct.faucet_ready && (
-                    <div className="dim" style={{ fontSize: 11.5 }}>
-                      The test USDC faucet for this wallet is ready again in {fmtWait(relayAcct.faucet_cooldown_s)}; until then the trading balance stays empty.
-                    </div>
-                  )}
-                  {(chainState?.walletUsdc ?? 0n) > 0n && (
-                    <div className="dim" style={{ fontSize: 11.5 }}>
-                      Your wallet already holds {usd(Number(chainState!.walletUsdc) / 1e6)} test USDC. Moving it into the trading balance is a deposit transaction
-                      and needs GIWA Sepolia ETH.
-                    </div>
-                  )}
-                </>
-              ) : (
-                lowEth &&
-                relayJoinBlocked &&
-                relayInfo !== null && <div className="muted">{relayJoinBlocked} Joining without gas is not available right now.</div>
-              )}
-              {joinIssue && (
-                <div className="neg" data-testid="join-issue">
-                  {joinIssue.text}.{joinIssue.gasPath ? ` Use the gas path below (needs ${GAS_ETH}), or try again tomorrow.` : ""}
-                  {joinIssue.noFaucet && (
+                  ) : (
+                    "none"
+                  )}{" "}
+                  · mark {tk?.mark_price != null ? usd(tk.mark_price, 0) : "—"}
+                </div>
+                <div className={`headline ${side}`} data-testid="ticket-premium">
+                  {premium ? (
                     <>
-                      {" "}
-                      <button className="btn small link" data-testid="join-no-faucet" onClick={() => joinGasless(true)} disabled={!!busy || grantInFlight}>
-                        Join without the faucet
-                      </button>
+                      <div className="big" data-testid="ticket-headline">
+                        {l} lot{l === 1 ? "" : "s"} = {btc(l)} BTC · You {side === "buy" ? "pay up to" : "receive at least"}{" "}
+                        <b className="num" data-testid="ticket-premium-total">
+                          {premium} tUSDC
+                        </b>
+                      </div>
+                      <div className="dim">
+                        {usd(p, 0)} tUSDC per BTC × {btc(l)} BTC; no trading fee.{" "}
+                        {side === "buy" ? "A lower ask fills first and costs less." : "A higher bid fills first and pays more."}
+                      </div>
                     </>
+                  ) : (
+                    <div className="dim">{lotsError ?? "Enter a whole price in tUSDC per BTC."}</div>
                   )}
                 </div>
-              )}
-              {gasless && (
-                <button className="btn small link" style={{ alignSelf: "flex-start" }} onClick={() => setShowGasPath((v) => !v)}>
-                  {showGasPath ? "Hide the gas path" : "Have GIWA Sepolia ETH? Use the gas path instead"}
-                </button>
-              )}
-              {(!gasless || showGasPath) && !(lowEth && relayInfo === undefined && relayFails < 3) && (
-                <>
-                  <div className="muted">Three steps the first time. After this, orders and cancels do not open your wallet.</div>
-                  {gasNote}
-                  {cfg.local && (
-                    <div className={`step ${ethOk ? "done" : ""}`}>
-                      <span className="n">0</span>
-                      <span>Gas for this wallet (local chain)</span>
-                      <button className="btn small" data-testid="get-gas" onClick={getGas} disabled={ethOk || !!busy}>
-                        {ethOk ? "Done" : "Get gas"}
-                      </button>
-                    </div>
-                  )}
-                  <div className={`step ${usdcOk ? "done" : ""}`}>
-                    <span className="n">1</span>
-                    <span>Get 25,000 test USDC · 1 transaction</span>
-                    <button className="btn small" data-testid="get-usdc" onClick={getUsdc} disabled={noGas || usdcOk || !!busy}>
-                      {usdcOk ? "Done" : "Get test USDC"}
-                    </button>
-                  </div>
-                  <div className={`step ${sessionActive ? "done" : ""}`}>
-                    <span className="n">2</span>
-                    {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? (
-                      <span>Deposit and start a 24 h session · 1 signature + 1 transaction</span>
-                    ) : (
-                      <span>Start a new 24 h session · 1 transaction (your balance is already deposited)</span>
-                    )}
-                    <button
-                      className="btn small primary"
-                      data-testid="deposit-session"
-                      onClick={depositAndSession}
-                      disabled={!usdcOk || !!busy}
-                    >
-                      {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session"}
-                    </button>
-                  </div>
-                </>
-              )}
-              {(busy || grantInFlight) && (
-                <div className="muted" data-testid="onboard-busy">
-                  {busy ?? "Join without gas"}
-                  {grantInFlight ? `: ${RELAY_STATUS_TEXT[relayJob!.status] ?? relayJob!.status}` : ""}…
-                </div>
-              )}
-            </div>
-          ) : !account ? (
-            <div className="empty">{cfg.local ? "Create a local test wallet to start." : "Connect a wallet to start."}</div>
-          ) : !inst ? (
-            <div className="empty">Select an instrument in the chain.</div>
-          ) : (
-            <div className="ticket">
-              <div className="muted num">{inst.instrument_name}</div>
-              <div className="seg">
-                <button className={`buy ${side === "buy" ? "on" : ""}`} data-testid="side-buy" onClick={() => setSide("buy")}>
-                  Buy
-                </button>
-                <button className={`sell ${side === "sell" ? "on" : ""}`} data-testid="side-sell" onClick={() => setSide("sell")}>
-                  Sell
-                </button>
-              </div>
-              <div className="row2">
-                <div className="field">
-                  <label>Amount (lots of 0.01 BTC)</label>
-                  <input className="num" data-testid="ticket-lots" value={lots} onChange={(e) => setLots(e.target.value)} />
-                </div>
-                <div className="field">
-                  <label>Limit (USDC per BTC)</label>
-                  <input
-                    className="num"
-                    data-testid="ticket-price"
-                    value={price}
-                    onChange={(e) => {
-                      pricedFor.current = selected;
-                      setPrice(e.target.value);
-                    }}
-                  />
-                </div>
-              </div>
-              <div className="row2">
-                <div className="field">
-                  <label>Time in force</label>
-                  <select data-testid="ticket-tif" value={tif} onChange={(e) => setTif(e.target.value as any)}>
-                    <option value="gtc">GTC (rests)</option>
-                    <option value="ioc">IOC</option>
-                  </select>
-                </div>
-                <div className="field">
-                  <label>Reduce-only</label>
-                  <select value={reduceOnly ? "yes" : "no"} disabled={tif !== "ioc"} onChange={(e) => setReduceOnly(e.target.value === "yes")}>
-                    <option value="no">No</option>
-                    <option value="yes">Yes</option>
-                  </select>
-                </div>
-              </div>
-              <div className="premium" data-testid="ticket-premium">
-                {premium ? (
-                  <>
-                    <div>
-                      Premium{side === "buy" ? " you pay" : " you receive"}:{" "}
-                      <b className="num" data-testid="ticket-premium-total">
-                        {premium} tUSDC
-                      </b>{" "}
-                      for {l} lot{l === 1 ? "" : "s"} (price {p.toLocaleString("en-US")} tUSDC per BTC × {btc(l)} BTC)
-                    </div>
-                    <div className="dim">
-                      At your limit.{" "}
-                      {side === "buy" ? "A lower ask in the book fills first and costs less." : "A higher bid in the book fills first and pays more."}
-                    </div>
-                  </>
-                ) : (
-                  <div className="dim">Premium: enter whole lots and a whole price (tUSDC per BTC).</div>
+                {premium &&
+                  (offsets ? (
+                    <>
+                      <div className="note" data-testid="ticket-offsets">
+                        You hold {btc(Math.abs(myPos))} BTC {myPos > 0 ? "long" : "short"} in this contract. This {side} closes{" "}
+                        {btc(Math.min(l, Math.abs(myPos)))} BTC of it first
+                        {l > Math.abs(myPos) ? ` and opens ${btc(l - Math.abs(myPos))} BTC ${side === "buy" ? "long" : "short"}` : ""}. Close in Positions shows
+                        what a close returns.
+                      </div>
+                      {side === "sell" && lockNew > 0 && (
+                        <div className="figures">
+                          <div className="kv">
+                            <span>Collateral to lock</span>
+                            <span className="num" data-testid="ticket-lock">
+                              {usd(lockNew)} tUSDC
+                            </span>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <>
+                      <div className="figures">
+                        <div className="kv">
+                          <span>Max loss</span>
+                          <span className="num" data-testid="ticket-max-loss">
+                            {usd(maxLoss)} tUSDC
+                          </span>
+                        </div>
+                        <div className="kv sub">
+                          <span>{maxLossWhen}</span>
+                        </div>
+                        <div className="kv">
+                          <span>Breakeven at expiry</span>
+                          <span className="num" data-testid="ticket-breakeven">
+                            BTC ${usd(breakeven, 0)}
+                          </span>
+                        </div>
+                        <div className="kv">
+                          <span>Max profit</span>
+                          <span className="num" data-testid="ticket-max-profit">
+                            {maxProfit}
+                          </span>
+                        </div>
+                        {side === "sell" && (
+                          <div className="kv">
+                            <span>Collateral to lock</span>
+                            <span className="num">{usd(lockNew)} tUSDC</span>
+                          </div>
+                        )}
+                      </div>
+                      <PayoffChart type={inst.option_type} strike={inst.strike} price={p} lots={l} long={side === "buy"} collPerLot={collPerLot} spot={spotPx} />
+                    </>
+                  ))}
+                {bandWarn && <div className="neg">Limit is {bandWarn}; it will be rejected.</div>}
+                {account && balance && side === "buy" && premiumNum > Number(balance.free) && (
+                  <div className="neg">This is more than your spendable balance ({usd(Number(balance.free))} tUSDC).</div>
                 )}
+                {action}
+                <details className="more">
+                  <summary>
+                    Order options · {tif === "gtc" ? "GTC" : "IOC"}
+                    {tif === "ioc" && reduceOnly ? ", reduce-only" : ""}
+                  </summary>
+                  <div className="row2">
+                    <div className="field">
+                      <label>Time in force</label>
+                      <select data-testid="ticket-tif" value={tif} onChange={(e) => setTif(e.target.value as any)}>
+                        <option value="gtc">GTC (rests)</option>
+                        <option value="ioc">IOC</option>
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label>Reduce-only</label>
+                      <select value={reduceOnly ? "yes" : "no"} disabled={tif !== "ioc"} onChange={(e) => setReduceOnly(e.target.value === "yes")}>
+                        <option value="no">No</option>
+                        <option value="yes">Yes</option>
+                      </select>
+                    </div>
+                  </div>
+                  <div className="dim small">
+                    GTC rests in the book until it fills, you cancel it, or trading stops. IOC fills what it can at once and cancels the rest.
+                  </div>
+                </details>
+                <details className="more" data-testid="contract-details">
+                  <summary>Contract details</summary>
+                  <div className="kv">
+                    <span>Instrument</span>
+                    <span className="num">{inst.instrument_name}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Series id</span>
+                    <span className="num">{inst.series_id}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Style</span>
+                    <span>European {inst.option_type}, cash-settled in tUSDC</span>
+                  </div>
+                  <div className="kv">
+                    <span>Payoff per lot</span>
+                    <span className="num">{inst.option_type === "call" ? "max(S − K, 0)" : "max(K − S, 0)"} × 0.01</span>
+                  </div>
+                  <div className="kv">
+                    <span>Trading stops</span>
+                    <span className="num">{fmtTime(inst.cutoff)}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Mark (model)</span>
+                    <span className="num">
+                      {tk?.mark_price != null ? usd(tk.mark_price) : "—"} · {tk?.mark_status ?? "—"}
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span>IV · delta</span>
+                    <span className="num">
+                      {tk?.iv ? `${(tk.iv * 100).toFixed(1)}%` : "—"} ({tk?.iv_source ?? "—"}) · {tk?.delta?.toFixed(2) ?? "—"}
+                    </span>
+                  </div>
+                  <div className="kv">
+                    <span>Session band</span>
+                    <span className="num">{tk?.band ? `${tk.band.floor} – ${tk.band.cap || "no buys"}` : tk?.mark_status ?? "—"}</span>
+                  </div>
+                  <div className="kv">
+                    <span>Short collateral per lot</span>
+                    <span className="num">{usd(collPerLot)} tUSDC</span>
+                  </div>
+                  <div className="kv">
+                    <span>Index</span>
+                    <span className="num">
+                      {tk?.index_price != null ? usd(tk.index_price) : "—"} · {sourceName(tk?.index_source)}
+                    </span>
+                  </div>
+                  <div className="dim small">
+                    Settlement: {inst.settlement}. Series state: <span data-testid="series-state">{inst.state}</span>
+                    {inst.state === "finalized" && inst.settlement_price != null && (
+                      <>
+                        {" "}
+                        at {usd(inst.settlement_price)} · payoff per lot {inst.payoff_per_lot}
+                      </>
+                    )}
+                    {inst.fallback_recorded && inst.state === "open" && <> · fallback price recorded (used only if no normal price by T+7 days)</>}
+                    {inst.state === "cancelled" && <> · no price by the deadline: collateral released, no payoff</>}.
+                  </div>
+                </details>
               </div>
-              <div>
-                <div className="kv">
-                  <span>Collateral to lock</span>
-                  <span className="num">{usd(lockNew)} USDC</span>
+            ) : (
+              <>
+                <div className="empty">
+                  {!instruments.length ? "Loading the option chain…" : !expiries.length ? "No live series right now." : "Click a call or a put in the chain to open it here."}
                 </div>
-                <div className="kv">
-                  <span>Breakeven at expiry</span>
-                  <span className="num">{p ? usd(breakeven, 0) : "—"}</span>
-                </div>
-                <div className="kv">
-                  <span>Buying power</span>
-                  <span className="num">{balance ? usd(Number(balance.free)) : "—"} USDC</span>
-                </div>
-                <div className="kv">
-                  <span>Session band</span>
-                  <span className="num">{tk?.band ? `${tk.band.floor} – ${tk.band.cap || "no buys"}` : tk?.mark_status ?? "—"}</span>
-                </div>
-              </div>
-              {bandWarn && <div className="neg">Limit is {bandWarn}; it will be rejected.</div>}
-              <button className={`btn ${side === "buy" ? "primary" : "sell"}`} data-testid="ticket-submit" onClick={submitTicket} disabled={!!busy || !token}>
-                {side === "buy" ? "Buy" : "Sell"} {btc(l)} BTC @ {p || "—"}
-              </button>
-              <div className="dim" style={{ fontSize: 11.5 }}>
-                Signed in this browser with your session key. Payoff per lot at expiry: {inst.option_type === "call" ? "max(S − K, 0)" : "max(K − S, 0)"} × 0.01.
-                Short collateral per lot: {usd(collPerLot)} USDC.
-              </div>
-              <div className="dim" style={{ fontSize: 11.5 }}>
-                Settlement: {inst.settlement}. Series state: <span data-testid="series-state">{inst.state}</span>
-                {inst.state === "finalized" && inst.settlement_price != null && <> at {usd(inst.settlement_price)} · payoff per lot {inst.payoff_per_lot}</>}
-                {inst.fallback_recorded && inst.state === "open" && <> · fallback price recorded (used only if no normal price by T+7 days)</>}
-                {inst.state === "cancelled" && <> · no price by the deadline: collateral released, no payoff</>}.
-              </div>
-            </div>
-          )}
+                {account && (restoring || onboardingNeeded) && <div className="ticket">{action}</div>}
+              </>
+            )}
+          </div>
         </section>
       </main>
 
@@ -1761,7 +2280,7 @@ export default function Terminal() {
             <table>
               <thead>
                 <tr>
-                  <th className="l">Instrument</th>
+                  <th className="l">Contract</th>
                   <th>Size BTC</th>
                   <th>Avg price</th>
                   <th>Mark</th>
@@ -1774,7 +2293,7 @@ export default function Terminal() {
               <tbody>
                 {positions.map((ps) => (
                   <tr key={ps.instrument_name}>
-                    <td className="l num">{ps.instrument_name}</td>
+                    <td className="l" title={ps.instrument_name}>{nameOf(ps.instrument_name)}</td>
                     <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
                     <td className="num">{ps.average_price ?? "—"}</td>
                     <td className="num">{ps.mark_price ?? "—"}</td>
@@ -1784,7 +2303,7 @@ export default function Terminal() {
                     <td>
                       {ps.amount_lots !== 0 && ps.series_state === "open" && (
                         <>
-                          <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => closePosition(ps)} disabled={!!busy}>
+                          <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
                             Close
                           </button>{" "}
                           {(ps.mark_status !== "ok" || closeBlocked[ps.instrument_name]) && (
@@ -1811,7 +2330,7 @@ export default function Terminal() {
             <table>
               <thead>
                 <tr>
-                  <th className="l">Instrument</th>
+                  <th className="l">Contract</th>
                   <th>Side</th>
                   <th>Limit</th>
                   <th>Size BTC</th>
@@ -1825,7 +2344,7 @@ export default function Terminal() {
               <tbody>
                 {openOrders.map((o) => (
                   <tr key={o.order_id}>
-                    <td className="l num">{o.instrument_name}</td>
+                    <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
                     <td className={o.direction === "buy" ? "bid" : "ask"}>{o.direction}</td>
                     <td className="num">{o.limit_price}</td>
                     <td className="num">{btc(o.amount_lots)}</td>
@@ -1863,7 +2382,7 @@ export default function Terminal() {
               <thead>
                 <tr>
                   <th className="l">Time</th>
-                  <th className="l">Instrument</th>
+                  <th className="l">Contract</th>
                   <th>Side</th>
                   <th>Limit</th>
                   <th>Size BTC</th>
@@ -1876,7 +2395,7 @@ export default function Terminal() {
                 {orders.map((o) => (
                   <tr key={o.order_id}>
                     <td className="l num dim">{new Date(o.creation_timestamp).toISOString().slice(11, 19)}</td>
-                    <td className="l num">{o.instrument_name}</td>
+                    <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
                     <td className={o.direction === "buy" ? "bid" : "ask"}>
                       {o.direction}
                       {o.reduce_only ? " · RO" : ""}
@@ -1896,7 +2415,7 @@ export default function Terminal() {
               <thead>
                 <tr>
                   <th className="l">Time</th>
-                  <th className="l">Instrument</th>
+                  <th className="l">Contract</th>
                   <th>Side</th>
                   <th>Price</th>
                   <th>Size BTC</th>
@@ -1910,7 +2429,7 @@ export default function Terminal() {
                 {myTrades.map((t, i) => (
                   <tr key={`${t.fill_id}-${i}`}>
                     <td className="l num dim">{new Date(t.timestamp).toISOString().slice(11, 19)}</td>
-                    <td className="l num">{t.instrument_name}</td>
+                    <td className="l" title={t.instrument_name}>{nameOf(t.instrument_name)}</td>
                     <td className={t.direction === "buy" ? "bid" : "ask"}>{t.direction}</td>
                     <td className="num">{t.price}</td>
                     <td className="num">{btc(t.lots)}</td>
@@ -1969,6 +2488,233 @@ export default function Terminal() {
                 Approve
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {closeFlow && closeCalc && (
+        <div className="overlay">
+          <div className="modal close-modal" data-testid="close-modal">
+            {closeFlow.stage !== "done" || !closeFlow.result ? (
+              <>
+                <h4>Close · {titleOf(closeFlow.pi)}</h4>
+                <div className="muted">
+                  You hold {btc(closeFlow.held)} BTC {closeFlow.long ? "long" : "short"}
+                  {closeFlow.avg != null ? `, ${closeFlow.long ? "bought" : "sold"} on average at ${usd(closeFlow.avg, 0)} tUSDC per BTC` : ""}.
+                </div>
+                <div className="field">
+                  <label htmlFor="close-lots">Amount to close · lots (max {closeCalc.max})</label>
+                  <div className="stepper">
+                    <button
+                      type="button"
+                      aria-label="One lot less"
+                      onClick={() => setCloseFlow({ ...closeFlow, lotsTouched: true, lots: String(Math.max(1, (Math.floor(Number(closeFlow.lots)) || 1) - 1)) })}
+                      disabled={closeFlow.stage !== "edit" || Number(closeFlow.lots) <= 1}
+                    >
+                      −
+                    </button>
+                    <input
+                      id="close-lots"
+                      className="num"
+                      inputMode="numeric"
+                      data-testid="close-lots"
+                      value={closeFlow.lots}
+                      disabled={closeFlow.stage !== "edit"}
+                      onChange={(e) => setCloseFlow({ ...closeFlow, lotsTouched: true, lots: e.target.value.trim() })}
+                    />
+                    <button
+                      type="button"
+                      aria-label="One lot more"
+                      onClick={() => setCloseFlow({ ...closeFlow, lotsTouched: true, lots: String(Math.min(closeCalc.max, (Math.floor(Number(closeFlow.lots)) || 0) + 1)) })}
+                      disabled={closeFlow.stage !== "edit" || Number(closeFlow.lots) >= closeCalc.max}
+                    >
+                      +
+                    </button>
+                  </div>
+                  <div className="dim small">{closeCalc.n != null ? `${btc(closeCalc.n)} BTC` : ""}</div>
+                </div>
+                <div className={`headline ${closeFlow.long ? "sell" : ""}`}>
+                  <div className="kv big">
+                    <span>{closeFlow.long ? "You get now (estimate)" : "You pay now (estimate)"}</span>
+                    <b className="num" data-testid="close-estimate">
+                      {closeCalc.fillable ? `${usd(closeCalc.estimate)} tUSDC` : "—"}
+                    </b>
+                  </div>
+                  <div className="dim">
+                    {closeCalc.estAvg != null
+                      ? `${btc(closeCalc.fillable)} BTC at ${usd(closeCalc.estAvg, 0)} tUSDC per BTC on average, from the best ${closeFlow.long ? "bids" : "asks"} now.`
+                      : `From the best ${closeFlow.long ? "bids" : "asks"} in the book, refreshed every few seconds.`}
+                  </div>
+                </div>
+                <div className="figures">
+                  <div className="kv">
+                    <span>{closeFlow.long ? "Lowest you accept" : "Most you pay"}</span>
+                    <span className="num" data-testid="close-min">
+                      {closeCalc.bound != null ? `${usd(closeCalc.bound)} tUSDC` : "—"}
+                    </span>
+                  </div>
+                  <div className="kv sub">
+                    <span>
+                      {closeCalc.limit != null ? `your limit ${closeCalc.limit} tUSDC per BTC; nothing ${closeFlow.long ? "sells below" : "is bought above"} it` : ""}
+                    </span>
+                  </div>
+                  {closeCalc.estPnl != null && (
+                    <div className="kv">
+                      <span>Profit / loss (estimate)</span>
+                      <span className={`num ${closeCalc.estPnl >= 0 ? "pos" : "neg"}`} data-testid="close-est-pnl">
+                        {signed(closeCalc.estPnl)} tUSDC
+                      </span>
+                    </div>
+                  )}
+                </div>
+                <div className="field">
+                  <label htmlFor="close-limit">{closeFlow.long ? "Lowest price you accept" : "Highest price you pay"} · tUSDC per BTC</label>
+                  <input
+                    id="close-limit"
+                    className="num"
+                    inputMode="numeric"
+                    data-testid="close-limit"
+                    disabled={closeFlow.stage !== "edit"}
+                    value={closeFlow.limitTouched ? closeFlow.limit : closeCalc.suggested != null ? String(closeCalc.suggested) : ""}
+                    onChange={(e) => setCloseFlow({ ...closeFlow, limit: e.target.value.trim(), limitTouched: true })}
+                  />
+                  <div className="dim small">
+                    {closeFlow.limitTouched && closeCalc.suggested != null ? (
+                      <button className="btn link" onClick={() => setCloseFlow({ ...closeFlow, limit: "", limitTouched: false })}>
+                        Use {closeCalc.suggested} (5% room, follows the book)
+                      </button>
+                    ) : (
+                      `Set 5% ${closeFlow.long ? "under" : "over"} the worst price needed now, inside the session band${closeFlow.quote?.band ? ` (${closeFlow.quote.band.floor}–${closeFlow.quote.band.cap})` : ""}.`
+                    )}
+                  </div>
+                </div>
+                {closeCalc.problem && (
+                  <div className={closeCalc.problem.startsWith("Reading") ? "dim" : "neg"} data-testid="close-problem">
+                    {closeCalc.problem}
+                  </div>
+                )}
+                {closeCalc.note && <div className="note">{closeCalc.note}</div>}
+                {myTrades.some((t) => t.instrument_name === closeFlow.name && t.status === "matched") && (
+                  <div className="dim small" data-testid="close-pending">
+                    A trade in this contract is still being recorded on GIWA; the size here catches up when it lands, in a few seconds.
+                  </div>
+                )}
+                {closeCalc.manual && (
+                  <button
+                    className="btn small link"
+                    style={{ alignSelf: "flex-start" }}
+                    data-testid="close-manual"
+                    onClick={() => {
+                      const ps = positions.find((x) => x.instrument_name === closeFlow.name);
+                      setCloseFlow(null);
+                      if (ps) void openManualExit(ps);
+                    }}
+                  >
+                    Use Manual exit instead (signed by your main wallet, no session band)
+                  </button>
+                )}
+                <div className="row2">
+                  <button className="btn" data-testid="close-back" onClick={() => setCloseFlow(null)} disabled={closeFlow.stage === "sending"}>
+                    Back
+                  </button>
+                  <button
+                    className={`btn ${closeFlow.long ? "sell" : "primary"}`}
+                    data-testid="close-confirm"
+                    onClick={() => confirmClose(closeCalc)}
+                    disabled={!closeCalc.ready || closeFlow.stage !== "edit" || !!busy}
+                  >
+                    {closeFlow.stage === "sending"
+                      ? "Closing…"
+                      : `${closeFlow.long ? "Sell" : "Buy back"} ${closeCalc.n != null ? btc(closeCalc.n) : "—"} BTC`}
+                  </button>
+                </div>
+                <div className="dim small">
+                  One reduce-only order: it fills what it can at once and cancels the rest (IOC). Signed in this browser with your session key; your wallet does
+                  not open.
+                </div>
+              </>
+            ) : (
+              (() => {
+                const r = closeFlow.result;
+                const fills = myTrades.filter((t) => r.fillIds.includes(t.fill_id));
+                const tx = fills.find((t) => t.tx_hash)?.tx_hash;
+                return (
+                  <>
+                    <h4 data-testid="close-result-title">
+                      {r.filled === 0 ? "Nothing closed" : r.remaining > 0 ? "Partly closed" : "Position closed"} · {titleOf(closeFlow.pi)}
+                    </h4>
+                    {r.filled > 0 ? (
+                      <div className={`headline ${closeFlow.long ? "sell" : ""}`} data-testid="close-result">
+                        <div className="big" data-testid="close-filled">
+                          {closeFlow.long ? "Sold" : "Bought back"} {btc(r.filled)} BTC for{" "}
+                          <b className="num">{usd(r.amount)} tUSDC</b>
+                        </div>
+                        <div className="dim">
+                          {r.avgPx != null ? `${usd(r.avgPx, 0)} tUSDC per BTC on average` : ""} · your limit was {r.limit}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="neg" data-testid="close-result">
+                        {r.status === "rejected" ? closeReason(r.reason) : closeReason(null)} Your position is unchanged.
+                      </div>
+                    )}
+                    <div className="figures">
+                      {r.filled > 0 && (
+                        <div className="kv">
+                          <span>Profit / loss</span>
+                          <span className={`num ${(r.pnl ?? 0) >= 0 ? "pos" : "neg"}`} data-testid="close-pnl">
+                            {r.pnl != null ? `${signed(r.pnl)} tUSDC` : "—"}
+                          </span>
+                        </div>
+                      )}
+                      {r.filled > 0 && r.pnl != null && closeFlow.avg != null && (
+                        <div className="kv sub">
+                          <span>
+                            against your average {closeFlow.long ? "buy" : "sale"} price of {usd(closeFlow.avg, 0)} on these {btc(r.filled)} BTC
+                          </span>
+                        </div>
+                      )}
+                      <div className="kv">
+                        <span>Remaining position</span>
+                        <span className="num" data-testid="close-remaining">
+                          {r.remaining > 0 ? `${btc(r.remaining)} BTC ${closeFlow.long ? "long" : "short"}` : "none"}
+                        </span>
+                      </div>
+                      {r.released > 0 && (
+                        <div className="kv">
+                          <span>Collateral released</span>
+                          <span className="num">{usd(r.released)} tUSDC</span>
+                        </div>
+                      )}
+                      {r.filled > 0 && (
+                        <div className="kv">
+                          <span>On GIWA</span>
+                          <span data-testid="close-settlement">{tx ? txLink(tx) : fills.length ? `recording… (${fills.map((t) => t.status).join(", ")})` : "recording…"}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className={r.remaining > 0 ? "row2" : ""}>
+                      <button className={`btn ${r.remaining > 0 ? "" : "wide"}`} data-testid="close-done" onClick={() => setCloseFlow(null)}>
+                        Done
+                      </button>
+                      {r.remaining > 0 && (
+                        <button
+                          className="btn"
+                          data-testid="close-again"
+                          onClick={() => {
+                            const ps = positions.find((x) => x.instrument_name === closeFlow.name && x.amount_lots !== 0);
+                            setCloseFlow(null);
+                            if (ps) openClose(ps, r.remaining);
+                          }}
+                        >
+                          {r.filled > 0 ? "Close the rest" : "Try again"}
+                        </button>
+                      )}
+                    </div>
+                  </>
+                );
+              })()
+            )}
           </div>
         </div>
       )}

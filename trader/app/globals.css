@@ -5,8 +5,8 @@
   --line: #1e2a47;
   --line-2: #2a3a5f;
   --text: #e9edf7;
-  --muted: #8b96b5;
-  --dim: #5f6a8a;
+  --muted: #9ba6c4;
+  --dim: #7682a5;
   --blue: #4f8cff;
   --blue-soft: rgba(79, 140, 255, 0.14);
   --purple: #a07cff;
@@ -24,7 +24,7 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+  font: 13.5px/1.45 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
 }
 
 button {
@@ -183,7 +183,7 @@ a.tag:hover {
 
 .main {
   display: grid;
-  grid-template-columns: minmax(520px, 1.5fr) minmax(260px, 0.8fr) 320px;
+  grid-template-columns: minmax(540px, 1.5fr) minmax(250px, 0.75fr) 380px;
   gap: 1px;
   background: var(--line);
   min-height: 0;
@@ -198,11 +198,11 @@ a.tag:hover {
 
 .panel h3 {
   margin: 0;
-  padding: 8px 12px;
-  font-size: 11px;
-  font-weight: 600;
+  padding: 9px 12px;
+  font-size: 11.5px;
+  font-weight: 650;
   text-transform: uppercase;
-  letter-spacing: 0.07em;
+  letter-spacing: 0.08em;
   color: var(--muted);
   border-bottom: 1px solid var(--line);
   display: flex;
@@ -221,8 +221,8 @@ table {
 }
 
 th {
-  color: var(--dim);
-  font-weight: 500;
+  color: var(--muted);
+  font-weight: 550;
   font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.05em;
@@ -497,4 +497,400 @@ tr.sel td {
   padding: 16px;
   color: var(--dim);
   text-align: center;
+}
+
+.small {
+  font-size: 11.5px;
+}
+
+.eyebrow {
+  color: var(--muted);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  margin-bottom: 2px;
+}
+
+/* A panel title that names the contract, not in capitals. */
+.h3-title {
+  color: var(--text);
+  text-transform: none;
+  letter-spacing: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* ------------------------------------------------------------ option chain */
+
+.chain-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 12px 14px 10px;
+  border-bottom: 1px solid var(--line);
+  flex-wrap: wrap;
+}
+
+.chain-head .spot {
+  font-size: 24px;
+  font-weight: 650;
+  color: var(--white);
+  line-height: 1.15;
+}
+
+.chain-expiry {
+  text-align: right;
+}
+
+.tabs.pills {
+  border: none;
+  padding: 0;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.tabs.pills button {
+  border: 1px solid var(--line-2);
+  border-radius: 999px;
+  padding: 5px 14px;
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.tabs.pills button.on {
+  color: var(--white);
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+table.chain {
+  font-size: 14px;
+}
+
+table.chain th {
+  position: static;
+}
+
+table.chain td {
+  padding: 7px 9px;
+}
+
+table.chain tr.sides th {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 9px 10px 4px;
+  border-bottom: none;
+}
+
+table.chain tr.sides th span {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 500;
+  color: var(--dim);
+  margin-left: 6px;
+  font-size: 11px;
+}
+
+.side-calls {
+  text-align: left !important;
+  color: var(--blue) !important;
+  border-bottom: 2px solid rgba(79, 140, 255, 0.5) !important;
+}
+
+.side-puts {
+  text-align: right !important;
+  color: var(--purple) !important;
+  border-bottom: 2px solid rgba(160, 124, 255, 0.5) !important;
+}
+
+table.chain .strike {
+  font-size: 14.5px;
+  color: var(--white);
+  min-width: 92px;
+}
+
+table.chain td.mark {
+  color: var(--text);
+}
+
+table.chain td.bid,
+table.chain td.ask {
+  font-weight: 600;
+}
+
+table.chain td.itm {
+  background: rgba(79, 140, 255, 0.05);
+}
+
+table.chain td.on {
+  background: rgba(79, 140, 255, 0.2);
+  box-shadow: inset 0 1px var(--blue), inset 0 -1px var(--blue);
+}
+
+table.chain td.strike.on {
+  background: var(--blue);
+  color: var(--white);
+  box-shadow: none;
+}
+
+table.chain tr td.on:first-child {
+  box-shadow: inset 2px 0 var(--blue), inset 0 1px var(--blue), inset 0 -1px var(--blue);
+}
+
+table.chain tr td.on:last-child {
+  box-shadow: inset -2px 0 var(--blue), inset 0 1px var(--blue), inset 0 -1px var(--blue);
+}
+
+table.chain td.cell:hover {
+  outline: 1px solid var(--blue);
+  outline-offset: -1px;
+}
+
+.spot-row td {
+  padding: 2px 0 !important;
+  border-bottom: none;
+  position: relative;
+  text-align: center !important;
+}
+
+.spot-row td::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  border-top: 1px dashed rgba(233, 237, 247, 0.45);
+}
+
+.spot-row span {
+  position: relative;
+  display: inline-block;
+  background: var(--text);
+  color: var(--bg);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 1px 9px;
+  border-radius: 999px;
+}
+
+.chain-note {
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* ------------------------------------------------------------------ ticket */
+
+.ticket-panel .scroll {
+  flex: 1;
+}
+
+.contract-title {
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--white);
+  line-height: 1.2;
+  margin-bottom: 3px;
+}
+
+.stepper {
+  display: grid;
+  grid-template-columns: 34px 1fr 34px;
+}
+
+.stepper button {
+  border: 1px solid var(--line-2);
+  background: var(--panel-2);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.stepper button:first-child {
+  border-radius: 4px 0 0 4px;
+}
+
+.stepper button:last-child {
+  border-radius: 0 4px 4px 0;
+}
+
+.stepper button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.stepper input {
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  text-align: center;
+}
+
+.field input {
+  font-size: 15px;
+}
+
+.quote-line {
+  margin-top: -4px;
+  font-size: 12px;
+}
+
+.quote-line .btn.link {
+  font-size: 12px;
+}
+
+.headline {
+  border: 1px solid rgba(79, 140, 255, 0.55);
+  background: var(--blue-soft);
+  border-radius: 6px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.headline.sell {
+  border-color: rgba(160, 124, 255, 0.55);
+  background: var(--purple-soft);
+}
+
+.headline .big {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--white);
+  line-height: 1.4;
+}
+
+.headline .big b {
+  font-size: 15.5px;
+  font-weight: 750;
+  font-family: inherit;
+  white-space: nowrap;
+}
+
+.headline .dim {
+  font-size: 11.5px;
+}
+
+.figures .kv {
+  padding: 3px 0;
+}
+
+.figures .kv span:last-child {
+  color: var(--white);
+  font-weight: 600;
+}
+
+.figures .kv.sub {
+  padding-top: 0;
+  margin-top: -3px;
+}
+
+.figures .kv.sub span:first-child {
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.note {
+  border: 1px solid var(--line-2);
+  border-radius: 5px;
+  padding: 8px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.action {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.btn.wide {
+  width: 100%;
+  padding: 10px 12px;
+  font-size: 14px;
+}
+
+details.more {
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+details.more summary {
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  list-style-position: inside;
+}
+
+details.more[open] summary {
+  margin-bottom: 8px;
+}
+
+details.more .kv {
+  gap: 10px;
+  font-size: 12px;
+}
+
+details.more .kv span:last-child {
+  text-align: right;
+}
+
+details.more .row2 {
+  margin-bottom: 6px;
+}
+
+.payoff {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 8px 8px 2px;
+}
+
+.payoff-head {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
+.payoff-head span:first-child {
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+.payoff-head b {
+  font-weight: 700;
+}
+
+.payoff svg {
+  display: block;
+  cursor: crosshair;
+}
+
+.pf-label {
+  fill: var(--muted);
+  font-size: 10px;
+  font-family: var(--mono);
+}
+
+.pf-label.strong {
+  fill: var(--white);
+  font-weight: 600;
+}
+
+.modal.close-modal {
+  width: 430px;
+  max-height: calc(100vh - 32px);
+  overflow: auto;
 }
