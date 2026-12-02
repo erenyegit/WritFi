@@ -3,7 +3,7 @@
 import { hashTypedData, parseUnits } from "viem";
 
 import { ACCOUNT_REVOKE_TYPES, SESSION_GRANT_TYPES, eip712Domain, type Address, type Hex } from "../../matcher/shared/orders.ts";
-import { ApiError, rpc } from "./api";
+import { ApiError, NoAnswerError, rpc, WRITE_TIMEOUT_MS } from "./api";
 import { cfg } from "./config";
 
 /**
@@ -156,14 +156,16 @@ export const sleep = (ms: number, signal?: AbortSignal) =>
 /**
  * Submit a signed struct. Without a JSON-RPC answer (network, proxy, matcher
  * restarting) the same struct is sent again: the relayer answers with the
- * existing request (duplicate: true). A JSON-RPC error is final.
+ * existing request (duplicate: true). A JSON-RPC error is final. No answer
+ * within WRITE_TIMEOUT_MS is not sent again: the request may be in progress,
+ * so the caller follows it by its id (waitRelay) instead.
  */
 export async function relaySubmit<T>(method: string, params: unknown, tries = 4): Promise<T> {
   for (let i = 1; ; i++) {
     try {
-      return await rpc<T>(method, params);
+      return await rpc<T>(method, params, undefined, WRITE_TIMEOUT_MS);
     } catch (e) {
-      if (e instanceof ApiError || i >= tries) throw e;
+      if (e instanceof ApiError || i >= tries || (e instanceof NoAnswerError && e.reason === "timeout")) throw e;
       await sleep(800 * 2 ** (i - 1));
     }
   }

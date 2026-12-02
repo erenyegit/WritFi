@@ -1,27 +1,15 @@
 import { cfg, wsUrl } from "./config";
+import { callRpc, READ_TIMEOUT_MS } from "./jsonrpc.ts";
 
-export class ApiError extends Error {
-  code: number;
-  /** The JSON-RPC error's `data`, when the matcher sends one (e.g. offchain_cancelled on a refused revoke). */
-  data?: any;
-  constructor(code: number, message: string, data?: unknown) {
-    super(message);
-    this.code = code;
-    this.data = data;
-  }
-}
+export { ApiError, NoAnswerError, OutcomeUnknownError, READ_TIMEOUT_MS, WRITE_TIMEOUT_MS, writeOutcome } from "./jsonrpc.ts";
 
 let rpcId = 0;
-export async function rpc<T = any>(method: string, params: unknown = {}, token?: string): Promise<T> {
-  const res = await fetch(cfg.matcherUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ jsonrpc: "2.0", id: ++rpcId, method, params }),
-  });
-  const body = await res.json();
-  if (body.error) throw new ApiError(body.error.code, body.error.message, body.error.data);
-  return body.result as T;
-}
+/**
+ * A matcher call. It waits at most `timeoutMs` for the answer: a read by
+ * default; an order, a cancel or a relay submit passes WRITE_TIMEOUT_MS.
+ */
+export const rpc = <T = any>(method: string, params: unknown = {}, token?: string, timeoutMs = READ_TIMEOUT_MS): Promise<T> =>
+  callRpc<T>(cfg.matcherUrl, method, params, { token, timeoutMs, id: ++rpcId });
 
 type Handler = (data: any) => void;
 

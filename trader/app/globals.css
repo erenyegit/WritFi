@@ -592,6 +592,12 @@ tr.sel td {
   border-left-color: var(--purple);
 }
 
+/* An action whose outcome is not known (no answer from the matcher): not a failure. */
+.toast.unknown {
+  border-left-color: var(--text);
+  max-width: 460px;
+}
+
 .empty {
   padding: 16px;
   color: var(--dim);
@@ -1032,6 +1038,14 @@ details.more .row2 {
 /* A position whose series can no longer be traded: the name steps back, the status line says what became of it. */
 .account tr.ended td.l:first-child {
   color: var(--muted);
+}
+
+/* Above the rows when some settlements are unknown because the shown positions are not a fresh poll of this session. */
+.account td.stale-note {
+  white-space: normal;
+  color: var(--text);
+  background: var(--purple-soft);
+  font-size: 12.5px;
 }
 
 /* Under the contract name; capped so a long status wraps instead of squeezing the number columns. */

@@ -18,7 +18,8 @@ import {
   type Hex,
   type Order,
 } from "../../matcher/shared/orders.ts";
-import { ApiError, Channels, rpc } from "../lib/api";
+import { AccountPolls, pollGate, refreshThrough } from "../lib/account-poll";
+import { ApiError, Channels, OutcomeUnknownError, READ_TIMEOUT_MS, rpc, WRITE_TIMEOUT_MS, writeOutcome } from "../lib/api";
 import { cfg } from "../lib/config";
 import {
   RELAY_ERR,
@@ -50,7 +51,15 @@ import {
   type RevokeSubmit,
   type SessionGrant,
 } from "../lib/relay";
-import { isOpenPosition, positionPhase, type PositionPhase } from "../lib/positions";
+import {
+  isOpenPosition,
+  positionPhase,
+  positionsFresh,
+  positionsTabLabel,
+  settlementUnknown,
+  unknownNote as unknownNoteFor,
+  type PositionPhase,
+} from "../lib/positions";
 import { isLive, liveExpiries, nextExpiry, pickSeries } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
 import {
@@ -193,8 +202,11 @@ type CloseFlow = {
   limitTouched: boolean;
   quote: any | null;
   quoteErr: string | null;
-  stage: "edit" | "sending" | "done";
+  /** "unknown": the order got no answer, so whether it closed anything is not known; Confirm is not offered again. */
+  stage: "edit" | "sending" | "done" | "unknown";
   result: CloseResult | null;
+  /** With stage "unknown": what the dialog says. */
+  unknown?: string;
 };
 type CloseCalc = {
   ready: boolean;
@@ -250,6 +262,8 @@ export default function Terminal() {
   const [chainState, setChainState] = useState<{ eth: bigint; walletUsdc: bigint; clearing: bigint; faucetWait: number } | null>(null);
   const [balance, setBalance] = useState<any>(null);
   const [positions, setPositions] = useState<any[]>([]);
+  /** The login token whose poll returned `positions` (null once polls keep failing); rows from an earlier session are a snapshot. */
+  const [positionsFrom, setPositionsFrom] = useState<string | null>(null);
   const [openOrders, setOpenOrders] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
   const [myTrades, setMyTrades] = useState<any[]>([]);
@@ -257,7 +271,7 @@ export default function Terminal() {
   const [loadedFor, setLoadedFor] = useState<Address | null>(null);
   const [tab, setTab] = useState<"positions" | "open" | "history" | "trades" | "balance">("positions");
   const [busy, setBusy] = useState<string | null>(null);
-  const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean }[]>([]);
+  const [toasts, setToasts] = useState<{ id: number; text: string; err?: boolean; unknown?: boolean }[]>([]);
 
   const [side, setSide] = useState<"buy" | "sell">("buy");
   const [lots, setLots] = useState("1");
@@ -285,10 +299,12 @@ export default function Terminal() {
   /** Only the latest gasless request updates the banner. */
   const relayJobId = useRef<Hex | null>(null);
 
-  const toast = useCallback((text: string, err = false) => {
+  // `err` "unknown": an action whose outcome is not known (no answer); not
+  // shown as a failure, and long enough to read what to check.
+  const toast = useCallback((text: string, err: boolean | "unknown" = false) => {
     const id = Date.now() + Math.random();
-    setToasts((t) => [...t, { id, text, err }]);
-    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), err ? 7000 : 4500);
+    setToasts((t) => [...t, { id, text, err: err === true, unknown: err === "unknown" }]);
+    setTimeout(() => setToasts((t) => t.filter((x) => x.id !== id)), err === "unknown" ? 15_000 : err ? 7000 : 4500);
   }, []);
 
   // ----------------------------------------------------------- market data
@@ -579,6 +595,8 @@ export default function Terminal() {
 
   const tokenRef = useRef<string | null>(null);
   tokenRef.current = token;
+  /** Which account refresh answers may be shown, and when the shown positions stop being fresh. */
+  const polls = useRef(new AccountPolls());
 
   const login = useCallback(async (): Promise<string> => {
     if (!account || !session) throw new Error("no session key");
@@ -590,8 +608,15 @@ export default function Terminal() {
     const r = await rpc<{ token: string }>("private/login", await mk());
     // A login that comes back after a switch in the wallet is not used.
     if (!isCurrentAccount(account)) throw new AccountChangedError();
+    const prev = tokenRef.current;
     tokenRef.current = r.token;
     setToken(r.token);
+    // A new login of the same session (matcher restart): the positions shown
+    // came from this session, so they stay fresh. Any other login starts a new
+    // session here, and a refresh still in flight from before it is dropped
+    // (AccountPolls).
+    if (prev) setPositionsFrom((f) => (f === prev ? r.token : f));
+    else polls.current.newSession();
     channels.current?.setLogin(mk);
     return r.token;
   }, [account, session]);
@@ -612,21 +637,36 @@ export default function Terminal() {
    * Private call. After a matcher restart or the end of the login the token is
    * refused ("login required"): log in again with the session key (no wallet
    * prompt) and repeat the call once. The matcher checks the login before
-   * anything else, so the refused attempt did nothing.
+   * anything else, so the refused attempt did nothing. Each attempt waits at
+   * most `timeoutMs` for its answer (a read by default).
    */
   const priv = useCallback(
-    async <T = any,>(method: string, params: unknown = {}): Promise<T> => {
+    async <T = any,>(method: string, params: unknown = {}, timeoutMs = READ_TIMEOUT_MS): Promise<T> => {
       const used = tokenRef.current;
       if (!used) throw new Error("not logged in");
       try {
-        return await rpc<T>(method, params, used);
+        return await rpc<T>(method, params, used, timeoutMs);
       } catch (e) {
         if (!(e instanceof ApiError) || e.code !== -32001) throw e;
-        return rpc<T>(method, params, await relogin());
+        return rpc<T>(method, params, await relogin(), timeoutMs);
       }
     },
     [relogin],
   );
+
+  /**
+   * An order or a cancel. Without its answer (none within WRITE_TIMEOUT_MS, a
+   * lost connection, a proxy error page) it may have gone through: that is an
+   * OutcomeUnknownError, never a plain failure. A login on the way that gets
+   * no answer means the call itself was never sent.
+   */
+  const privWrite = async <T = any,>(method: string, params: unknown): Promise<T> => {
+    try {
+      return await priv<T>(method, params, WRITE_TIMEOUT_MS);
+    } catch (e) {
+      throw writeOutcome(e, method);
+    }
+  };
 
   // Log in while a session is active and there is no token. A failed login
   // (matcher down or restarting) is retried with backoff instead of leaving
@@ -653,6 +693,7 @@ export default function Terminal() {
     setChainState(null);
     setBalance(null);
     setPositions([]);
+    setPositionsFrom(null);
     setOpenOrders([]);
     setOrders([]);
     setMyTrades([]);
@@ -696,36 +737,58 @@ export default function Terminal() {
     };
   }, [sessionActive, token, relogin, toast, loginRetry]);
 
+  // Every read waits at most READ_TIMEOUT_MS. Polls that keep failing or go
+  // unanswered (matcher down, key refused, a connection held open) leave the
+  // rows a snapshot. An answer is not shown after a switch in the wallet, once
+  // a newer session has logged in, or when a refresh started later has
+  // already been shown (AccountPolls).
   const refreshAccount = useCallback(async () => {
     if (!token || !account) return;
-    const [b, p, o, h, t] = await Promise.all([
-      priv("private/get_balance", {}),
-      priv("private/get_positions", {}),
-      priv("private/get_open_orders", {}),
-      priv("private/get_orders", { limit: 50 }),
-      priv("private/get_trades", {}),
-    ]);
-    if (!isCurrentAccount(account)) return;
-    setBalance(b);
-    setPositions(p);
-    setOpenOrders(o);
-    setOrders(h);
-    setMyTrades(t);
-    setLoadedFor(account);
+    await refreshThrough(
+      polls.current,
+      () =>
+        Promise.all([
+          priv("private/get_balance", {}),
+          priv("private/get_positions", {}),
+          priv("private/get_open_orders", {}),
+          priv("private/get_orders", { limit: 50 }),
+          priv("private/get_trades", {}),
+        ]),
+      ([b, p, o, h, t]) => {
+        setBalance(b);
+        setPositions(p);
+        // The token in use when the answers came back: priv may have logged in
+        // again (same session) on the way; after Close session it is null.
+        setPositionsFrom(tokenRef.current);
+        setOpenOrders(o);
+        setOrders(h);
+        setMyTrades(t);
+        setLoadedFor(account);
+      },
+      () => setPositionsFrom(null),
+      () => isCurrentAccount(account),
+    );
   }, [token, account, priv]);
 
   useEffect(() => {
     if (!token || !account || !channels.current) return;
-    // A failed refresh (matcher restarting, network) is retried on the next tick.
-    const refresh = () => void refreshAccount().catch(() => undefined);
-    refresh();
-    const t = setInterval(refresh, 1_500);
+    // One poll at a time. A failed one (matcher restarting, network) is tried
+    // again on the next tick; a tick that finds the previous one unanswered
+    // counts a missed round instead of piling up requests on a matcher that
+    // holds them open. An account event while one is in flight asks for one
+    // more right after it.
+    const gate = pollGate(refreshAccount, () => {
+      if (polls.current.overdue()) setPositionsFrom(null);
+    });
+    gate.tick();
+    const t = setInterval(gate.tick, 1_500);
     const off = [
-      channels.current.subscribe(`${account}.orders`, refresh),
-      channels.current.subscribe(`${account}.trades`, refresh),
+      channels.current.subscribe(`${account}.orders`, gate.nudge),
+      channels.current.subscribe(`${account}.trades`, gate.nudge),
       channels.current.subscribe(`${account}.balances`, (b) => setBalance(b)),
     ];
     return () => {
+      gate.stop();
       clearInterval(t);
       off.forEach((f) => f());
     };
@@ -738,7 +801,11 @@ export default function Terminal() {
     try {
       await fn();
     } catch (e: any) {
-      toast(`${label}: ${e.shortMessage ?? e.message}`, true);
+      if (e instanceof OutcomeUnknownError) {
+        // Not a failure: it may have gone through. The tables show it once the matcher answers.
+        toast(`${label}: ${e.message}.`, "unknown");
+        void refreshAccount().catch(() => undefined);
+      } else toast(`${label}: ${e.shortMessage ?? e.message}`, true);
     } finally {
       setBusy(null);
       void refreshChain();
@@ -1030,7 +1097,7 @@ export default function Terminal() {
     // The wallet moved to another account since this order was started: the
     // previous account's session places nothing.
     if (!isCurrentAccount(account)) throw new AccountChangedError();
-    const r = await priv("private/order", { order: orderToJson(order), signature });
+    const r = await privWrite("private/order", { order: orderToJson(order), signature });
     void refreshAccount().catch(() => undefined);
     return r;
   };
@@ -1076,7 +1143,7 @@ export default function Terminal() {
   const cancel = (nonce: string) =>
     run("Cancel", async () => {
       if (!isCurrentAccount(account)) throw new AccountChangedError();
-      const r = await priv("private/cancel", { nonce });
+      const r = await privWrite("private/cancel", { nonce });
       if (!r.ok) throw new Error(r.reason);
       toast(`Cancelled ${r.remaining_cancelled} lot(s)`);
       void refreshAccount().catch(() => undefined);
@@ -1145,6 +1212,13 @@ export default function Terminal() {
           reduceOnly: true,
         });
       } catch (e) {
+        if (e instanceof OutcomeUnknownError) {
+          // It may have closed lots: the dialog says so instead of offering Confirm again.
+          const unknown = `${e.noAnswer.message.replace(/^./, (x) => x.toUpperCase())}, so whether this close went through is not known: it may have. Positions and Trade history show it once the matcher answers; check them before closing again.`;
+          setCloseFlow((x) => (x && x.name === f.name && x.stage === "sending" ? { ...x, stage: "unknown", unknown } : x));
+          void refreshAccount().catch(() => undefined);
+          return;
+        }
         setCloseFlow((x) => (x && x.name === f.name && x.stage === "sending" ? { ...x, stage: "edit" } : x));
         throw e;
       }
@@ -1220,7 +1294,7 @@ export default function Terminal() {
     // The wallet moved to another account since this order was started: the
     // previous account's session places nothing.
     if (!isCurrentAccount(account)) throw new AccountChangedError();
-    const r = await priv("private/order", { order: orderToJson(order), signature });
+    const r = await privWrite("private/order", { order: orderToJson(order), signature });
     void refreshAccount().catch(() => undefined);
     return r;
   };
@@ -1285,7 +1359,11 @@ export default function Terminal() {
           reduceOnly: true,
         },
         { main: true, expirySec: 60 },
-      );
+      ).catch((e) => {
+        // It may have gone through: the dialog does not stay open with Confirm (run says what to check).
+        if (e instanceof OutcomeUnknownError) setManualExit(null);
+        throw e;
+      });
       setManualExit(null);
       if (r.status === "rejected") {
         toast(`Manual exit rejected: ${r.reason}`, true);
@@ -1531,6 +1609,9 @@ export default function Terminal() {
         : null;
   const gasless = lowEth && relayInfo !== undefined && !relayJoinBlocked && !joinIssue?.gasPath;
   const grantInFlight = relayJob?.kind === "grant" && !relayJob.done;
+  /** The session buttons' labels, also named by the positions note. */
+  const gaslessLabel = joinIssue?.retry ? "Sign again" : renewing ? "Renew" : "Join";
+  const gasPathLabel = (chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session";
   const revokeInFlight = relayJob?.kind === "revoke" && !relayJob.done;
   const claimNow = !renewing && !!relayAcct?.faucet_ready && (chainState?.clearing ?? 0n) < faucetUnits(relayInfo);
   // A gasless request that went through is said by its toast; only one in
@@ -1558,10 +1639,32 @@ export default function Terminal() {
     return i ? titleOf(i) : n;
   };
   // Positions that can still trade or are not settled yet first, then the ones that ended.
+  // Positions are polled only with a session (token). Until the current
+  // session's poll answers (or while it keeps failing), the rows are a snapshot.
+  const positionsAreFresh = positionsFresh(token, positionsFrom);
   const posRows = positions
-    // Positions are polled only with a session (token); without one they are a snapshot.
-    .map((ps) => ({ ps, ph: positionPhase(ps, instruments.find((x) => x.instrument_name === ps.instrument_name), now, !!token) }))
+    .map((ps) => ({ ps, ph: positionPhase(ps, instruments.find((x) => x.instrument_name === ps.instrument_name), now, positionsAreFresh) }))
     .sort((a, b) => Number(isOpenPosition(b.ph)) - Number(isOpenPosition(a.ph)));
+  const unknownCount = posRows.filter((r) => settlementUnknown(r.ph)).length;
+  // The ticket's button that starts a session (the onboarding steps below),
+  // named in the note only while it can be pressed.
+  const sessionStarting = !!busy || grantInFlight;
+  const sessionButton = gasless
+    ? sessionStarting
+      ? null
+      : gaslessLabel
+    : lowEth && relayInfo === undefined
+      ? null
+      : usdcOk && !busy
+        ? gasPathLabel
+        : null;
+  const unknownNote = unknownNoteFor(unknownCount, {
+    active: sessionActive,
+    signedIn: !!token,
+    renew: renewing,
+    starting: sessionStarting,
+    button: sessionButton,
+  });
   /** The Realized hover of an ended row: premium of the lots held at the end, settlement cash, earlier closed trades. */
   const pnlSplit = (trades: number, cash: number, total: number) => {
     const sg = (v: number) => `${v > 0 ? "+" : ""}${usd(v)}`;
@@ -1772,7 +1875,7 @@ export default function Terminal() {
               {renewing ? "Renew your session for 24 h" : `Join without gas · ${claimNow ? "25,000 test USDC + 24 h session" : "24 h session"}`} · 1 signature
             </span>
             <button className="btn small primary" data-testid="join-gasless" onClick={() => joinGasless()} disabled={!!busy || grantInFlight}>
-              {joinIssue?.retry ? "Sign again" : renewing ? "Renew" : "Join"}
+              {gaslessLabel}
             </button>
           </div>
           <div className="dim" style={{ fontSize: 11.5 }} data-testid="join-notice">
@@ -1847,7 +1950,7 @@ export default function Terminal() {
               onClick={depositAndSession}
               disabled={!usdcOk || !!busy}
             >
-              {(chainState?.walletUsdc ?? 0n) > 0n || (chainState?.clearing ?? 0n) === 0n ? "Deposit" : "Start session"}
+              {gasPathLabel}
             </button>
           </div>
         </>
@@ -2156,9 +2259,18 @@ export default function Terminal() {
           <div className="account-bar">
             <div className="tabs">
               {(["positions", "open", "history", "trades", "balance"] as const).map((t) => (
-                <button key={t} className={tab === t ? "on" : ""} data-testid={`tab-${t}`} onClick={() => setTab(t)}>
+                <button
+                  key={t}
+                  className={tab === t ? "on" : ""}
+                  data-testid={`tab-${t}`}
+                  onClick={() => setTab(t)}
+                  title={t === "positions" && unknownCount > 0 ? unknownNote : undefined}
+                >
                   {{
-                    positions: accountLoaded ? `Positions (${posRows.filter((r) => isOpenPosition(r.ph)).length})` : "Positions",
+                    // Rows whose settlement is unknown (not freshly polled) are shown apart, so the count is not read as a firm 0.
+                    positions: accountLoaded
+                      ? positionsTabLabel(posRows.filter((r) => isOpenPosition(r.ph)).length, unknownCount, sessionActive)
+                      : "Positions",
                     open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders",
                     history: "Order history",
                     trades: "Trades",
@@ -2200,6 +2312,13 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
+                  {unknownCount > 0 && (
+                    <tr>
+                      <td colSpan={8} className="l stale-note" data-testid="positions-needs-session">
+                        {unknownNote}
+                      </td>
+                    </tr>
+                  )}
                   {posRows.map(({ ps, ph }) => {
                     const live = ph.phase === "live";
                     const final = ph.phase === "settled" || ph.phase === "cancelled" ? ph : null;
@@ -2689,7 +2808,17 @@ export default function Terminal() {
       {closeFlow && closeCalc && (
         <div className="overlay">
           <div className="modal close-modal" data-testid="close-modal">
-            {closeFlow.stage !== "done" || !closeFlow.result ? (
+            {closeFlow.stage === "unknown" ? (
+              <>
+                <h4 data-testid="close-result-title">Outcome not known · {titleOf(closeFlow.pi)}</h4>
+                <div className="muted" data-testid="close-unknown">
+                  {closeFlow.unknown}
+                </div>
+                <button className="btn wide" data-testid="close-done" onClick={() => setCloseFlow(null)}>
+                  Done
+                </button>
+              </>
+            ) : closeFlow.stage !== "done" || !closeFlow.result ? (
               <>
                 <h4>Close · {titleOf(closeFlow.pi)}</h4>
                 <div className="muted">
@@ -2991,7 +3120,7 @@ export default function Terminal() {
 
       <div className="toasts">
         {toasts.map((t) => (
-          <div key={t.id} className={`toast ${t.err ? "err" : ""}`}>
+          <div key={t.id} className={`toast${t.err ? " err" : ""}${t.unknown ? " unknown" : ""}`} data-testid={t.unknown ? "toast-unknown" : undefined}>
             {t.text}
           </div>
         ))}

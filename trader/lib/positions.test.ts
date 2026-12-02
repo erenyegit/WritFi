@@ -3,7 +3,7 @@
 //   node --test trader/lib/positions.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isOpenPosition, positionPhase } from "./positions.ts";
+import { FAILED_POLLS_BEFORE_STALE, isOpenPosition, positionPhase, positionsFresh, positionsTabLabel, settlementUnknown, unknownNote } from "./positions.ts";
 
 const T = Date.UTC(2026, 11, 1, 15, 15) / 1000; // the Dec 1 15:15 UTC short series
 const inst = (over: any = {}) => ({ state: "open", cutoff: T - 60, expiry: T, collateral_per_lot: "610.000000", settlement_price: null, payoff_per_lot: null, ...over });
@@ -132,8 +132,8 @@ test("no entry price known: total stays null", () => {
   assert.equal(ph.total, null);
 });
 
-test("frozen 'open' position, instrument already finalized: settled with price and cash, processing unknown, not counted", () => {
-  const ph = positionPhase(pos(), inst({ state: "finalized", settlement_price: 60500, payoff_per_lot: "5.000000" }), T + 3600);
+test("frozen (no session) open position, instrument already finalized: settled with price and cash, processing unknown, not counted", () => {
+  const ph = positionPhase(pos(), inst({ state: "finalized", settlement_price: 60500, payoff_per_lot: "5.000000" }), T + 3600, false);
   if (ph.phase !== "settled") throw new Error(ph.phase);
   assert.equal(ph.price, 60500);
   assert.equal(ph.cash, 5);
@@ -142,18 +142,19 @@ test("frozen 'open' position, instrument already finalized: settled with price a
   assert.ok(!isOpenPosition(ph));
 });
 
-test("frozen 'open' position, instrument cancelled: cancelled, processing unknown, not counted", () => {
-  const ph = positionPhase(pos({ amount_lots: -1 }), inst({ state: "cancelled" }), T + 8 * 86400);
+test("frozen (no session) open position, instrument cancelled: cancelled, processing unknown, not counted", () => {
+  const ph = positionPhase(pos({ amount_lots: -1 }), inst({ state: "cancelled" }), T + 8 * 86400, false);
   if (ph.phase !== "cancelled") throw new Error(ph.phase);
   assert.equal(ph.credited, null);
   assert.equal(ph.total, 5.35);
   assert.ok(!isOpenPosition(ph));
 });
 
-test("credited is known when the position itself says finalized", () => {
-  const ph = positionPhase(pos({ series_state: "finalized", settled: false }), inst({ state: "finalized", settlement_price: 1, payoff_per_lot: "0.000000" }), T + 60);
+test("with a session, a finalized position not processed yet is credited false: known and counted", () => {
+  const ph = positionPhase(pos({ series_state: "finalized", settled: false }), inst({ state: "finalized", settlement_price: 1, payoff_per_lot: "0.000000" }), T + 60, true);
   if (ph.phase !== "settled") throw new Error(ph.phase);
   assert.equal(ph.credited, false);
+  assert.ok(isOpenPosition(ph));
 });
 
 test("a short with nothing to pay has cash 0, not -0; a break-even total is 0, not -0", () => {
@@ -172,4 +173,77 @@ test("without fresh position data (no session) the processing is unknown", () =>
   const ph = positionPhase(pos({ series_state: "finalized", settled: false }), inst({ state: "finalized", settlement_price: 1, payoff_per_lot: "1.000000" }), T + 60, false);
   if (ph.phase !== "settled") throw new Error(ph.phase);
   assert.equal(ph.credited, null);
+});
+
+test("without a session, a row the data already shows as processed stays processed (settled never reverts)", () => {
+  const fin = inst({ state: "finalized", settlement_price: 60529.49576418, payoff_per_lot: "4.705042" });
+  const paid = positionPhase(pos({ series_state: "finalized", settled: true }), fin, T + 86400, false);
+  if (paid.phase !== "settled") throw new Error(paid.phase);
+  assert.equal(paid.credited, true);
+  assert.ok(!settlementUnknown(paid));
+  assert.ok(!isOpenPosition(paid));
+  const released = positionPhase(pos({ amount_lots: -1, series_state: "cancelled", settled: true }), inst({ state: "cancelled" }), T + 86400, false);
+  if (released.phase !== "cancelled") throw new Error(released.phase);
+  assert.equal(released.credited, true);
+  assert.ok(!settlementUnknown(released));
+});
+
+test("with a session, a position polled just before the series ended is not processed yet: counted, not unknown", () => {
+  const ph = positionPhase(pos(), inst({ state: "finalized", settlement_price: 60500, payoff_per_lot: "5.000000" }), T + 30, true);
+  if (ph.phase !== "settled") throw new Error(ph.phase);
+  assert.equal(ph.credited, false);
+  assert.ok(isOpenPosition(ph));
+  assert.ok(!settlementUnknown(ph));
+});
+
+test("settlementUnknown: only final rows without a session; never also counted", () => {
+  const fin = inst({ state: "finalized", settlement_price: 60500, payoff_per_lot: "5.000000" });
+  const cases: [any, any, number, boolean][] = [
+    [pos(), inst(), T - 120, true], // live
+    [pos(), inst(), T + 5, true], // waiting for the price
+    [pos(), inst(), T + 5, false], // waiting, no session: still counted, not unknown
+    [pos({ series_state: "finalized", settled: false }), fin, T + 60, true], // being credited
+    [pos({ series_state: "finalized", settled: true }), fin, T + 60, true], // paid
+    [pos({ series_state: "finalized", settled: false }), fin, T + 60, false], // no session: unknown
+    [pos({ series_state: "finalized", settled: true }), fin, T + 60, false], // paid, no session: still paid
+    [pos(), fin, T + 60, false], // frozen open, instrument ended: unknown
+    [pos({ series_state: "cancelled" }), inst({ state: "cancelled" }), T + 60, false], // cancelled, no session: unknown
+    [pos({ amount_lots: 0 }), fin, T + 60, false], // flat
+  ];
+  const unknown = [false, false, false, false, false, true, false, true, true, false];
+  cases.forEach(([p, i, now, fresh], k) => {
+    const ph = positionPhase(p, i, now, fresh);
+    assert.equal(settlementUnknown(ph), unknown[k], `case ${k}`);
+    assert.ok(!(settlementUnknown(ph) && isOpenPosition(ph)), `case ${k} both`);
+  });
+});
+
+test("positionsFresh: only an answer to the current login token", () => {
+  assert.equal(positionsFresh(null, "a"), false); // no session (closed, expired, before login)
+  assert.equal(positionsFresh("a", null), false); // nothing polled yet, or polls keep failing
+  assert.equal(positionsFresh("b", "a"), false); // rejoin before its first answer
+  assert.equal(positionsFresh("a", "a"), true);
+  assert.ok(FAILED_POLLS_BEFORE_STALE >= 2); // one dropped request does not turn the rows unknown
+});
+
+test("unknownNote: without a session it says one is needed and names the ticket's button", () => {
+  const none = { active: false, signedIn: false, renew: false, starting: false };
+  const off = unknownNote(1, { ...none, button: "Join" });
+  assert.match(off, /settlement of 1 position has been processed/);
+  assert.match(off, /^Positions are not updated without a session: /);
+  assert.match(off, /To update, use “Join” in the ticket\.$/);
+  for (const button of ["Renew", "Sign again", "Deposit", "Start session"])
+    assert.match(unknownNote(2, { ...none, renew: button === "Renew", button }), new RegExp(`settlement of 2 positions .*use “${button}” in the ticket\\.$`));
+  assert.match(unknownNote(2, { ...none, renew: true, button: "Start session" }), /^Positions are not updated without an active session: /); // expired key, gas path
+  assert.match(unknownNote(2, { ...none, button: null }), /To update, start a session in the ticket\.$/); // relayer still being checked, or an earlier step first
+  assert.match(unknownNote(2, { ...none, starting: true, button: null }), /A session is being started in the ticket; this updates once it is active\.$/); // join in flight, button off
+  assert.match(unknownNote(2, { ...none, active: true, button: null }), /still signing in: .* not known yet\. This updates once it has signed in\.$/);
+  assert.match(unknownNote(2, { ...none, active: true, signedIn: true, button: null }), /^Waiting for this session's next account update: .* not known yet\.$/);
+});
+
+test("positionsTabLabel: unknown rows apart from the count; 'session needed' only without an active session", () => {
+  assert.equal(positionsTabLabel(2, 0, false), "Positions (2)");
+  assert.equal(positionsTabLabel(0, 0, true), "Positions (0)");
+  assert.equal(positionsTabLabel(0, 2, false), "Positions (0 + 2 unknown, session needed)");
+  assert.equal(positionsTabLabel(1, 1, true), "Positions (1 + 1 unknown)"); // signing in or waiting for the next poll
 });

@@ -37,16 +37,17 @@ export type PositionPhase =
   /**
    * Final: settled at `price` (null on a cancelled series, or while the
    * instrument list has not caught up). `cash` is the tUSDC this account
-   * receives (+) or pays (-) at settlement; `credited` once it reached the
-   * balance, null when not known (the position data predates the end of the
-   * series, e.g. no session is polling it); `total` is the trade P&L plus the
+   * receives (+) or pays (-) at settlement; `credited` once it was processed
+   * into the balance, null when not known (a snapshot not polled by a session
+   * that does not already say processed); `total` is the trade P&L plus the
    * settlement result.
    */
   | { phase: "settled" | "cancelled"; expiry: number | null; price: number | null; cash: number | null; credited: boolean | null; total: number | null };
 
 /**
- * `fresh`: the position data is still being polled (a session is active).
- * When it is not, whether this account's settlement was processed is unknown.
+ * `fresh`: the current session's poll returned the position data recently
+ * (positionsFresh). When not, whether this account's settlement was processed
+ * is unknown, unless the data already says it was (that never reverts).
  */
 export function positionPhase(p: Pos, inst: Inst | undefined, now: number, fresh = true): PositionPhase {
   if (p.amount_lots === 0) return { phase: "flat" };
@@ -80,7 +81,10 @@ export function positionPhase(p: Pos, inst: Inst | undefined, now: number, fresh
     expiry: inst?.expiry ?? null,
     price: !cancelled && final && inst!.settlement_price != null ? inst!.settlement_price : null,
     cash,
-    credited: sameData && fresh ? !!p.settled : null,
+    // `settled` only ever turns true, so a snapshot that says processed stays
+    // processed. Fresh but behind the instrument list (polled before the
+    // series ended): not processed yet. Otherwise a snapshot: unknown.
+    credited: sameData && p.settled ? true : !fresh ? null : false,
     total,
   };
 }
@@ -89,7 +93,80 @@ export function positionPhase(p: Pos, inst: Inst | undefined, now: number, fresh
  * Counted in "Positions (n)": a size whose settlement this account has not had
  * yet. That is live, past the cut-off, waiting for the price, or final but not
  * processed into the balance (credited false). A final row whose processing is
- * unknown (credited null: no fresh position data) is not counted.
+ * unknown (credited null: no fresh position data) is not counted; the tab shows
+ * it apart (positionsTabLabel).
  */
 export const isOpenPosition = (ph: PositionPhase) =>
   ph.phase === "live" || ph.phase === "cutoff" || ph.phase === "awaiting" || ((ph.phase === "settled" || ph.phase === "cancelled") && ph.credited === false);
+
+/**
+ * A final row whose processing into the balance is not known (the shown
+ * positions are not fresh: no session, or this session's polls are failing);
+ * shown apart from the count.
+ */
+export const settlementUnknown = (ph: PositionPhase) => (ph.phase === "settled" || ph.phase === "cancelled") && ph.credited === null;
+
+/**
+ * Rounds of account polls (one every 1.5 s) without an answer, in a row,
+ * before the shown positions count as a snapshot: about 4.5 s, so one dropped
+ * request does not flicker. A round goes without an answer when its poll
+ * fails (an error, no answer within the read timeout) or is still unanswered
+ * when the next one is due (a matcher that holds the connection open). Counted
+ * by rounds, not by the clock, so a background tab whose timers are throttled
+ * is not taken for a stale one (AccountPolls).
+ */
+export const FAILED_POLLS_BEFORE_STALE = 3;
+
+/**
+ * The `fresh` argument of positionPhase. `from` is the login token whose poll
+ * returned the shown positions, or null once polls keep failing. Not fresh: no
+ * session, a rejoin before its first answer, or failing polls (the rows would
+ * otherwise say "being credited" for as long as the failure lasts).
+ */
+export const positionsFresh = (token: string | null, from: string | null) => !!token && from === token;
+
+/** The session state the unknown-settlement wording depends on. */
+export type SessionNeed = {
+  /** A session key is active in this browser. */
+  active: boolean;
+  /** It is logged in to the matcher (a token is set). */
+  signedIn: boolean;
+  /** The key is on chain but no longer active (the ticket offers a renewal). */
+  renew: boolean;
+  /** A step of starting a session is in progress in the ticket (its buttons are off meanwhile). */
+  starting: boolean;
+  /**
+   * The ticket's button that starts a session ("Join", "Renew", "Sign again",
+   * "Deposit", "Start session") while it can be pressed, else null.
+   */
+  button: string | null;
+};
+
+/**
+ * The line above the rows (and the tab's hover) when `count` final rows have
+ * an unknown processing state. Without an active session it says one is
+ * needed to update them and names the ticket's button for it.
+ */
+export function unknownNote(count: number, s: SessionNeed): string {
+  const unknown = `whether the settlement of ${count === 1 ? "1 position" : `${count} positions`} has been processed for this account is not known`;
+  if (!s.active)
+    return (
+      `Positions are not updated without ${s.renew ? "an active" : "a"} session: ${unknown}. ` +
+      (s.starting
+        ? "A session is being started in the ticket; this updates once it is active."
+        : s.button
+          ? `To update, use “${s.button}” in the ticket.`
+          : "To update, start a session in the ticket.")
+    );
+  return s.signedIn
+    ? `Waiting for this session's next account update: ${unknown} yet.`
+    : `The session is still signing in: ${unknown} yet. This updates once it has signed in.`;
+}
+
+/**
+ * The Positions tab's label. Rows with an unknown settlement are shown apart
+ * from the count, so it is not read as a firm number; without an active
+ * session the label itself says one is needed.
+ */
+export const positionsTabLabel = (counted: number, unknown: number, active: boolean) =>
+  `Positions (${counted}${unknown > 0 ? ` + ${unknown} unknown${active ? "" : ", session needed"}` : ""})`;
