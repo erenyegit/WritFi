@@ -21,6 +21,7 @@ import {
 import { AccountPolls, pollGate, refreshThrough } from "../lib/account-poll";
 import { ApiError, Channels, OutcomeUnknownError, READ_TIMEOUT_MS, rpc, WRITE_TIMEOUT_MS, writeOutcome } from "../lib/api";
 import { cfg } from "../lib/config";
+import { closeExecution, orderStatus, tradeStatus } from "../lib/order-status";
 import {
   RELAY_ERR,
   RELAY_STATUS_TEXT,
@@ -174,6 +175,7 @@ const txLink = (hash: string) =>
   );
 
 type CloseResult = {
+  orderId: string | null;
   lots: number;
   limit: number;
   filled: number;
@@ -1227,6 +1229,7 @@ export default function Terminal() {
       const filled = legs.reduce((a, l) => a + l.lots, 0);
       const amount = legs.reduce((a, l) => a + l.lots * l.price, 0) / 100;
       const result: CloseResult = {
+        orderId: r.order?.order_id ?? null,
         lots: c.n,
         limit: c.limit,
         filled,
@@ -1971,7 +1974,7 @@ export default function Terminal() {
     <div className="action">
       {cfg.local ? (
         <button className="btn primary wide" data-testid="ticket-connect" onClick={() => connectDev()}>
-          Create local test wallet
+          Connect test wallet to {side}
         </button>
       ) : (
         <button className="btn primary wide" data-testid="ticket-connect" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>
@@ -2005,54 +2008,27 @@ export default function Terminal() {
   return (
     <div className="app">
       <header className="top">
-        <div className="brand">
-          Writ Trader<small>BTC options</small>
+        <div className="brand" aria-label="Writ Trader">
+          <svg className="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M3 8h5l4 13 4-9 4 9 4-13h5l-7 20h-4l-2-5-2 5h-4z" fill="currentColor"/></svg>
+          <span>Writ<span className="brand-product">Trader</span></span>
         </div>
-        <span className="tag net" data-testid="network-tag">
-          GIWA Sepolia testnet
-        </span>
-        <span className="tag" data-testid="test-money-tag">
-          Test USDC · no real value
-        </span>
-        {localFeed && <span className="tag purple">Local test feed · not market data</span>}
-        <a className="tag" href="/evidence" data-testid="evidence-link" title="GIWA Sepolia transactions from the preview, each with what it proves">
-          Preview evidence
-        </a>
+        <span className="header-market">BTC options</span>
+        <a className="header-link" href="/evidence" data-testid="evidence-link" title="GIWA Sepolia transactions from the preview, each with what it proves">Preview evidence <span aria-hidden="true">↗</span></a>
         <div className="spacer" />
-        {account && (
-          <div className="stat">
-            <span>Spendable</span>
-            <span className="num" data-testid="hdr-free">
-              {balance ? usd(Number(balance.free)) : "—"}
-            </span>
+        {localFeed && <span className="local-feed">Local test feed</span>}
+        {account && <div className="stat header-balance"><span>Spendable · tUSDC</span><span className="num" data-testid="hdr-free">{balance ? usd(Number(balance.free)) : "—"}</span></div>}
+        <details className="connection-details">
+          <summary><span className={`connection-dot ${wsUp ? "live" : ""}`} /><span>Testnet</span><span className="connection-chevron" aria-hidden="true">⌄</span></summary>
+          <div className="connection-popover">
+            <div className="eyebrow">Environment & session</div>
+            <div className="kv"><span>Network</span><span data-testid="network-tag">GIWA Sepolia testnet</span></div>
+            <div className="kv"><span>Funds</span><span data-testid="test-money-tag">Test USDC · no real value</span></div>
+            <div className="kv"><span>Market data</span><span>{wsUp ? "Live connection" : "Offline — reconnecting"}</span></div>
+            {localFeed && <div className="dim small">Local test feed · not market data</div>}
+            {account && <><div className="kv"><span>Session</span><span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span></div><div className="kv"><span>Wallet requests</span><span className="num" data-testid="wallet-requests">{wallet.requests}</span></div></>}
           </div>
-        )}
-        {account && (
-          <div className="stat">
-            <span>Session</span>
-            <span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span>
-          </div>
-        )}
-        {account && (
-          <div className="stat" title="Requests your main wallet was asked to sign or send from this page">
-            <span>Wallet requests</span>
-            <span className="num" data-testid="wallet-requests">
-              {wallet.requests}
-            </span>
-          </div>
-        )}
-        {account ? (
-          <span className="tag blue num">{short(account)}</span>
-        ) : cfg.local ? (
-          <button className="btn primary" data-testid="connect-dev" onClick={() => connectDev()}>
-            Create local test wallet
-          </button>
-        ) : (
-          <button className="btn primary" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>
-            Connect wallet
-          </button>
-        )}
-        <span className="tag" title="live data connection">{wsUp ? "live" : "offline"}</span>
+        </details>
+        {account ? <span className="wallet-address num"><span className={`connection-dot ${sessionActive ? "live" : ""}`} />{short(account)}</span> : cfg.local ? <button className="btn primary" data-testid="connect-dev" onClick={() => connectDev()}>Connect test wallet</button> : <button className="btn primary" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>Connect wallet</button>}
       </header>
 
       {relayLine && <div className="strip">{relayLine}</div>}
@@ -2061,9 +2037,10 @@ export default function Terminal() {
         <div className="left">
         <div className="market">
         <section className="panel chain-panel">
+          <div className="section-heading"><span>Option chain</span><span className="section-hint">Select a call or put</span></div>
           <div className="chain-head">
             <div>
-              <div className="eyebrow">BTC price now</div>
+              <div className="eyebrow">BTC / USD</div>
               <div className="spot num" data-testid="btc-spot">
                 {spotPx != null ? `$${usd(spotPx)}` : "—"}
               </div>
@@ -2119,6 +2096,11 @@ export default function Terminal() {
                   const cell = (i: Inst | undefined, v: React.ReactNode, cls: string, id: string, on: boolean, itm: boolean) => (
                     <td
                       className={`cell num ${cls}${on ? " on" : ""}${itm ? " itm" : ""}`}
+                      role={i ? "button" : undefined}
+                      tabIndex={i ? 0 : undefined}
+                      aria-label={i ? `Select ${titleOf(i)}` : undefined}
+                      aria-pressed={i ? on : undefined}
+                      onKeyDown={(e) => { if (i && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); chooseSeries(i.instrument_name); } }}
                       data-testid={i ? `chain-${id}-${i.instrument_name}` : undefined}
                       title={i ? `Open ${titleOf(i)} in the ticket` : undefined}
                       onClick={() => i && chooseSeries(i.instrument_name)}
@@ -2135,7 +2117,8 @@ export default function Terminal() {
                       {cell(r.call, px(c?.best_bid_price), "bid", "bid", selCall, itmCall)}
                       {cell(r.call, px(c?.best_ask_price), "ask edge", "ask", selCall, itmCall)}
                       <td className={`strike num${selCall || selPut ? " on" : ""}`} data-testid={`chain-strike-${r.strike}`}>
-                        {r.strike.toLocaleString("en-US")}
+                        <span>{r.strike.toLocaleString("en-US")}</span>
+                        {(selCall || selPut) && <span className="selected-contract-side">{selCall ? "Call" : "Put"} selected</span>}
                       </td>
                       {cell(r.put, px(pu?.best_bid_price), "bid edge", "bid", selPut, itmPut)}
                       {cell(r.put, px(pu?.best_ask_price), "ask", "ask", selPut, itmPut)}
@@ -2166,7 +2149,7 @@ export default function Terminal() {
             </table>
             {expiry && (
               <div className="chain-note">
-                Prices in tUSDC per 1 BTC · 1 lot = 0.01 BTC, so 800 costs 8.00 tUSDC · click a call or a put to trade it
+                Prices in tUSDC / BTC <span>1 lot = 0.01 BTC</span>
               </div>
             )}
           </div>
@@ -2174,7 +2157,7 @@ export default function Terminal() {
 
         <section className="panel book-panel">
           <h3>
-            Order book{" "}
+            Market depth{" "}
             <span className="h3-title" data-testid="book-instrument" title={selected ?? undefined}>
               {inst ? titleOf(inst) : ""}
             </span>
@@ -2185,16 +2168,16 @@ export default function Terminal() {
               <table>
                 <thead>
                   <tr>
-                    <th className="l">Price</th>
+                    <th>Price</th>
                     <th>Size BTC</th>
-                    <th>Total</th>
+                    <th>Total BTC</th>
                     <th className="l">Maker</th>
                   </tr>
                 </thead>
                 <tbody>
                   {[...book.asks].reverse().map((lv) => (
                     <tr key={`a${lv.price}`} className="book-row">
-                      <td className="l num ask">{lv.price}</td>
+                      <td className="num ask"><span className="depth ask-depth" style={{ width: `${(lv.cumulative / Math.max(1, ...book.asks.map(x => x.cumulative))) * 100}%` }} /><span className="depth-price">{usd(lv.price, 0)}</span></td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
                       <td className="l dim" style={wrap}>{teamLabel(lv)}</td>
@@ -2202,13 +2185,13 @@ export default function Terminal() {
                   ))}
                   <tr ref={spreadRow}>
                     <td colSpan={4} className="spread num">
-                      {book.asks[0] && book.bids[0] ? `spread ${book.asks[0].price - book.bids[0].price}` : "no two-sided market"} · mark{" "}
-                      {tk?.mark_price != null ? usd(tk.mark_price) : "—"} ({tk?.mark_status ?? "—"})
+                      <span className="book-mark"><span>Mark</span><strong>{tk?.mark_price != null ? usd(tk.mark_price) : "—"}</strong></span>
+                      <span className="book-spread">{book.asks[0] && book.bids[0] ? `Spread ${usd(book.asks[0].price - book.bids[0].price, 0)}` : "No two-sided market"} · {tk?.mark_status === "ok" ? "Mark valid" : tk?.mark_status ?? "Waiting"}</span>
                     </td>
                   </tr>
                   {book.bids.map((lv) => (
                     <tr key={`b${lv.price}`} className="book-row">
-                      <td className="l num bid">{lv.price}</td>
+                      <td className="num bid"><span className="depth bid-depth" style={{ width: `${(lv.cumulative / Math.max(1, ...book.bids.map(x => x.cumulative))) * 100}%` }} /><span className="depth-price">{usd(lv.price, 0)}</span></td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
                       <td className="l dim" style={wrap}>{teamLabel(lv)}</td>
@@ -2226,6 +2209,7 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
+                  {!marketTrades.length && <tr><td colSpan={3} className="market-empty">No trades in this contract yet.</td></tr>}
                   {marketTrades.slice(0, 12).map((t) =>
                     t.legs.map((l: any, i: number) => (
                       <tr key={`${t.fill_id}-${i}`}>
@@ -2298,7 +2282,7 @@ export default function Terminal() {
           </div>
           <div className="scroll">
             {tab === "positions" && (
-              <table>
+              <table className="positions-table">
                 <thead>
                   <tr>
                     <th className="l">Contract</th>
@@ -2386,7 +2370,7 @@ export default function Terminal() {
                     <th>Filled</th>
                     <th>Pending</th>
                     <th>TIF</th>
-                    <th>Signed by</th>
+                    <th>Status</th>
                     <th />
                   </tr>
                 </thead>
@@ -2400,7 +2384,7 @@ export default function Terminal() {
                       <td className="num">{btc(o.filled_lots)}</td>
                       <td className="num">{btc(o.pending_lots)}</td>
                       <td>{o.time_in_force}</td>
-                      <td>{o.signed_by}</td>
+                      <td><span className={`order-state ${orderStatus(o).tone}`} title={`Signed by ${o.signed_by}`}>{orderStatus(o).label}</span></td>
                       <td>
                         <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy}>
                           Cancel
@@ -2452,7 +2436,7 @@ export default function Terminal() {
                       <td className="num">{o.limit_price}</td>
                       <td className="num">{btc(o.amount_lots)}</td>
                       <td className="num">{btc(o.filled_lots)}</td>
-                      <td data-testid={`status-${o.nonce}`}>{o.order_status}</td>
+                      <td data-testid={`status-${o.nonce}`}><span className={`order-state ${orderStatus(o).tone}`}>{orderStatus(o).label}</span></td>
                       <td className="l dim">{o.cancel_reason ?? ""}</td>
                     </tr>
                   ))}
@@ -2484,7 +2468,7 @@ export default function Terminal() {
                       <td className="num">{btc(t.lots)}</td>
                       <td>{t.liquidity}</td>
                       <td className="l dim">{teamFlag(t.counterparty_team_maker)}</td>
-                      <td>{t.status}</td>
+                      <td><span className={`order-state ${tradeStatus(t.status).tone}`}>{tradeStatus(t.status).label}</span></td>
                       <td className="l num">
                         {t.tx_hash ? cfg.local ? short(t.tx_hash) : <a href={`${cfg.explorer}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)}</a> : "pending"}
                       </td>
@@ -2524,18 +2508,18 @@ export default function Terminal() {
         </section>
         </div>
 
-        <section className="panel ticket-panel">
-          <h3>Ticket</h3>
+        <section className="panel ticket-panel" data-side={side}>
+          <h3>Order ticket <span className="section-hint">Limit order</span></h3>
           <div className="scroll">
             {inst ? (
               <div className="ticket">
                 <div className="contract">
+                  <div className={`contract-kind ${inst.option_type}`}>{inst.option_type === "call" ? "Call option" : "Put option"}<span>{fmtTime(inst.expiry)}</span></div>
                   <div className="contract-title" data-testid="ticket-title">
                     {titleOf(inst)}
                   </div>
                   <div className="dim">
-                    {inst.option_type === "call" ? "Pays if BTC ends above" : "Pays if BTC ends below"} ${inst.strike.toLocaleString("en-US")} at expiry ·{" "}
-                    {fmtExpiryFull(inst.expiry)}
+                    {inst.option_type === "call" ? "Pays if BTC ends above" : "Pays if BTC ends below"} ${inst.strike.toLocaleString("en-US")} at expiry.
                   </div>
                   {inst.label && (
                     <span className="tag series-tag" data-testid="series-label">
@@ -2544,10 +2528,10 @@ export default function Terminal() {
                   )}
                 </div>
                 <div className="seg">
-                  <button className={`buy ${side === "buy" ? "on" : ""}`} data-testid="side-buy" onClick={() => setSide("buy")}>
+                  <button className={`buy ${side === "buy" ? "on" : ""}`} aria-pressed={side === "buy"} data-testid="side-buy" onClick={() => setSide("buy")}>
                     Buy
                   </button>
-                  <button className={`sell ${side === "sell" ? "on" : ""}`} data-testid="side-sell" onClick={() => setSide("sell")}>
+                  <button className={`sell ${side === "sell" ? "on" : ""}`} aria-pressed={side === "sell"} data-testid="side-sell" onClick={() => setSide("sell")}>
                     Sell
                   </button>
                 </div>
@@ -2597,10 +2581,11 @@ export default function Terminal() {
                   {premium ? (
                     <>
                       <div className="big" data-testid="ticket-headline">
-                        {l} lot{l === 1 ? "" : "s"} = {btc(l)} BTC · You {side === "buy" ? "pay up to" : "receive at least"}{" "}
-                        <b className="num" data-testid="ticket-premium-total">
-                          {premium} tUSDC
+                        <span className="premium-label">You {side === "buy" ? "pay up to" : "receive at least"}</span>
+                        <b className="num premium-amount" data-testid="ticket-premium-total">
+                          {premium}<span className="premium-currency"> tUSDC</span>
                         </b>
+                        <span className="premium-basis">{l} lot{l === 1 ? "" : "s"} = {btc(l)} BTC · {usd(p, 0)} tUSDC / BTC</span>
                       </div>
                       {missText ? (
                         <div className="dim miss" data-testid="ticket-misses">
@@ -2608,8 +2593,7 @@ export default function Terminal() {
                         </div>
                       ) : (
                         <div className="dim">
-                          {usd(p, 0)} tUSDC per BTC × {btc(l)} BTC; no trading fee.{" "}
-                          {side === "buy" ? "A lower ask fills first and costs less." : "A higher bid fills first and pays more."}
+                          {side === "buy" ? "A better ask lowers what you pay." : "A better bid increases what you receive."} No trading fee.
                         </div>
                       )}
                     </>
@@ -2617,6 +2601,7 @@ export default function Terminal() {
                     <div className="dim">{lotsError ?? "Enter a whole price in tUSDC per BTC."}</div>
                   )}
                 </div>
+                {premium && side === "sell" && <div className="collateral-summary"><span>{offsets ? "Additional collateral to lock" : "Collateral to lock"}</span><strong className="num" data-testid="ticket-lock">{usd(lockNew)} tUSDC</strong></div>}
                 {premium &&
                   (offsets ? (
                     <>
@@ -2626,16 +2611,7 @@ export default function Terminal() {
                         {l > Math.abs(myPos) ? ` and opens ${btc(l - Math.abs(myPos))} BTC ${side === "buy" ? "long" : "short"}` : ""}. Close in Positions shows
                         what a close returns.
                       </div>
-                      {side === "sell" && lockNew > 0 && (
-                        <div className="figures">
-                          <div className="kv">
-                            <span>Collateral to lock</span>
-                            <span className="num" data-testid="ticket-lock">
-                              {usd(lockNew)} tUSDC
-                            </span>
-                          </div>
-                        </div>
-                      )}
+
                     </>
                   ) : (
                     <>
@@ -2661,14 +2637,7 @@ export default function Terminal() {
                             {maxProfit}
                           </span>
                         </div>
-                        {side === "sell" && (
-                          <div className="kv">
-                            <span>Collateral to lock</span>
-                            <span className="num" data-testid="ticket-lock">
-                              {usd(lockNew)} tUSDC
-                            </span>
-                          </div>
-                        )}
+
                       </div>
                     </>
                   ))}
@@ -2825,6 +2794,7 @@ export default function Terminal() {
                   You hold {btc(closeFlow.held)} BTC {closeFlow.long ? "long" : "short"}
                   {closeFlow.avg != null ? `, ${closeFlow.long ? "bought" : "sold"} on average at ${usd(closeFlow.avg, 0)} tUSDC per BTC` : ""}.
                 </div>
+                <div className="close-stage-label estimate">Estimate · before execution</div>
                 <div className="field">
                   <label htmlFor="close-lots">Amount to close · lots (max {closeCalc.max})</label>
                   <div className="stepper">
@@ -2958,7 +2928,24 @@ export default function Terminal() {
               </>
             ) : (
               (() => {
-                const r = closeFlow.result;
+                const matched = closeFlow.result;
+                const execution = closeExecution(matched.orderId, matched.fillIds, orders, myTrades);
+                if (execution.state === "pending") return (
+                  <>
+                    <h4>Close matched · awaiting confirmation</h4>
+                    <div className="close-stage-label estimate" data-testid="close-confirmation-pending">Awaiting blockchain confirmation</div>
+                    <div className="note">The order has been matched. The final amount and position change appear here after confirmation; the matched indication is not a completed trade.</div>
+                    <button className="btn wide" data-testid="close-done" onClick={() => setCloseFlow(null)}>Done</button>
+                  </>
+                );
+                const r: CloseResult = { ...matched,
+                  filled: execution.filled,
+                  amount: execution.amount,
+                  avgPx: execution.filled ? execution.amount * 100 / execution.filled : null,
+                  pnl: closeFlow.avg != null && execution.filled ? (closeFlow.long ? execution.amount - closeFlow.avg * execution.filled / 100 : closeFlow.avg * execution.filled / 100 - execution.amount) : null,
+                  remaining: closeFlow.held - execution.filled,
+                  released: closeFlow.long ? 0 : execution.filled * Number(closeFlow.pi.collateral_per_lot),
+                };
                 const fills = myTrades.filter((t) => r.fillIds.includes(t.fill_id));
                 const tx = fills.find((t) => t.tx_hash)?.tx_hash;
                 return (
@@ -2966,6 +2953,7 @@ export default function Terminal() {
                     <h4 data-testid="close-result-title">
                       {r.filled === 0 ? "Nothing closed" : r.remaining > 0 ? "Partly closed" : "Position closed"} · {titleOf(closeFlow.pi)}
                     </h4>
+                    {r.filled > 0 && <div className="close-stage-label confirmed">Executed · confirmed fill</div>}
                     {r.filled > 0 ? (
                       <div className={`headline ${closeFlow.long ? "sell" : ""}`} data-testid="close-result">
                         <div className="big" data-testid="close-filled">
@@ -2978,7 +2966,7 @@ export default function Terminal() {
                       </div>
                     ) : (
                       <div className="neg" data-testid="close-result">
-                        {r.status === "rejected" ? closeReason(r.reason) : closeReason(null)} Your position is unchanged.
+                        {execution.state === "reverted" ? "The blockchain execution reverted. No close was completed." : matched.fillIds.length ? "No lots were executed by this close. Check Positions for the current position." : r.status === "rejected" ? closeReason(r.reason) : closeReason(null)}
                       </div>
                     )}
                     <div className="figures">
