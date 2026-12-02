@@ -40,7 +40,7 @@ cannot prove that several wallets are distinct people or detect unknown bots.
    one tracking-start meta value; existing balances/orders are untouched.
    Logins thereafter write a wallet address and first-login time per UTC day.
    No IP, session key, signature or bearer token is recorded for this feature.
-2. Copy `docs/orderbook/trader-wallet-classes.example.json` to
+2. Copy `matcher/scripts/trader-wallet-classes.example.json` to
    `/data/trader-wallet-classes.json` in the matcher container. Complete the
    team/test/bot lists and add the five invited wallets to `external` when
    invitations are actually approved. The example is not a complete staff
