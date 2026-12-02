@@ -882,6 +882,11 @@ table.chain td.cell:hover {
   font-size: 11.5px;
 }
 
+/* A limit that fills nothing at once: brighter than the usual note, same size. */
+.headline .dim.miss {
+  color: var(--text);
+}
+
 .figures .kv {
   padding: 3px 0;
 }

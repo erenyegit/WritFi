@@ -1412,26 +1412,62 @@ export default function Terminal() {
 
   // ---------------------------------------------------------------- ticket math
 
-  // Each series starts from its own quote (the ask to buy, the bid to sell, else
-  // the mark), also after an automatic pick or roll; a price the user typed for
-  // the series stays.
+  // Until the user takes the limit, it follows the live quote of the series:
+  // the ask to buy, the bid to sell. So a maker requoting does not leave a limit
+  // behind that no longer fills. With no quote on that side the limit starts at
+  // the mark once and then keeps its value rather than chase every mark tick.
+  // Typing takes the limit for the series, also across Buy/Sell. Focusing the
+  // field takes it for the side shown, so the value is never replaced under
+  // the caret and a later click sends exactly what the field and the button
+  // show; switching side then starts from that side's quote, as before. The
+  // best-quote link hands the limit back; another series starts from its own.
+  /** `series:side` the limit was last taken from the quote for. */
   const pricedFor = useRef<string | null>(null);
-  /** The series whose limit the user set (typed, or took the best quote); Buy/Sell then leaves it alone. */
-  const typedFor = useRef<string | null>(null);
+  /** Who holds the limit: `series` once typed, `series:side` while only focused; null while it follows. */
+  const [heldFor, setHeldFor] = useState<string | null>(null);
+  const shownSeries = useRef<string | null>(null);
+  const priceInput = useRef<HTMLInputElement | null>(null);
+  // When the ticket moves the limit by itself the button waits a moment, so a
+  // click aimed at the old amount does not send the new one.
+  const [settling, setSettling] = useState(false);
+  const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(settleTimer.current), []);
   const quoteFor = (t: Ticker, s: "buy" | "sell") => String(Math.max(1, Math.round(s === "buy" ? (t.best_ask_price ?? t.mark_price!) : (t.best_bid_price ?? t.mark_price!))));
+  const sideQuote = side === "buy" ? (tk?.best_ask_price ?? null) : (tk?.best_bid_price ?? null);
+  const hasMark = tk?.mark_price != null && tk.mark_price > 0;
+  const here = selected ? `${selected}:${side}` : null;
+  const held = !!selected && (heldFor === selected || heldFor === here);
   useEffect(() => {
-    if (!selected || !tk?.mark_price || pricedFor.current === selected) return;
-    pricedFor.current = selected;
-    typedFor.current = null;
-    setPrice(quoteFor(tk, side));
+    let hold = heldFor;
+    let fresh = false;
+    if (shownSeries.current !== selected) {
+      shownSeries.current = selected;
+      pricedFor.current = null;
+      fresh = true;
+      // An automatic pick can switch the series under a field that keeps its
+      // focus: the new series' quote is shown once and then held, as a focus would.
+      hold = priceInput.current != null && document.activeElement === priceInput.current ? here : null;
+    } else if (hold !== null && hold !== selected && hold !== here) {
+      hold = null; // a focus held only the side the user has now left
+    }
+    if (hold !== heldFor) setHeldFor(hold);
+    if (!selected || !tk || (!fresh && hold !== null)) return;
+    if (sideQuote == null && !hasMark) return;
+    if (pricedFor.current === here && sideQuote == null) return;
+    const requote = pricedFor.current === here;
+    pricedFor.current = here;
+    const next = quoteFor(tk, side);
+    if (next === price) return;
+    setPrice(next);
+    if (requote) {
+      setSettling(true);
+      clearTimeout(settleTimer.current);
+      settleTimer.current = setTimeout(() => setSettling(false), 800);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selected, tk?.mark_price]);
-  // Buy starts from the ask and Sell from the bid, unless the user set the limit.
-  useEffect(() => {
-    if (!selected || !tk?.mark_price || typedFor.current === selected) return;
-    setPrice(quoteFor(tk, side));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [side]);
+  }, [selected, side, sideQuote, hasMark, heldFor]);
+  /** True while the ticket follows the quote, not a limit the user took. */
+  const followsQuote = !!selected && !held;
 
   const myPos = positions.find((p) => p.instrument_name === selected)?.amount_lots ?? 0;
   const l = Number(lots) || 0;
@@ -1520,12 +1556,29 @@ export default function Terminal() {
     const i = instruments.find((x) => x.instrument_name === n);
     return i ? titleOf(i) : n;
   };
-  const bestPx = side === "buy" ? (tk?.best_ask_price ?? null) : (tk?.best_bid_price ?? null);
+  const bestPx = sideQuote;
+  // Taking the best quote hands the limit back to the quote it follows.
   const setTicketPrice = (v: number) => {
-    pricedFor.current = selected;
-    typedFor.current = null;
-    setPrice(String(v));
+    pricedFor.current = here;
+    setHeldFor(null);
+    setPrice(String(Math.max(1, Math.round(v))));
   };
+  // The hint is shown only while the field really holds the best price.
+  const showsBest = followsQuote && bestPx != null && price === String(Math.max(1, Math.round(bestPx)));
+  // A limit short of the other side's best price fills nothing at once: a GTC
+  // then rests in the book and an IOC is cancelled. The ticket says so in the
+  // line under the headline, which keeps the ticket's height. A limit outside
+  // the session band is refused instead (its own line below says so), and with
+  // no valid mark there is no band and the matcher takes no order at all.
+  const missText = !priceOk || bandWarn || !tk?.band
+    ? null
+    : side === "buy"
+      ? bestPx != null && p >= bestPx
+        ? null
+        : `${bestPx != null ? `Below the best ask ${usd(bestPx, 0)}` : "No ask right now"}: ${tif === "ioc" ? "as IOC nothing fills and it is cancelled at once" : `it rests in the book until someone sells at ${usd(p, 0)} or less`}.`
+      : bestPx != null && p <= bestPx
+        ? null
+        : `${bestPx != null ? `Above the best bid ${usd(bestPx, 0)}` : "No bid right now"}: ${tif === "ioc" ? "as IOC nothing fills and it is cancelled at once" : `it rests in the book until someone buys at ${usd(p, 0)} or more`}.`;
   const lotsError = lotsOk ? null : Number.isInteger(l) && l > 100 ? "One order takes at most 100 lots (1 BTC)." : "Enter a whole number of lots (1 lot = 0.01 BTC).";
   const isCall = inst?.option_type === "call";
   const strikeTxt = inst ? `$${inst.strike.toLocaleString("en-US")}` : "";
@@ -1787,7 +1840,7 @@ export default function Terminal() {
         className={`btn wide ${side === "buy" ? "primary" : "sell"}`}
         data-testid="ticket-submit"
         onClick={submitTicket}
-        disabled={!!busy || !token || !premium || !!lotsError}
+        disabled={!!busy || !token || !premium || !!lotsError || settling}
       >
         {side === "buy" ? "Buy" : "Sell"} {btc(l)} BTC · {side === "buy" ? "pay up to" : "receive at least"} {premium ?? "—"} tUSDC
       </button>
@@ -2330,9 +2383,10 @@ export default function Terminal() {
                       inputMode="numeric"
                       data-testid="ticket-price"
                       value={price}
+                      ref={priceInput}
+                      onFocus={() => setHeldFor((h) => (h === selected ? h : here))}
                       onChange={(e) => {
-                        pricedFor.current = selected;
-                        typedFor.current = selected;
+                        setHeldFor(selected);
                         setPrice(e.target.value.trim());
                       }}
                     />
@@ -2341,13 +2395,14 @@ export default function Terminal() {
                 <div className="quote-line dim">
                   {side === "buy" ? "Best ask" : "Best bid"}{" "}
                   {bestPx != null ? (
-                    <button className="btn link num" data-testid="use-best" onClick={() => setTicketPrice(bestPx)} title="Use this price as the limit">
+                    <button className="btn link num" data-testid="use-best" onClick={() => setTicketPrice(bestPx)} title="Use this price as the limit; it then follows the best price">
                       {usd(bestPx, 0)}
                     </button>
                   ) : (
                     "none"
                   )}{" "}
                   · mark {tk?.mark_price != null ? usd(tk.mark_price, 0) : "—"}
+                  {showsBest && <span data-testid="limit-follows"> · limit follows it</span>}
                 </div>
                 <div className={`headline ${side}`} data-testid="ticket-premium">
                   {premium ? (
@@ -2358,10 +2413,16 @@ export default function Terminal() {
                           {premium} tUSDC
                         </b>
                       </div>
-                      <div className="dim">
-                        {usd(p, 0)} tUSDC per BTC × {btc(l)} BTC; no trading fee.{" "}
-                        {side === "buy" ? "A lower ask fills first and costs less." : "A higher bid fills first and pays more."}
-                      </div>
+                      {missText ? (
+                        <div className="dim miss" data-testid="ticket-misses">
+                          {missText}
+                        </div>
+                      ) : (
+                        <div className="dim">
+                          {usd(p, 0)} tUSDC per BTC × {btc(l)} BTC; no trading fee.{" "}
+                          {side === "buy" ? "A lower ask fills first and costs less." : "A higher bid fills first and pays more."}
+                        </div>
+                      )}
                     </>
                   ) : (
                     <div className="dim">{lotsError ?? "Enter a whole price in tUSDC per BTC."}</div>
