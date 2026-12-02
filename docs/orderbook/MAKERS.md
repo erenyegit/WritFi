@@ -112,3 +112,17 @@ separate test wallet ran the example:
    settled on chain.
 4. The example cancelled its bid, and the book was left with the team's
    quotes only.
+
+## Checked on the live preview, 2 December 2026
+
+An internal integration test on demo-api.writ.fi (GIWA Sepolia), one series
+and 1 lot, with throwaway wallets:
+
+1. On `BTC-20261204-59000-P` the team maker quoted 588 / 522. The example
+   joined without gas and quoted 587 / 524 (then moved its bid from 523 to
+   524), so both makers' quotes were in the book at once.
+2. A third wallet sent an IOC buy of 1 lot at the team's ask, 588. It filled
+   at 587 against the example's ask, not the team's, and settled on chain:
+   [0xc5eb…d741](https://sepolia-explorer.giwa.io/tx/0xc5ebc227f12a894fbaafae121d2d3a3dadefbdc80cfffd7d5bb65dad190bd741).
+3. The example cancelled its bid and exited 0. A separate
+   `private/get_open_orders` for that wallet returned no open orders.

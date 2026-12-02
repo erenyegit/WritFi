@@ -50,6 +50,7 @@ import {
   type RevokeSubmit,
   type SessionGrant,
 } from "../lib/relay";
+import { isOpenPosition, positionPhase, type PositionPhase } from "../lib/positions";
 import { isLive, liveExpiries, nextExpiry, pickSeries } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
 import {
@@ -1556,6 +1557,58 @@ export default function Terminal() {
     const i = instruments.find((x) => x.instrument_name === n);
     return i ? titleOf(i) : n;
   };
+  // Positions that can still trade or are not settled yet first, then the ones that ended.
+  const posRows = positions
+    // Positions are polled only with a session (token); without one they are a snapshot.
+    .map((ps) => ({ ps, ph: positionPhase(ps, instruments.find((x) => x.instrument_name === ps.instrument_name), now, !!token) }))
+    .sort((a, b) => Number(isOpenPosition(b.ph)) - Number(isOpenPosition(a.ph)));
+  /** The Realized hover of an ended row: premium of the lots held at the end, settlement cash, earlier closed trades. */
+  const pnlSplit = (trades: number, cash: number, total: number) => {
+    const sg = (v: number) => `${v > 0 ? "+" : ""}${usd(v)}`;
+    const premium = total - trades - cash;
+    return `Premium ${sg(premium)} + settlement ${sg(cash)}${trades !== 0 ? ` + closed trades ${sg(trades)}` : ""} = ${sg(total)} tUSDC`;
+  };
+  /** The row's own line once it can no longer be traded. */
+  const endText = (lotsHeld: number, ph: PositionPhase): string => {
+    switch (ph.phase) {
+      case "flat":
+        return "Closed";
+      case "cutoff":
+        return `Trading closed · expires ${fmtTime(ph.expiry)}`;
+      case "awaiting":
+        return "Expired · waiting for the settlement price";
+      case "cancelled": {
+        // credited null: this account's processing is not known (no fresh position data).
+        const released = ph.credited === true ? "released" : ph.credited === false ? "being released" : "released at settlement";
+        return lotsHeld > 0 ? "Series cancelled (no settlement price) · no payout" : `Series cancelled (no settlement price) · collateral ${released}`;
+      }
+      case "settled": {
+        const at = ph.price != null ? `Expired, settled at $${usd(ph.price)}` : "Expired, settled";
+        if (ph.cash == null) return at;
+        const amt = `${usd(Math.abs(ph.cash))} tUSDC`;
+        const released = ph.credited === true ? "released" : ph.credited === false ? "being released" : "released at settlement";
+        const how =
+          ph.cash > 0
+            ? ph.credited === true
+              ? `${amt} paid to you`
+              : ph.credited === false
+                ? `${amt} to you, being credited`
+                : `${amt} to you`
+            : ph.cash < 0
+              ? ph.credited === true
+                ? `${amt} paid from your collateral`
+                : ph.credited === false
+                  ? `${amt} due from your collateral, being processed`
+                  : `${amt} due from your collateral`
+              : lotsHeld > 0
+                ? "expired worthless"
+                : `expired worthless, collateral ${released}`;
+        return `${at} · ${how}`;
+      }
+      default:
+        return "";
+    }
+  };
   const bestPx = sideQuote;
   // Taking the best quote hands the limit back to the quote it follows.
   const setTicketPrice = (v: number) => {
@@ -1807,10 +1860,6 @@ export default function Terminal() {
       )}
     </div>
   );
-
-  // A connected wallet without a session sees its next step (Join, or the gas
-  // path) right under the figures, above the chart, so it is on the first screen.
-  const joinFirst = !!account && (restoring || onboardingNeeded) && !!premium && !offsets;
 
   // What the ticket ends with: the order button once a session is active,
   // otherwise the one step that comes first. Choosing a contract, an amount
@@ -2109,7 +2158,7 @@ export default function Terminal() {
               {(["positions", "open", "history", "trades", "balance"] as const).map((t) => (
                 <button key={t} className={tab === t ? "on" : ""} data-testid={`tab-${t}`} onClick={() => setTab(t)}>
                   {{
-                    positions: accountLoaded ? `Positions (${positions.filter((x) => x.amount_lots !== 0 && x.series_state === "open").length})` : "Positions",
+                    positions: accountLoaded ? `Positions (${posRows.filter((r) => isOpenPosition(r.ph)).length})` : "Positions",
                     open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders",
                     history: "Order history",
                     trades: "Trades",
@@ -2151,31 +2200,52 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
-                  {positions.map((ps) => (
-                    <tr key={ps.instrument_name}>
-                      <td className="l" title={ps.instrument_name}>{nameOf(ps.instrument_name)}</td>
-                      <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
-                      <td className="num">{ps.average_price ?? "—"}</td>
-                      <td className="num">{ps.mark_price ?? "—"}</td>
-                      <td className={`num ${(ps.unrealized_pnl ?? 0) >= 0 ? "pos" : "neg"}`}>{ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
-                      <td className={`num ${ps.realized_pnl >= 0 ? "pos" : "neg"}`}>{usd(ps.realized_pnl)}</td>
-                      <td className="num">{usd(Number(ps.collateral_locked))}</td>
-                      <td>
-                        {ps.amount_lots !== 0 && ps.series_state === "open" && (
-                          <>
-                            <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
-                              Close
-                            </button>{" "}
-                            {(ps.mark_status !== "ok" || closeBlocked[ps.instrument_name]) && (
-                              <button className="btn small link" data-testid={`manual-exit-${ps.instrument_name}`} onClick={() => void openManualExit(ps)}>
-                                Manual exit
-                              </button>
-                            )}
-                          </>
+                  {posRows.map(({ ps, ph }) => {
+                    const live = ph.phase === "live";
+                    const final = ph.phase === "settled" || ph.phase === "cancelled" ? ph : null;
+                    return (
+                      <tr key={ps.instrument_name} className={live ? undefined : "ended"} data-testid={`position-${ps.instrument_name}`}>
+                        <td className="l" title={ps.instrument_name}>
+                          {nameOf(ps.instrument_name)}
+                          {!live && (
+                            <div className="status-text" data-testid={`position-status-${ps.instrument_name}`}>
+                              {endText(ps.amount_lots, ph)}
+                            </div>
+                          )}
+                        </td>
+                        <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
+                        <td className="num">{ps.average_price ?? "—"}</td>
+                        <td className="num">{live ? (ps.mark_price ?? "—") : "—"}</td>
+                        <td className={`num ${live ? ((ps.unrealized_pnl ?? 0) >= 0 ? "pos" : "neg") : ""}`}>{live && ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
+                        {final?.total != null ? (
+                          <td
+                            className={`num ${final.total >= 0 ? "pos" : "neg"}`}
+                            data-testid={`position-result-${ps.instrument_name}`}
+                            title={pnlSplit(ps.realized_pnl, final.cash ?? 0, final.total)}
+                          >
+                            {usd(final.total)}
+                          </td>
+                        ) : (
+                          <td className={`num ${ps.realized_pnl >= 0 ? "pos" : "neg"}`}>{usd(ps.realized_pnl)}</td>
                         )}
-                      </td>
-                    </tr>
-                  ))}
+                        <td className="num">{usd(Number(ps.collateral_locked))}</td>
+                        <td>
+                          {live && (
+                            <>
+                              <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
+                                Close
+                              </button>{" "}
+                              {(ps.mark_status !== "ok" || closeBlocked[ps.instrument_name]) && (
+                                <button className="btn small link" data-testid={`manual-exit-${ps.instrument_name}`} onClick={() => void openManualExit(ps)}>
+                                  Manual exit
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
                   {positions.length === 0 && (
                     <tr>
                       <td colSpan={8} className="empty" data-testid="positions-empty">
@@ -2475,19 +2545,23 @@ export default function Terminal() {
                         {side === "sell" && (
                           <div className="kv">
                             <span>Collateral to lock</span>
-                            <span className="num">{usd(lockNew)} tUSDC</span>
+                            <span className="num" data-testid="ticket-lock">
+                              {usd(lockNew)} tUSDC
+                            </span>
                           </div>
                         )}
                       </div>
-                      {joinFirst && action}
-                      <PayoffChart type={inst.option_type} strike={inst.strike} price={p} lots={l} long={side === "buy"} collPerLot={collPerLot} spot={spotPx} />
                     </>
                   ))}
                 {bandWarn && <div className="neg">Limit is {bandWarn}; it will be rejected.</div>}
                 {account && balance && side === "buy" && premiumNum > Number(balance.free) && (
                   <div className="neg">This is more than your spendable balance ({usd(Number(balance.free))} tUSDC).</div>
                 )}
-                {!joinFirst && action}
+                {/* The button (or the Join step) sits right under the amounts it acts on; the payoff chart follows, so both sides fit a 768 px screen. */}
+                {action}
+                {premium && !offsets && (
+                  <PayoffChart type={inst.option_type} strike={inst.strike} price={p} lots={l} long={side === "buy"} collPerLot={collPerLot} spot={spotPx} />
+                )}
                 <details className="more">
                   <summary>
                     Order options · {tif === "gtc" ? "GTC" : "IOC"}
