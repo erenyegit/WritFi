@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import TerminalTour from "./TerminalTour";
 import { parseSignature } from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
@@ -252,6 +253,7 @@ export default function Terminal() {
   const [autoFor, setAutoFor] = useState<number | null>(null);
   /** Seconds; ticks so that cut-offs move the view without a reload of the instrument list. */
   const [now, setNow] = useState(() => Date.now() / 1000);
+  const [bookFor, setBookFor] = useState<string | null>(null);
   const [book, setBook] = useState<{ bids: Level[]; asks: Level[]; publish_id: number }>({ bids: [], asks: [], publish_id: 0 });
   const [marketTrades, setMarketTrades] = useState<any[]>([]);
   const [wsUp, setWsUp] = useState(false);
@@ -428,21 +430,25 @@ export default function Terminal() {
 
   useEffect(() => {
     if (!selected || !channels.current) return;
+    let live = true;
+    setBookFor(null);
+    const receive = (snapshot: typeof book) => { if (live) { setBook(snapshot); setBookFor(selected); } };
     setBook({ bids: [], asks: [], publish_id: 0 });
     setMarketTrades([]);
-    void rpc("public/get_order_book", { instrument_name: selected }).then(setBook).catch(() => undefined);
+    void rpc("public/get_order_book", { instrument_name: selected }).then(receive).catch(() => undefined);
     void rpc("public/get_trade_history", { instrument_name: selected }).then(setMarketTrades).catch(() => undefined);
     // Each message is a full snapshot with an increasing publish_id. A gap means a
     // message was missed: take a fresh snapshot instead of trusting what we have.
     let lastId = -1;
     const offBook = channels.current.subscribe(`orderbook.${selected}`, (d) => {
       if (lastId >= 0 && d.publish_id > lastId + 1) {
-        void rpc("public/get_order_book", { instrument_name: selected }).then(setBook).catch(() => undefined);
-      } else setBook(d);
+        void rpc("public/get_order_book", { instrument_name: selected }).then(receive).catch(() => undefined);
+      } else receive(d);
       lastId = d.publish_id;
     });
     const offTrades = channels.current.subscribe(`trades.${selected}`, (d) => setMarketTrades((t) => [d, ...t].slice(0, 50)));
     return () => {
+      live = false;
       offBook();
       offTrades();
     };
@@ -1997,7 +2003,7 @@ export default function Terminal() {
         onClick={submitTicket}
         disabled={!!busy || !token || !premium || !!lotsError || settling}
       >
-        {side === "buy" ? "Buy" : "Sell"} {btc(l)} BTC · {side === "buy" ? "pay up to" : "receive at least"} {premium ?? "—"} tUSDC
+        {side === "buy" ? "Buy" : "Sell"} {l} {inst?.option_type} lot{l === 1 ? "" : "s"} · {side === "buy" ? "pay up to" : "receive at least"} {premium ?? "—"} tUSDC
       </button>
       <div className="dim small">
         {balance ? `Spendable ${usd(Number(balance.free))} tUSDC. ` : ""}Signed in this browser with your session key; your wallet does not open.
@@ -2017,6 +2023,7 @@ export default function Terminal() {
         <div className="spacer" />
         {localFeed && <span className="local-feed">Local test feed</span>}
         {account && <div className="stat header-balance"><span>Spendable · tUSDC</span><span className="num" data-testid="hdr-free">{balance ? usd(Number(balance.free)) : "—"}</span></div>}
+        <TerminalTour ready={!!inst && bookFor === inst.instrument_name} blocked={!!wallet.prompt || !!busy || !!closeFlow || !!manualExit} contractId={inst?.instrument_name ?? null} context={inst ? {type: inst.option_type, strike: inst.strike, expiry: inst.expiry, side, lots: l, premium, collateral: usd(lockNew), offsets, bid: book.bids[0]?.price ?? null, ask: book.asks[0]?.price ?? null} : null} />
         <details className="connection-details">
           <summary><span className={`connection-dot ${wsUp ? "live" : ""}`} /><span>Testnet</span><span className="connection-chevron" aria-hidden="true">⌄</span></summary>
           <div className="connection-popover">
@@ -2175,8 +2182,10 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
+                  <tr className="book-side-label"><td colSpan={4} className="ask">Asks</td></tr>
+                  {!book.asks.length && <tr><td colSpan={4} className="market-empty">No asks right now.</td></tr>}
                   {[...book.asks].reverse().map((lv) => (
-                    <tr key={`a${lv.price}`} className="book-row">
+                    <tr key={`a${lv.price}`} className="book-row" data-tour={lv.price === book.asks[0]?.price ? "best-ask" : undefined}>
                       <td className="num ask"><span className="depth ask-depth" style={{ width: `${(lv.cumulative / Math.max(1, ...book.asks.map(x => x.cumulative))) * 100}%` }} /><span className="depth-price">{usd(lv.price, 0)}</span></td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
@@ -2189,8 +2198,10 @@ export default function Terminal() {
                       <span className="book-spread">{book.asks[0] && book.bids[0] ? `Spread ${usd(book.asks[0].price - book.bids[0].price, 0)}` : "No two-sided market"} · {tk?.mark_status === "ok" ? "Mark valid" : tk?.mark_status ?? "Waiting"}</span>
                     </td>
                   </tr>
+                  <tr className="book-side-label"><td colSpan={4} className="bid">Bids</td></tr>
+                  {!book.bids.length && <tr><td colSpan={4} className="market-empty">No bids right now.</td></tr>}
                   {book.bids.map((lv) => (
-                    <tr key={`b${lv.price}`} className="book-row">
+                    <tr key={`b${lv.price}`} className="book-row" data-tour={lv.price === book.bids[0]?.price ? "best-bid" : undefined}>
                       <td className="num bid"><span className="depth bid-depth" style={{ width: `${(lv.cumulative / Math.max(1, ...book.bids.map(x => x.cumulative))) * 100}%` }} /><span className="depth-price">{usd(lv.price, 0)}</span></td>
                       <td className="num">{btc(lv.lots)}</td>
                       <td className="num dim">{btc(lv.cumulative)}</td>
@@ -2575,7 +2586,7 @@ export default function Terminal() {
                     "none"
                   )}{" "}
                   · mark {tk?.mark_price != null ? usd(tk.mark_price, 0) : "—"}
-                  {showsBest && <span data-testid="limit-follows"> · limit follows it</span>}
+                  {showsBest && <span data-testid="limit-follows"> · Following best {side === "buy" ? "ask" : "bid"}</span>}
                 </div>
                 <div className={`headline ${side}`} data-testid="ticket-premium">
                   {premium ? (
@@ -2601,7 +2612,7 @@ export default function Terminal() {
                     <div className="dim">{lotsError ?? "Enter a whole price in tUSDC per BTC."}</div>
                   )}
                 </div>
-                {premium && side === "sell" && <div className="collateral-summary"><span>{offsets ? "Additional collateral to lock" : "Collateral to lock"}</span><strong className="num" data-testid="ticket-lock">{usd(lockNew)} tUSDC</strong></div>}
+                {premium && side === "sell" && <div className="collateral-summary" data-tour="collateral"><span>{offsets ? "Additional collateral to lock" : "Collateral to lock"}</span><strong className="num" data-testid="ticket-lock">{usd(lockNew)} tUSDC</strong></div>}
                 {premium &&
                   (offsets ? (
                     <>
@@ -2918,7 +2929,7 @@ export default function Terminal() {
                   >
                     {closeFlow.stage === "sending"
                       ? "Closing…"
-                      : `${closeFlow.long ? "Sell" : "Buy back"} ${closeCalc.n != null ? btc(closeCalc.n) : "—"} BTC`}
+                      : `${closeFlow.long ? "Sell" : "Buy back"} ${closeCalc.n ?? "—"} ${closeFlow.pi.option_type} lot${closeCalc.n === 1 ? "" : "s"}`}
                   </button>
                 </div>
                 <div className="dim small">
