@@ -1013,3 +1013,13 @@ details.more .row2 {
   margin-top: 6px;
   color: var(--text);
 }
+
+/* The join steps inside the ticket line up with the ticket's own edges. */
+.ticket .onboard {
+  padding: 0;
+}
+
+.ticket .onboard .step .btn.small.primary {
+  padding: 5px 16px;
+  font-size: 13px;
+}

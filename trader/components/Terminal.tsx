@@ -1496,7 +1496,10 @@ export default function Terminal() {
   const grantInFlight = relayJob?.kind === "grant" && !relayJob.done;
   const revokeInFlight = relayJob?.kind === "revoke" && !relayJob.done;
   const claimNow = !renewing && !!relayAcct?.faucet_ready && (chainState?.clearing ?? 0n) < faucetUnits(relayInfo);
-  const relayLine = relayJob && (
+  // A gasless request that went through is said by its toast; only one in
+  // flight or one that failed keeps the strip, which would otherwise push the
+  // ticket's button below the fold on a short screen right after a join.
+  const relayLine = relayJob && !(relayJob.done && relayJob.status === "confirmed") && (
     <span data-testid="relay-status">
       {relayJob.kind === "grant" ? "Gasless join" : "Gasless close"}: {RELAY_STATUS_TEXT[relayJob.status] ?? relayJob.status}
       {relayJob.error ? ` (${relayJob.error})` : ""}
@@ -1751,6 +1754,10 @@ export default function Terminal() {
       )}
     </div>
   );
+
+  // A connected wallet without a session sees its next step (Join, or the gas
+  // path) right under the figures, above the chart, so it is on the first screen.
+  const joinFirst = !!account && (restoring || onboardingNeeded) && !!premium && !offsets;
 
   // What the ticket ends with: the order button once a session is active,
   // otherwise the one step that comes first. Choosing a contract, an amount
@@ -2411,6 +2418,7 @@ export default function Terminal() {
                           </div>
                         )}
                       </div>
+                      {joinFirst && action}
                       <PayoffChart type={inst.option_type} strike={inst.strike} price={p} lots={l} long={side === "buy"} collPerLot={collPerLot} spot={spotPx} />
                     </>
                   ))}
@@ -2418,7 +2426,7 @@ export default function Terminal() {
                 {account && balance && side === "buy" && premiumNum > Number(balance.free) && (
                   <div className="neg">This is more than your spendable balance ({usd(Number(balance.free))} tUSDC).</div>
                 )}
-                {action}
+                {!joinFirst && action}
                 <details className="more">
                   <summary>
                     Order options · {tif === "gtc" ? "GTC" : "IOC"}

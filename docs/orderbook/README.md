@@ -9,7 +9,7 @@ Writ desk (`WritOptions`, `web/`, its deployments, positions, WP or database).
 | Contracts | `contracts/src/orderbook/` | `WritTestUSDC` (genesis, faucet, deficit mints only) and `WritClearing` (accounts, sessions, fills, net positions, collateral, settlement, test-deficit vault) |
 | Deploy | `contracts/script/DeployOrderbook.s.sol` | New token, new `PythAccumulatorAdapter` instance (60 s window, 1% max confidence), clearing |
 | Matcher | `matcher/` | One process: sequencer with a persistent log, reserve, submitter, indexer, pricing, settlement keeper, JSON-RPC + WebSocket API |
-| Maker | `maker/` | Reference team maker, an ordinary API client with its own session key |
+| Maker | `maker/` | Reference team maker, an ordinary API client with its own session key; `maker/examples/independent-maker.ts` is a minimal maker for any test wallet ([MAKERS.md](MAKERS.md)) |
 | Terminal | `trader/` | Pro terminal (Next.js) |
 
 ## Run locally
