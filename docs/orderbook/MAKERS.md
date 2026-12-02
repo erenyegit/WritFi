@@ -16,9 +16,22 @@ node maker/examples/independent-maker.ts BTC-20261204-61000-C --lots 1 --wait 60
 It joins (or reuses its session), puts a bid and an ask one tick inside the
 best prices (at the best prices when the spread is too tight; it never
 crosses them), moves the bid by one tick, prints the fills of the orders it
-placed, and cancels those orders, also on Ctrl-C or an error. `--keep`
-leaves the quotes in the book; `--gas` joins by paying gas instead of through
-the relayer (needed where the relayer is off). Use a key made for this, never
+placed, and cancels those orders at the end, on an error or on Ctrl-C.
+`--keep` leaves the quotes in the book; `--gas` joins by paying gas instead
+of through the relayer (needed where the relayer is off).
+
+Cleanup handles only the orders this run sent. Each order is recorded with
+its nonce before it is sent, so one whose answer was lost is handled too.
+Cleanup first waits up to 6 s for a request still on its way. Then it
+cancels each order by its nonce, with up to 4 tries per call within 25 s,
+and reads the open orders once more to confirm. All of it takes at most
+about 30 s, and every retry is printed. An order it could not cancel is
+printed as `NOT CANCELLED, may still trade` with its order id and nonce, and
+the run exits 1 (130 after a Ctrl-C that cleaned up fully). That includes an
+order the matcher had not seen at the cancel: its request may still arrive
+and be booked, so cancel that nonce again later. Ctrl-C stops new orders
+first. A second Ctrl-C stops at once and lists the orders that may still be
+open, with what cleanup has heard about each. Use a key made for this, never
 one that holds anything. Before quoting on the shared preview, tell the team:
 pilot users see these orders and can trade with them.
 

@@ -61,15 +61,43 @@ export class RpcFailure extends Error {
   }
 }
 
+/**
+ * The matcher was not reached, or answered without JSON-RPC (a proxy error, a
+ * 5xx, a timeout). `notSent`: the connection was never made (refused, no such
+ * host), so the request did not leave this machine.
+ */
+export class TransportError extends Error {
+  notSent: boolean;
+  constructor(message: string, notSent = false) {
+    super(message);
+    this.notSent = notSent;
+  }
+}
+
+/** An order that was not sent: its epoch read or its signature failed, or the run was stopping. */
+export class NotSentError extends Error {}
+
+export const LOGIN_REQUIRED = -32001;
+const INTERNAL = -32603;
+
 /** One JSON-RPC call to the matcher (HTTP POST; a bearer token for private methods). */
-export async function rpc(matcher: string, method: string, params: unknown = {}, token?: string): Promise<any> {
-  const res = await fetch(matcher, {
-    method: "POST",
-    headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
-  });
-  const body = (await res.json()) as any;
-  if (body.error) throw new RpcFailure(method, Number(body.error.code), String(body.error.message), body.error.data);
+export async function rpc(matcher: string, method: string, params: unknown = {}, token?: string, timeoutMs = 15_000): Promise<any> {
+  let res: Response;
+  try {
+    res = await fetch(matcher, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(token ? { authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (err) {
+    const code = (err as any)?.cause?.code;
+    const notSent = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"].includes(code);
+    throw new TransportError(`${method}: matcher not reached (${(err as Error).name === "TimeoutError" ? "timed out" : code ?? (err as Error).message})`, notSent);
+  }
+  const body = (await res.json().catch(() => null)) as any;
+  if (body?.error) throw new RpcFailure(method, Number(body.error.code), String(body.error.message), body.error.data);
+  if (!res.ok || !body || !("result" in body)) throw new TransportError(`${method}: HTTP ${res.status} without a JSON-RPC answer`);
   return body.result;
 }
 
@@ -81,6 +109,8 @@ export interface Maker {
   session: PrivateKeyAccount;
   /** API login token (bearer). */
   auth: string;
+  /** A new login with the session key (no wallet prompt); updates `auth`. */
+  login: () => Promise<string>;
   pub: ReturnType<typeof createPublicClient>;
 }
 
@@ -185,17 +215,46 @@ export async function connect(opts: { matcher: string; rpcUrl: string; mainKey: 
     else await joinGasless(base, balance < parseUnits("1000", 6));
     store.save(clearing, key);
   } else log(`reusing the session key until ${new Date(Number(exp) * 1000).toISOString()}`);
-  const ts = Date.now();
-  const signature = await session.signMessage({ message: loginMessage(main.address, session.address, ts) });
-  const r = await rpc(opts.matcher, "private/login", { account: main.address, signer: session.address, timestamp: ts, signature });
-  return { ...base, auth: r.token };
+  const m = { ...base, auth: "", login: async () => "" } as Maker;
+  m.login = async () => {
+    const ts = Date.now();
+    const signature = await m.session.signMessage({ message: loginMessage(m.main.address, m.session.address, ts) });
+    const r = await rpc(m.matcher, "private/login", { account: m.main.address, signer: m.session.address, timestamp: ts, signature });
+    m.auth = r.token;
+    return m.auth;
+  };
+  await m.login();
+  return m;
 }
 
 let counter = 0;
+/** A fresh order nonce (milliseconds x 1000 plus a counter). */
+export const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000);
+/** The matcher's id for an order: the account, lowercased, and the nonce. */
+export const orderIdOf = (account: Address, nonce: bigint | string) => `${account.toLowerCase()}:${nonce}`;
 
-/** A GTC limit order signed by the session key. Returns the matcher's answer (status, fills) and the nonce to cancel it by. */
-export async function place(m: Maker, inst: any, side: "buy" | "sell", lots: number, price: number, tif: "gtc" | "ioc" = "gtc") {
-  const epoch = (await m.pub.readContract({ address: m.clearing, abi: clearingAbi, functionName: "epoch", args: [m.main.address] })) as bigint;
+/**
+ * A limit order signed by the session key. Returns the matcher's answer
+ * (status, fills) and the nonce to cancel it by. `send` is asked right before
+ * the request goes out; when it says no, nothing is sent (NotSentError), and
+ * so is a failure before that point.
+ */
+export async function place(
+  m: Maker,
+  inst: any,
+  side: "buy" | "sell",
+  lots: number,
+  price: number,
+  tif: "gtc" | "ioc" = "gtc",
+  nonce = newNonce(),
+  send: () => boolean = () => true,
+) {
+  let epoch: bigint;
+  try {
+    epoch = (await m.pub.readContract({ address: m.clearing, abi: clearingAbi, functionName: "epoch", args: [m.main.address] })) as bigint;
+  } catch (err) {
+    throw new NotSentError(`the epoch read failed, nothing was sent: ${(err as Error).message}`);
+  }
   const order: Order = {
     account: m.main.address,
     signer: m.session.address,
@@ -205,17 +264,257 @@ export async function place(m: Maker, inst: any, side: "buy" | "sell", lots: num
     limitPrice: BigInt(price),
     tif: tif === "gtc" ? TIF.GTC : TIF.IOC,
     reduceOnly: false,
-    nonce: BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000),
+    nonce,
     epoch,
     expiry: BigInt(Math.min(inst.cutoff, Math.floor(Date.now() / 1000) + 86_400)),
   };
   const signature = await m.session.signTypedData({ domain: eip712Domain(m.clearing), types: ORDER_TYPES, primaryType: "Order", message: order });
+  if (!send()) throw new NotSentError("stopping: the order was not sent");
   const r = await rpc(m.matcher, "private/order", { order: orderToJson(order), signature }, m.auth);
   return { ...r, nonce: String(order.nonce) };
 }
 
 export const cancel = (m: Maker, nonce: string) => rpc(m.matcher, "private/cancel", { nonce }, m.auth);
 export const cancelAll = (m: Maker, instrument: string) => rpc(m.matcher, "private/cancel_all", { instrument_name: instrument }, m.auth);
+
+// ---------------------------------------------------------------- cleanup
+
+/** One order this run sent (it is recorded before it is sent). */
+export interface RunOrder {
+  side: string;
+  price: number;
+  nonce: string;
+  orderId: string;
+  /** The matcher answered its private/order. Until then its request may still be on its way. */
+  answered?: boolean;
+}
+
+/**
+ * This run's orders. An order is added before its request goes out, so one
+ * whose answer is lost is still cancelled; it leaves only on a definite
+ * answer (rejected, or confirmed closed). `all` keeps every order sent, for
+ * the fills. Once `stopping` is set nothing new is placed.
+ */
+export class RunBook {
+  orders: RunOrder[] = [];
+  all: RunOrder[] = [];
+  stopping = false;
+  /** What cleanup has heard about an order so far, for the second signal's list. */
+  notes = new Map<RunOrder, string>();
+  private inflight = new Set<Promise<unknown>>();
+  add(o: RunOrder) {
+    this.orders = [...this.orders, o];
+    this.all.push(o);
+  }
+  /** A new array each time: a loop over the old one is not disturbed. */
+  drop(o: RunOrder) {
+    this.orders = this.orders.filter((x) => x !== o);
+  }
+  async track<T>(p: Promise<T>): Promise<T> {
+    this.inflight.add(p);
+    try {
+      return await p;
+    } finally {
+      this.inflight.delete(p);
+    }
+  }
+  /** Every request still on its way has an answer (or failed). */
+  settled() {
+    return Promise.allSettled([...this.inflight]).then(() => undefined);
+  }
+}
+
+export interface CleanupResult {
+  /** Cancelled by this cleanup. */
+  cancelled: RunOrder[];
+  /** Not open when cleanup reached it: filled, cancelled or expired before, or gone at the final check although the cancel's answer was lost. */
+  closed: { order: RunOrder; reason: string }[];
+  /** Still open, or not known to be closed: these may still trade. */
+  failed: { order: RunOrder; error: string }[];
+  /** Set when the final read of the open orders did not happen; the cancel answers stand then. */
+  checkError?: string;
+}
+
+/** Cleanup's budget: a few tries per call, short calls, and one deadline for all of it. */
+export const CLEANUP = { tries: 4, baseMs: 500, timeoutMs: 5_000, budgetMs: 25_000 };
+type Budget = { tries: number; baseMs: number; timeoutMs: number; deadline: number; onRetry?: (line: string) => void };
+
+/** Worth trying again: the matcher not reached, a 5xx/429 or non-JSON answer, an internal error, or a login that ended. */
+export const retryable = (err: unknown) => err instanceof TransportError || (err instanceof RpcFailure && (err.code === LOGIN_REQUIRED || err.code === INTERNAL));
+
+/**
+ * A private call tried up to `tries` times with backoff (baseMs, doubling, at
+ * most 8 s), each try at most timeoutMs, none started after the deadline. A
+ * login that ended is renewed with the session key first. Every retry is
+ * announced through onRetry.
+ */
+export async function privRetry(m: Maker, method: string, params: unknown, b: Budget): Promise<any> {
+  let last: unknown = new TransportError(`${method}: cleanup ran out of time before trying it`);
+  for (let i = 1; i <= b.tries; i++) {
+    const left = b.deadline - Date.now();
+    if (left <= 0) break;
+    try {
+      return await rpc(m.matcher, method, params, m.auth, Math.max(50, Math.min(b.timeoutMs, left)));
+    } catch (err) {
+      last = err;
+      if (!retryable(err) || i === b.tries) break;
+      const wait = Math.max(0, Math.min(8_000, b.baseMs * 2 ** (i - 1), b.deadline - Date.now()));
+      if (wait <= 0) break;
+      b.onRetry?.(`${(err as Error).message}; try ${i + 1} of ${b.tries} in ${(wait / 1000).toFixed(1)} s`);
+      if (err instanceof RpcFailure && err.code === LOGIN_REQUIRED)
+        await Promise.race([m.login().catch(() => undefined), pause(Math.max(0, Math.min(b.timeoutMs, b.deadline - Date.now())))]);
+      await pause(wait);
+    }
+  }
+  throw last;
+}
+
+const openIds = async (m: Maker, b: Budget) => new Set(((await privRetry(m, "private/get_open_orders", {}, b)) as any[]).map((o) => String(o.order_id)));
+
+/**
+ * Cancel this run's orders and nothing else: each by its nonce (repeating a
+ * cancel is safe: a closed order answers already_*), every call retried
+ * within one budget, then one more read of the open orders to confirm. An
+ * order the final read still shows open, or that could not be confirmed
+ * closed, is in `failed`. `onDone` is told about each order known closed.
+ */
+export async function cancelRunOrders(
+  m: Maker,
+  orders: RunOrder[],
+  opts: { tries: number; baseMs: number; timeoutMs: number; budgetMs: number } = CLEANUP,
+  hooks: { onRetry?: (line: string) => void; onDone?: (o: RunOrder) => void; onNote?: (o: RunOrder, note: string) => void } = {},
+): Promise<CleanupResult> {
+  const mine = [...orders];
+  const b: Budget = { ...opts, deadline: Date.now() + opts.budgetMs, onRetry: hooks.onRetry };
+  const out: CleanupResult = { cancelled: [], closed: [], failed: [] };
+  const errors = new Map<RunOrder, string>();
+  const unknown = new Set<RunOrder>();
+  for (const o of mine) {
+    try {
+      const r = await privRetry(m, "private/cancel", { nonce: o.nonce }, b);
+      if (r?.ok) {
+        out.cancelled.push(o);
+        hooks.onNote?.(o, "cancel answered ok, final check pending");
+      } else if (typeof r?.reason === "string" && r.reason.startsWith("already_")) {
+        out.closed.push({ order: o, reason: r.reason });
+        hooks.onNote?.(o, `${r.reason}, final check pending`);
+      } else if (r?.reason === "unknown_order") {
+        unknown.add(o);
+        hooks.onNote?.(o, "the matcher has not seen it yet");
+      } else errors.set(o, `cancel answered ${r?.reason ?? JSON.stringify(r)}`);
+    } catch (err) {
+      errors.set(o, (err as Error).message);
+      hooks.onNote?.(o, `cancel failed: ${(err as Error).message}`);
+    }
+  }
+  // The last word: the matcher's own list of open orders. Without it, a
+  // cancel the matcher answered ok stands, and one that failed counts as open.
+  // An order the matcher did not know is never proof of anything: a cancel of
+  // an unknown nonce leaves nothing behind, so a place request still on its
+  // way is booked when it arrives. It is reported, whatever the final read.
+  let after: Set<string> | null = null;
+  try {
+    after = await openIds(m, b);
+  } catch (err) {
+    out.checkError = (err as Error).message;
+  }
+  for (const o of mine) {
+    if (unknown.has(o)) {
+      out.failed.push({
+        order: o,
+        error: o.answered
+          ? "the matcher booked it but did not know it at the cancel (unknown_order)"
+          : "the matcher had not seen it at the cancel; its request may still arrive and be booked: cancel this nonce later",
+      });
+      continue;
+    }
+    const stillOpen = after ? after.has(o.orderId) : errors.has(o);
+    if (!stillOpen) {
+      // Gone at the final check although no cancel answer said so: it closed (the answer was lost).
+      if (errors.has(o)) out.closed.push({ order: o, reason: `not open at the final check (the cancel's answer was lost: ${errors.get(o)})` });
+      hooks.onDone?.(o);
+      continue;
+    }
+    out.cancelled = out.cancelled.filter((c) => c !== o);
+    out.closed = out.closed.filter((c) => c.order !== o);
+    out.failed.push({ order: o, error: errors.get(o) ?? "still open after the cancel" });
+  }
+  return out;
+}
+
+/**
+ * The run's cleanup, once, however often it is asked for: no new orders, up
+ * to waitMs for a request still on its way to get its answer, then
+ * cancelRunOrders and the report. It never throws; it resolves to true when
+ * no order of the run may still be open.
+ */
+export function makeCleanup(
+  m: Maker,
+  book: RunBook,
+  o: { keep?: boolean; waitMs?: number; budget?: typeof CLEANUP; log: (s: string) => void; shout: (s: string) => void },
+): () => Promise<boolean> {
+  let cleaning: Promise<boolean> | null = null;
+  return () =>
+    (cleaning ??= (async () => {
+      book.stopping = true;
+      if (o.keep) return true;
+      await Promise.race([book.settled(), pause(o.waitMs ?? 6_000)]);
+      const res = await cancelRunOrders(m, book.orders, o.budget ?? CLEANUP, {
+        onRetry: (l) => o.log(`cleanup: ${l}`),
+        onDone: (x) => book.drop(x),
+        onNote: (x, n) => book.notes.set(x, n),
+      });
+      const rep = cleanupReport(res);
+      for (const line of rep.lines) (rep.ok ? o.log : o.shout)(line);
+      return rep.ok;
+    })().catch((err) => {
+      o.shout(`cleanup failed: ${(err as Error).message}`);
+      return false;
+    }));
+}
+
+/** SIGINT and SIGTERM, every time (not once: a second one must reach the guard). */
+export function installSignals(proc: { on(sig: string, fn: () => void): unknown }, onSignal: (sig: string) => void) {
+  for (const sig of ["SIGINT", "SIGTERM"]) proc.on(sig, () => onSignal(sig));
+}
+
+/** The run's exit code: 1 after an error or when an order of the run may still be open. */
+export const exitCodeFor = (errored: boolean, cleanupOk: boolean) => (errored || !cleanupOk ? 1 : 0);
+
+/** What cleanup did, as lines to print; ok is false when an order of this run may still be open. */
+export function cleanupReport(r: CleanupResult): { ok: boolean; lines: string[] } {
+  const lines = [`cleanup: cancelled ${r.cancelled.length} order(s) of this run${r.closed.length ? `, ${r.closed.length} were already closed` : ""}`];
+  for (const c of r.closed) lines.push(`  already closed: ${c.order.side} @ ${c.order.price} (nonce ${c.order.nonce}): ${c.reason}`);
+  if (r.checkError) lines.push(`  the final check of the open orders did not happen (${r.checkError}); the cancel answers above stand`);
+  for (const f of r.failed) lines.push(`  NOT CANCELLED, may still trade: ${f.order.side} @ ${f.order.price} (order ${f.order.orderId}, nonce ${f.order.nonce}): ${f.error}`);
+  if (r.failed.length) lines.push(`  cancel them by nonce (private/cancel), or all of this account's orders on the series (private/cancel_all), or in the terminal's Open orders`);
+  return { ok: r.failed.length === 0, lines };
+}
+
+/**
+ * The signal handler: the first SIGINT/SIGTERM stops new orders and runs the
+ * cleanup, then exits 130 (all closed) or 1; another signal stops at once,
+ * lists this run's orders not known closed, and exits 1.
+ */
+export function signalGuard(o: { book: RunBook; cleanup: () => Promise<boolean>; exit: (code: number) => void; say: (s: string) => void; shout: (s: string) => void }) {
+  let n = 0;
+  return (sig: string) => {
+    n++;
+    o.book.stopping = true;
+    if (n === 1) {
+      o.say(`${sig}: no new orders; cancelling this run's orders (${sig} again stops at once and lists them)`);
+      void o.cleanup().then((ok) => o.exit(ok ? 130 : 1));
+      return;
+    }
+    o.shout(`${sig} again: stopping now. Orders of this run that may still be open:`);
+    for (const x of o.book.orders) {
+      const note = o.book.notes.get(x);
+      o.shout(`  ${x.side} @ ${x.price} (order ${x.orderId}, nonce ${x.nonce})${note ? `: ${note}` : ""}`);
+    }
+    if (!o.book.orders.length) o.shout("  none");
+    o.exit(1);
+  };
+}
 
 /** The book's best levels, each marked as this maker's, the team maker's or another account's. */
 export async function showBook(m: Maker, instrument: string, title: string) {
@@ -291,56 +590,67 @@ async function run() {
 
   // This run's own orders: only they are waited on and cancelled, so earlier
   // fills and other orders of the same wallet are left alone.
-  const mine: { side: string; price: number; nonce: string; orderId: string }[] = [];
-  let cleaned = false;
-  const cleanup = async () => {
-    if (cleaned || args.includes("--keep")) return;
-    cleaned = true;
-    const open = new Set(((await rpc(matcher, "private/get_open_orders", {}, m.auth)) as any[]).map((o) => o.order_id));
-    let n = 0;
-    for (const o of mine) if (open.has(o.orderId) && (await cancel(m, o.nonce)).ok) n++;
-    log(`cancelled ${n} open order(s) this run placed`);
-  };
-  const stop = (sig: string) => {
-    log(`${sig}: cancelling this run's orders`);
-    void cleanup().finally(() => process.exit(130));
-  };
-  process.once("SIGINT", () => stop("SIGINT"));
-  process.once("SIGTERM", () => stop("SIGTERM"));
+  const book = new RunBook();
+  const keep = args.includes("--keep");
+  const stamp = () => `[${new Date().toISOString().slice(11, 19)}]`;
+  const shout = (x: string) => console.error(`${stamp()} ${x}`);
+  // One cleanup, shared by the end of the run and a signal.
+  const cleanup = makeCleanup(m, book, { keep, log, shout });
+  installSignals(process, signalGuard({ book, cleanup, exit: (code) => process.exit(code), say: log, shout }));
 
   const quote = async (side: "buy" | "sell", price: number) => {
-    const r = await place(m, inst, side, lots, price);
-    if (r.order?.order_id && r.status !== "rejected") mine.push({ side, price, nonce: r.nonce, orderId: r.order.order_id });
-    return r;
+    if (book.stopping) return null;
+    const nonce = newNonce();
+    const o: RunOrder = { side, price, nonce: String(nonce), orderId: orderIdOf(m.main.address, nonce) };
+    book.add(o);
+    log(`placing ${side} ${lots} @ ${price} (nonce ${nonce})`);
+    try {
+      const r = await book.track(place(m, inst, side, lots, price, "gtc", nonce, () => !book.stopping));
+      o.answered = true;
+      if (r.order?.order_id) o.orderId = String(r.order.order_id);
+      if (r.status === "rejected") book.drop(o);
+      return r;
+    } catch (err) {
+      // Not sent, or refused for good: the order is not in the book. Anything
+      // else (no answer) keeps it, so cleanup cancels it by its nonce.
+      if (err instanceof RpcFailure) o.answered = true;
+      if (err instanceof NotSentError || (err instanceof TransportError && err.notSent) || (err instanceof RpcFailure && !retryable(err))) {
+        book.drop(o);
+        if (err instanceof NotSentError && book.stopping) return null;
+      }
+      throw err;
+    }
   };
+  let exitCode = 0;
   try {
     const q = quotePrices(t);
     const b = q.bid != null ? await quote("buy", q.bid) : null;
     const a = q.ask != null ? await quote("sell", q.ask) : null;
     const said = (r: any, side: string, px: number | null) =>
-      px == null ? `no ${side}: it does not fit inside the band` : `${side} ${lots} @ ${px}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`;
+      px == null ? `no ${side}: it does not fit inside the band` : r == null ? `${side} not placed (stopping)` : `${side} ${lots} @ ${px}: ${r.status}${r.reason ? ` (${r.reason})` : ""}`;
     log(`${said(b, "bid", q.bid)} · ${said(a, "ask", q.ask)}`);
-    await showBook(m, instrument, "book with this maker's quotes");
+    if (!book.stopping) await showBook(m, instrument, "book with this maker's quotes");
 
     // A price update is a cancel and a new order (there is no amend).
-    const old = mine.find((o) => o.side === "buy");
+    const old = book.orders.find((o) => o.side === "buy");
     const next = old ? Math.min(old.price + 1, (t.best_ask_price ?? Infinity) - 1, (q.ask ?? Infinity) - 1, t.band.cap) : null;
-    if (old && next != null && next > old.price) {
+    if (!book.stopping && old && next != null && next > old.price) {
       const c1 = await cancel(m, old.nonce);
+      if (c1.ok || String(c1.reason ?? "").startsWith("already_")) book.drop(old);
       const b2 = await quote("buy", next);
-      log(`bid moved ${old.price} -> ${next}: old one cancelled (${c1.ok ? "ok" : c1.reason}), new one ${b2.status}`);
-      await showBook(m, instrument, "book after the price update");
-    } else log("the bid has no room to move up a tick without crossing; no update");
+      log(`bid moved ${old.price} -> ${next}: old one cancelled (${c1.ok ? "ok" : c1.reason}), new one ${b2?.status ?? "not placed (stopping)"}`);
+      if (!book.stopping) await showBook(m, instrument, "book after the price update");
+    } else if (!book.stopping) log("the bid has no room to move up a tick without crossing; no update");
 
     // Fills: an order from anyone that reaches these prices trades with them
     // first (best price, then time). A fill shows matched, then confirmed (on
     // chain) or reverted; only confirmed counts.
-    log(`waiting up to ${waitSec} s for a fill of this run's orders…`);
-    const ids = new Set(mine.map((o) => o.orderId));
+    if (!book.stopping) log(`waiting up to ${waitSec} s for a fill of this run's orders…`);
     const shown = new Map<string, string>();
     const until = Date.now() + waitSec * 1000;
     let done = false;
-    while (!done && Date.now() < until) {
+    while (!done && !book.stopping && Date.now() < until) {
+      const ids = new Set(book.all.map((o) => o.orderId));
       const trades = ((await rpc(matcher, "private/get_trades", {}, m.auth)) as any[]).filter((x) => ids.has(x.order_id));
       for (const x of trades) {
         const k = `${x.fill_id}:${x.order_id}:${x.price}`;
@@ -351,14 +661,18 @@ async function run() {
       }
       if (!done) await pause(2_000);
     }
-    if (!done) log("no fill of this run's orders in that time");
+    if (!done && !book.stopping) log("no fill of this run's orders in that time");
+  } catch (err) {
+    shout(`error: ${(err as Error).message}`);
+    exitCode = 1;
   } finally {
-    if (args.includes("--keep")) log("--keep: this run's quotes stay in the book");
+    if (keep) log("--keep: this run's quotes stay in the book");
     else {
-      await cleanup();
-      await showBook(m, instrument, "book after cancelling");
+      exitCode = exitCodeFor(exitCode === 1, await cleanup());
+      await showBook(m, instrument, "book after cancelling").catch((err) => log(`book not shown: ${(err as Error).message}`));
     }
   }
+  process.exitCode = exitCode;
 }
 
 const isMain = !!process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);

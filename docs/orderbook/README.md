@@ -45,6 +45,7 @@ market data"). A `model` IV never makes a mark valid.
 cd contracts && forge test --match-path "test/orderbook/*"          # C1-C32, C17 invariant
 cd contracts && forge test --match-contract OracleProofForkTest --fork-url https://sepolia-rpc.giwa.io -vv   # O1
 cd matcher && pnpm test                                               # service tests (spawns its own anvil)
+cd maker && pnpm test                                                 # the example maker's cleanup against a failing matcher stand-in
 cd trader && node scripts/record-p1.ts <out-dir>                      # P1 continuous recording (local stack running)
 ```
 
