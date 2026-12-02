@@ -29,6 +29,12 @@ export class Db {
         data jsonb not null,
         at timestamptz not null default now()
       );
+      create table if not exists trader_login_days (
+        account text not null,
+        day date not null,
+        first_login_at timestamptz not null default now(),
+        primary key (account, day)
+      );
       create table if not exists submissions (
         id text primary key,
         fill_id text not null,
@@ -78,7 +84,17 @@ export class Db {
       create index if not exists relay_txs_relay on relay_txs (relay_id, created_at);
       create index if not exists relay_txs_settled on relay_txs (settled_at);
     `);
+    await pg.query("insert into meta (key, value) values ('trader_login_tracking_since', to_jsonb(now())) on conflict (key) do nothing");
     return new Db(pg);
+  }
+
+  /** Only a validated API login. HTTP/WS re-login counts once per wallet / UTC day.
+   * No bearer token, signature, key, IP or browser identifier is recorded. */
+  async recordTraderLogin(account: string) {
+    await this.pg.query(
+      "insert into trader_login_days (account, day) values ($1, (now() at time zone 'UTC')::date) on conflict (account, day) do nothing",
+      [account.toLowerCase()],
+    );
   }
 
   async append(kind: string, data: unknown): Promise<number> {

@@ -7,6 +7,7 @@ import { WebSocketServer, type WebSocket } from "ws";
 
 import { instrumentName, loginMessage, orderFromJson, type Address, type Hex, type OrderJson } from "../shared/orders.ts";
 import { safeError } from "./chain.ts";
+import { localReportAllowed, readTraderFunnel } from "./trader-funnel.ts";
 import type { Config } from "./config.ts";
 import type { Engine } from "./engine.ts";
 import type { Indexer } from "./indexer.ts";
@@ -94,6 +95,15 @@ export class Api {
   // ------------------------------------------------------------------ transport
 
   private async http(req: IncomingMessage, res: ServerResponse) {
+    // Operator-only export: actual loopback socket, no browser Origin, custom
+    // header. Handled before CORS; public proxies and browser preflights fail.
+    if (req.url?.split("?")[0] === "/ops/trader-funnel") {
+      res.setHeader("Cache-Control", "no-store");
+      if (!localReportAllowed(req.method, req.socket.remoteAddress, req.headers)) return void res.writeHead(403).end();
+      const report = await readTraderFunnel(this.engine.db);
+      res.writeHead(200, { "content-type": "application/json" });
+      return void res.end(JSON.stringify({ ...report, team_maker: this.cfg.teamMaker }));
+    }
     res.setHeader("Access-Control-Allow-Origin", "*");
     res.setHeader("Access-Control-Allow-Headers", "content-type, authorization");
     res.setHeader("Access-Control-Allow-Methods", "POST, GET, OPTIONS");
@@ -407,6 +417,7 @@ export class Api {
     await this.engine.refreshAccount(p.account);
     const now = Date.now();
     for (const [t, a] of this.tokens) if (a.expiresAt < now) this.tokens.delete(t);
+    await this.engine.db.recordTraderLogin(p.account);
     const token = randomBytes(24).toString("hex");
     this.tokens.set(token, { account: p.account, signer: p.signer, expiresAt });
     return { token, account: p.account, expires_at: expiresAt };
