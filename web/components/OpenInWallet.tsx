@@ -3,24 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { inviteCodeHere } from "@/lib/early/client";
-
-/**
- * Wallet apps that open a link in their own browser, where signing works. Most
- * visitors come from X on a phone and land in X's built-in browser, which has
- * no wallet; these send them on with one tap. Binance publishes no such link,
- * so its users copy the link instead.
- */
-const WALLETS: { name: string; open: (url: string) => string }[] = [
-  { name: "MetaMask", open: (url) => `https://link.metamask.io/dapp/${url.replace(/^https?:\/\//, "")}` },
-  { name: "Trust Wallet", open: (url) => `https://link.trustwallet.com/open_url?coin_id=60&url=${encodeURIComponent(url)}` },
-  {
-    name: "OKX Wallet",
-    open: (url) =>
-      `https://www.okx.com/download?deeplink=${encodeURIComponent(`okx://wallet/dapp/url?dappUrl=${encodeURIComponent(url)}`)}`,
-  },
-  { name: "Bitget Wallet", open: (url) => `https://bkcode.vip?action=dapp&url=${encodeURIComponent(url)}` },
-  { name: "Coinbase Wallet", open: (url) => `https://go.cb-w.com/dapp?cb_url=${encodeURIComponent(url)}` },
-];
+import { walletPageUrl, WALLET_APPS, WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 /**
  * What a browser without a wallet shows instead of a wallet list. The link it
@@ -35,20 +18,35 @@ export function OpenInWallet() {
   const field = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
-    const code = inviteCodeHere();
-    setInvited(!!code);
-    setUrl(code ? `${location.origin}/r/${code}` : `${location.origin}${location.pathname}`);
+    const refresh = () => {
+      const code = inviteCodeHere();
+      setInvited(!!code);
+      setUrl(walletPageUrl(window.location.href, code));
+      setCopied(false);
+    };
+    refresh();
+    window.addEventListener(WALLET_PAGE_CHANGED, refresh);
+    window.addEventListener("popstate", refresh);
+    window.addEventListener("hashchange", refresh);
     const ua = navigator.userAgent;
     // iPads report a desktop Mac user agent; touch points give them away.
     setPhone(/Android|iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1));
+    return () => {
+      window.removeEventListener(WALLET_PAGE_CHANGED, refresh);
+      window.removeEventListener("popstate", refresh);
+      window.removeEventListener("hashchange", refresh);
+    };
   }, []);
 
   const copy = async () => {
     if (!url) return;
+    const current = walletPageUrl(window.location.href, inviteCodeHere());
+    setUrl(current);
     try {
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(current);
     } catch {
       // Some in-app browsers block the clipboard API; the older command still works there.
+      if (field.current) field.current.value = current;
       field.current?.select();
       if (!document.execCommand("copy")) return;
     }
@@ -70,10 +68,11 @@ export function OpenInWallet() {
       </div>
       {phone && (
         <div className="space-y-1">
-          {WALLETS.map((w) => (
+          {WALLET_APPS.map((w) => (
             <a
               key={w.name}
               href={w.open(url)}
+              onClick={e => { e.currentTarget.href = w.open(walletPageUrl(window.location.href, inviteCodeHere())); }}
               className="flex w-full items-center justify-between rounded px-2 py-2 text-[14px] text-ink hover:bg-paper-sunk"
             >
               {w.name}

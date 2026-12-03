@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAccount, useConnect, useDisconnect, useSwitchChain } from "wagmi";
 
 import { addressUrl } from "@/lib/addresses";
 import { giwaSepolia } from "@/lib/chain";
 import { fmtBtc8, fmtUsdcAmount, shortAddr } from "@/lib/format";
 import { useWallet } from "@/lib/hooks";
+import { WALLET_CONNECT_REQUEST } from "@/lib/walletLinks";
 
 import { OpenInWallet } from "./OpenInWallet";
 import { Popover } from "./Popover";
@@ -27,6 +28,7 @@ export function WalletButton({
   align = "right",
   requireGiwa = true,
   onConnect,
+  listenForRequests = false,
 }: {
   connectClassName?: string;
   connectLabel?: string;
@@ -34,6 +36,8 @@ export function WalletButton({
   align?: "left" | "right" | "center";
   requireGiwa?: boolean;
   onConnect?: () => void;
+  /** The single header instance handles connection requests from tickets. */
+  listenForRequests?: boolean;
 } = {}) {
   const chainId = requireGiwa ? giwaSepolia.id : undefined;
   const { connector } = useAccount();
@@ -41,6 +45,16 @@ export function WalletButton({
   const { disconnect } = useDisconnect();
   const { switchChain, isPending: switching } = useSwitchChain();
   const wallet = useWallet();
+  const connectTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!listenForRequests) return;
+    const open = () => {
+      connectTrigger.current?.focus({ preventScroll: true });
+      connectTrigger.current?.click();
+    };
+    window.addEventListener(WALLET_CONNECT_REQUEST, open);
+    return () => window.removeEventListener(WALLET_CONNECT_REQUEST, open);
+  }, [listenForRequests]);
 
   // wagmi always registers a generic injected connector; when EIP-6963 has
   // found named wallets, list those instead of the anonymous one.
@@ -64,6 +78,7 @@ export function WalletButton({
         panelClassName={panelClassName}
         trigger={(open, toggle) => (
           <button
+            ref={connectTrigger}
             className={connectClassName}
             aria-expanded={open}
             onClick={() => {

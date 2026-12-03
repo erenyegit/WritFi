@@ -9,6 +9,8 @@ import { Ticket } from "./Ticket";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { fmtBtc, fmtRelative, fmtUsd } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
+import { useInviteRef } from "@/lib/early/client";
+import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 type Selection = { expiry: number; strike: number };
 function fallback(m: Market, side: Side) {
@@ -17,6 +19,7 @@ function fallback(m: Market, side: Side) {
 }
 
 export function EarnExperience() {
+  useInviteRef();
   const { market, error } = useMarket();
   const now = useNow();
   const { address } = useAccount();
@@ -65,6 +68,7 @@ export function EarnExperience() {
     const q = new URLSearchParams(window.location.search);
     q.set("side", side); q.set("expiry", String(sel.expiry)); q.set("strike", String(sel.strike)); q.set("qty", size);
     window.history.replaceState(null, "", `${window.location.pathname}?${q}${window.location.hash}`);
+    window.dispatchEvent(new Event(WALLET_PAGE_CHANGED));
   }, [sel, side, size, ready]);
 
   const choose = useCallback((expiry: number, strike: number) => {
