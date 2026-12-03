@@ -4,7 +4,7 @@ One desktop system: select a contract on the left, read its market in the
 centre, prepare the order on the right. The active call/put is marked in its
 side of the chain, beside the strike, and in the ticket.
 
-- Self-hosted Inter Variable (SIL OFL, license in trader/public/fonts) and
+- Self-hosted Outfit Variable (SIL OFL, license in trader/public/fonts) and
   tabular figures; prices and quantities align right. No font CDN at runtime.
 - Navy surfaces, blue selection and buy action, subdued violet sell action.
   Environment/session information is under Testnet in the header; funds and

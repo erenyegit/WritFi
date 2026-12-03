@@ -13,17 +13,6 @@ const selectors = [
 const fallback = ['.chain-panel','.book-panel','.ticket-panel','.account-bar'];
 const pref = ['right','left','left','top'] as const;
 
-function TourIcon({step}:{step:number}) {
-  const paths = [
-    <><path d="M5 5h14v14H5zM5 10h14M10 10v9"/><path d="m13 14 2 2 4-5"/></>,
-    <><path d="M5 7h14M5 12h10M5 17h14"/><path d="m17 10 3 2-3 2M8 5 5 7l3 2"/></>,
-    <><rect x="3" y="6" width="18" height="12" rx="3"/><path d="M3 10h18M7 14h4M16 14h1"/></>,
-    <><path d="M5 4h14v16H5zM8 9h8M8 13h5"/><path d="m14 17 2 2 4-4"/></>,
-  ];
-  return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.35" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[step]}</svg>;
-}
-const TourArrow = () => <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>;
-
 type Geometry={targets:TourRect[];card:ReturnType<typeof placeTourCard>;viewport:{width:number;height:number}};
 export default function TerminalTour({ready,blocked,context,contractId}:{ready:boolean;blocked:boolean;context:TourContext|null;contractId:string|null}) {
   const [preference,setPreference]=useState<{dismissed:boolean;canInvite:boolean}|null>(null);
@@ -129,7 +118,7 @@ export default function TerminalTour({ready,blocked,context,contractId}:{ready:b
     </details>
     {preference&&createPortal(<>
       {invite&&!active&&ready&&!blocked&&<aside className="tour-invite" data-testid="tour-invite" aria-label="Terminal introduction">
-        <div className="tour-invite-top"><span className="tour-invite-symbol"><TourIcon step={0}/></span><span className="tour-eyebrow">A little guidance</span><button className="tour-dismiss" data-testid="tour-invite-skip" onClick={()=>dismiss('skipped')}>Skip</button></div><strong>New to options?</strong><p>Get to know your desk.<br/>Four steps. No wallet needed.</p><button className="tour-start" data-testid="tour-start" onClick={start}><span>Take a quick tour</span><TourArrow/></button>
+        <div className="tour-invite-top"><span className="tour-eyebrow">A little guidance</span><button className="tour-dismiss" data-testid="tour-invite-skip" onClick={()=>dismiss('skipped')}>Skip</button></div><strong>New to options?</strong><p>Get to know your desk.<br/>Four steps. No wallet needed.</p><button className="tour-start" data-testid="tour-start" onClick={start}>Take a quick tour</button>
       </aside>}
       {step!==null&&content&&<div className="terminal-tour" data-testid="terminal-tour">
         {geometry&&<svg className="tour-shade" width="100%" height="100%" aria-hidden="true">
@@ -140,9 +129,9 @@ export default function TerminalTour({ready,blocked,context,contractId}:{ready:b
         <div ref={card} className="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-copy" tabIndex={-1} data-testid="tour-card" data-step={step+1} style={geometry?{left:geometry.card.x,top:geometry.card.y}:{visibility:'hidden'}}>
           {geometry&&<span className={`tour-arrow ${geometry.card.edge}`} aria-hidden="true" style={geometry.card.edge==='left'||geometry.card.edge==='right'?{top:geometry.card.arrow}:{left:geometry.card.arrow}}/>}
           <div className="tour-card-progress"><span className="tour-eyebrow">Quick tour</span><span>{step+1} of 4</span></div>
-          <div className="tour-heading"><span className="tour-step-icon"><TourIcon step={step}/></span><h2 id="tour-title">{content.title}</h2></div>
+          <div className="tour-heading"><h2 id="tour-title">{content.title}</h2></div>
           <div id="tour-copy" className="tour-copy">{content.paragraphs.map((p,i)=><p key={i}>{p}</p>)}</div>
-          <div className="tour-card-actions"><button className="tour-back" data-testid="tour-back" disabled={step===0} onClick={()=>setStep(step-1)}>Back</button><button className="tour-next" data-testid="tour-next" onClick={()=>step===3?dismiss('finished'):setStep(step+1)}><span>{step===3?'Finish':'Next'}</span>{step===3?<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" aria-hidden="true"><path d="m3 8 3 3 7-7"/></svg>:<TourArrow/>}</button></div>
+          <div className="tour-card-actions"><button className="tour-back" data-testid="tour-back" disabled={step===0} onClick={()=>setStep(step-1)}>Back</button><button className="tour-next" data-testid="tour-next" onClick={()=>step===3?dismiss('finished'):setStep(step+1)}>{step===3?'Finish':'Next'}</button></div>
           <div className="tour-card-footer"><button className="tour-dismiss" data-testid="tour-skip" onClick={()=>dismiss('skipped')}>Skip tour</button><span>Esc to close</span></div>
           <div className="tour-progress-track" aria-hidden="true">{[0,1,2,3].map(i=><i key={i} className={i<=step?'complete':''}/>)}</div>
         </div>

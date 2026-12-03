@@ -1060,8 +1060,8 @@ details.more .row2 {
 /* Writ desktop terminal: contract → market → order. Shared tokens keep the
    chain, money figures and dialogs in one visual system. */
 @font-face {
-  font-family: 'Writ Inter';
-  src: url('/fonts/InterVariable.woff2') format('woff2');
+  font-family: 'Writ Outfit';
+  src: url('/fonts/OutfitVariable.woff2') format('woff2');
   font-style: normal;
   font-weight: 100 900;
   font-display: swap;
@@ -1079,10 +1079,10 @@ details.more .row2 {
   --blue-soft: rgba(75, 139, 255, .10);
   --purple: #b0a0ed;
   --purple-soft: rgba(176, 160, 237, .10);
-  --mono: 'Writ Inter', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  --mono: 'Writ Outfit', -apple-system, BlinkMacSystemFont, sans-serif;
 }
-html, body { font-family: 'Writ Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; }
-.num { font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: 'tnum' 1, 'cv02' 1; letter-spacing: -.025em; }
+html, body { font-family: 'Writ Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; font-size: 13px; -webkit-font-smoothing: antialiased; }
+.num { font-variant-numeric: tabular-nums slashed-zero; font-feature-settings: 'tnum' 1; letter-spacing: -.025em; }
 button, input, select { transition: background-color 120ms, border-color 120ms, color 120ms; }
 button:focus-visible, [role=button]:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 input:focus-visible { box-shadow: 0 0 0 2px rgba(91,155,255,.15); }
@@ -1289,38 +1289,35 @@ details.more .kv { font-size: 10px; }
 .book-panel td.l.num { text-align: right; }
 
 /* Optional terminal tour. The mask reveals the real UI, without recolouring it. */
-.book-side-label td { text-align:left; font:600 10px/1.3 'Writ Inter',sans-serif; letter-spacing:.09em; text-transform:uppercase; padding:6px 14px 3px; border-bottom:0; }
+.book-side-label td { text-align:left; font:600 10px/1.3 'Writ Outfit',sans-serif; letter-spacing:.09em; text-transform:uppercase; padding:6px 14px 3px; border-bottom:0; }
 .tour-help { position:relative; flex:none; }
 .tour-help summary { list-style:none; cursor:pointer; width:28px; height:28px; display:grid; place-items:center; border:1px solid #33445e; border-radius:50%; color:#b8c9e4; font-size:14px; }
 .tour-help summary::-webkit-details-marker { display:none; }
 .tour-help-menu { position:absolute; z-index:80; right:0; top:38px; width:245px; padding:18px; background:#111e33; border:1px solid #334766; border-radius:10px; box-shadow:0 12px 40px #0006; display:grid; gap:10px; }
 .tour-help-menu span { color:#a3b0c6; font-size:12px; }
-.tour-invite { position:fixed; z-index:90; top:78px; right:24px; width:290px; padding:18px 20px 16px; background:linear-gradient(135deg,#152238,#0e1727 70%); border:1px solid #a6c6f322; border-radius:18px; box-shadow:0 20px 60px #0005,inset 0 1px 0 #ffffff08; color:#eef4ff; font-family:inherit; }
+.tour-invite { position:fixed; z-index:90; top:78px; right:24px; width:290px; padding:18px 20px 16px; background:#101b2c; border:1px solid #8caad52b; border-radius:10px; box-shadow:0 12px 32px #0004; color:#eef4ff; font-family:inherit; }
 .tour-invite-top { display:flex; align-items:center; gap:9px; margin-bottom:17px; }
-.tour-invite-symbol { color:#8ab6f1; display:flex; }.tour-invite-symbol svg { width:19px; height:19px; }
 .tour-eyebrow { font-size:9px; font-weight:500; letter-spacing:.13em; text-transform:uppercase; color:#8396b2; }
 .tour-invite-top .tour-dismiss { margin-left:auto; }
 .tour-invite > strong { font-size:21px; font-weight:550; letter-spacing:-.035em; }
 .tour-invite p { color:#a2b1c8; font-size:12px; line-height:1.65; margin:7px 0 17px; }
 .tour-start { display:flex; align-items:center; justify-content:space-between; width:100%; padding:12px 0 0; border:0; border-top:1px solid #a6c6f31a; color:#a8caff; background:transparent; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; }
-.tour-start svg { width:18px; height:18px; transition:transform 150ms; }.tour-start:hover svg { transform:translateX(3px); }
 .tour-dismiss { border:0; background:transparent; color:#8b9bb3; padding:3px 0; font-family:inherit; font-size:10px; cursor:pointer; }.tour-dismiss:hover { color:#dbe9ff; }
 .terminal-tour { position:fixed; inset:0; z-index:1000; isolation:isolate; }
 .tour-shade { position:absolute; inset:0; }
-.tour-ring { fill:none; stroke:#65a7ff; stroke-width:1.5; animation:tour-pulse 650ms ease-out 1; }
-@keyframes tour-pulse { 0% { stroke:#a8d2ff; stroke-width:3; filter:drop-shadow(0 0 7px #5b9bff); } 100% { stroke:#65a7ff; stroke-width:1.5; filter:none; } }
-.tour-card { position:fixed; box-sizing:border-box; width:312px; max-width:calc(100vw - 32px); max-height:calc(100vh - 32px); overflow:visible; padding:20px 22px 0; border:1px solid #a6c6f32b; border-radius:18px; color:#edf3ff; background:radial-gradient(ellipse at 100% 0,#1a2a4260,transparent 65%),#101b2c; box-shadow:0 24px 70px #0007,0 6px 18px #0003,inset 0 1px 0 #ffffff09; outline:none; font-family:inherit; }
+.tour-ring { fill:none; stroke:#65a7ff; stroke-width:1; animation:tour-pulse 650ms ease-out 1; }
+@keyframes tour-pulse { 0% { stroke:#a8d2ff; stroke-width:2; filter:drop-shadow(0 0 3px #5b9bff); } 100% { stroke:#65a7ff; stroke-width:1; filter:none; } }
+.tour-card { position:fixed; box-sizing:border-box; width:312px; max-width:calc(100vw - 32px); max-height:calc(100vh - 32px); overflow:visible; padding:20px 22px 0; border:1px solid #8caad52b; border-radius:10px; color:#edf3ff; background:#101b2c; box-shadow:0 16px 44px #0005; outline:none; font-family:inherit; }
 .tour-card-progress { display:flex; align-items:center; justify-content:space-between; margin-bottom:20px; color:#8094b1; font-size:10px; font-variant-numeric:tabular-nums; }
 .tour-heading { display:flex; align-items:flex-start; gap:11px; margin-bottom:14px; }
-.tour-step-icon { color:#8fbbf7; display:flex; flex:none; padding-top:2px; }.tour-step-icon svg { width:24px; height:24px; }
-.tour-card h2 { font-size:21px; line-height:1.2; font-weight:550; letter-spacing:-.04em; margin:0; max-width:240px; }
+.tour-card h2 { font-size:21px; line-height:1.2; font-weight:550; letter-spacing:-.04em; margin:0; max-width:100%; }
 .tour-copy p { color:#aab9cf; font-size:12px; line-height:1.65; margin:0 0 10px; }.tour-copy p:first-child { color:#d2deed; }
 .tour-card-actions { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-top:22px; }
 .tour-back { border:0; background:transparent; color:#a5b6ce; padding:8px 0; font-family:inherit; font-size:11px; cursor:pointer; }.tour-back:disabled { opacity:.3; cursor:default; }.tour-back:not(:disabled):hover { color:#fff; }
-.tour-next { display:flex; align-items:center; gap:17px; padding:9px 13px 9px 17px; border:1px solid #80adf140; border-radius:9px; color:#e7f2ff; background:#254b7c; box-shadow:inset 0 1px 0 #ffffff12; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; }.tour-next svg { width:15px; height:15px; }.tour-next:hover { background:#2e5b92; }
+.tour-next { display:flex; align-items:center; min-width:72px; justify-content:center; padding:8px 16px; border:1px solid #80adf140; border-radius:6px; color:#e7f2ff; background:#203d62; font-family:inherit; font-size:12px; font-weight:500; cursor:pointer; }.tour-next:hover { background:#2e5b92; }
 .tour-card-footer { display:flex; align-items:center; justify-content:space-between; border-top:1px solid #a6c6f314; margin-top:18px; padding:10px 0 11px; }.tour-card-footer span { font-size:9px; color:#657994; }
 .tour-progress-track { display:flex; gap:4px; position:absolute; left:22px; right:22px; bottom:-1px; }.tour-progress-track i { flex:1; height:1px; background:#6b88ae30; }.tour-progress-track i.complete { background:#8eb8efaa; }
 .tour-arrow { position:absolute; width:9px; height:9px; background:#101b2c; border:solid #a6c6f32b; transform:translate(-50%,-50%) rotate(45deg); pointer-events:none; }
 .tour-arrow.left { left:0; border-width:0 0 1px 1px; }.tour-arrow.right { left:100%; border-width:1px 1px 0 0; }.tour-arrow.top { top:0; border-width:1px 0 0 1px; }.tour-arrow.bottom { top:100%; border-width:0 1px 1px 0; }
 .tour-card button:focus-visible,.tour-invite button:focus-visible { outline:2px solid #8bb9fa; outline-offset:4px; }
-@media(prefers-reduced-motion:reduce) { .tour-ring { animation:none; }.tour-start svg { transition:none; } }
+@media(prefers-reduced-motion:reduce) { .tour-ring { animation:none; } }
