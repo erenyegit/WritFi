@@ -1384,3 +1384,25 @@ table.chain th,table.chain td {
   scrollbar-gutter:stable;
   padding-right:7px;
 }
+
+/* Explicit contrast inside the paper-coloured help menu. */
+.tour-help-menu .btn {
+  background:#21559d;
+  color:#fff;
+  border-color:#21559d;
+}
+.tour-help-menu .btn:hover:not(:disabled) {
+  background:#19467f;
+  color:#fff;
+  border-color:#19467f;
+}
+.tour-help-menu .btn:focus-visible {
+  outline:2px solid #21559d;
+  outline-offset:3px;
+}
+.tour-help-menu .btn:disabled {
+  background:#d8ddd5;
+  color:#405246;
+  border-color:#aab5a8;
+  opacity:1;
+}
