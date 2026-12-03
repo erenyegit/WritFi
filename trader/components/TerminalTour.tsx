@@ -8,7 +8,7 @@ const selectors = [
   '.chain td.on',
   '[data-tour="best-ask"], [data-tour="best-bid"]',
   '[data-testid="ticket-premium"], [data-tour="collateral"]',
-  '[data-testid="tab-open"], [data-testid="tab-positions"]',
+  '[data-tour="position-tabs"]',
 ];
 const fallback = ['.chain-panel','.book-panel','.ticket-panel','.account-bar'];
 const pref = ['right','left','left','top'] as const;
@@ -97,7 +97,7 @@ export default function TerminalTour({ready,blocked,context,contractId}:{ready:b
       const viewport={width:window.innerWidth,height:window.innerHeight};
       let rects=elements().map(el=>el.getBoundingClientRect()).filter(r=>r.width>0&&r.height>0).map(r=>({x:Math.max(6,r.x-7),y:Math.max(6,r.y-7),width:Math.min(r.right+7,viewport.width-6)-Math.max(6,r.x-7),height:Math.min(r.bottom+7,viewport.height-6)-Math.max(6,r.y-7)})).filter(r=>r.width>0&&r.height>0);
       if(!rects.length)return;
-      if(step===0)rects=[unionRects(rects)];
+      if(step===0 || step===3)rects=[unionRects(rects)];
       const size=card.current?.getBoundingClientRect();
       const next={targets:rects,viewport,card:placeTourCard(rects,{width:size?.width||312,height:size?.height||290},viewport,pref[step])};
       setGeometry(old=>JSON.stringify(old)===JSON.stringify(next)?old:next);
@@ -124,7 +124,7 @@ export default function TerminalTour({ready,blocked,context,contractId}:{ready:b
         {geometry&&<svg className="tour-shade" width="100%" height="100%" aria-hidden="true">
           <defs><mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width={geometry.viewport.width} height={geometry.viewport.height}><rect width="100%" height="100%" fill="white"/>{geometry.targets.map((r,i)=><rect key={i} x={r.x} y={r.y} width={r.width} height={r.height} rx="7" fill="black"/>)}</mask></defs>
           <rect width="100%" height="100%" fill="rgba(2, 7, 16, .55)" mask={`url(#${mask})`}/>
-          {geometry.targets.map((r,i)=><rect className="tour-ring" data-testid={`tour-ring-${i}`} key={`${step}-${i}`} x={r.x} y={r.y} width={r.width} height={r.height} rx="7"/>)}
+          {geometry.targets.map((r,i)=><rect className="tour-ring" data-final-step={step===3} data-testid={`tour-ring-${i}`} key={`${step}-${i}`} x={r.x} y={r.y} width={r.width} height={r.height} rx="7"/>)}
         </svg>}
         <div ref={card} className="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" aria-describedby="tour-copy" tabIndex={-1} data-testid="tour-card" data-step={step+1} style={geometry?{left:geometry.card.x,top:geometry.card.y}:{visibility:'hidden'}}>
           {geometry&&<span className={`tour-arrow ${geometry.card.edge}`} aria-hidden="true" style={geometry.card.edge==='left'||geometry.card.edge==='right'?{top:geometry.card.arrow}:{left:geometry.card.arrow}}/>}

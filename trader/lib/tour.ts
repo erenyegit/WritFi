@@ -64,7 +64,8 @@ export function placeTourCard(targets: TourRect[], size: { width: number; height
     const box={x:clamp(ideal.x,margin,viewport.width-w-margin),y:clamp(ideal.y,margin,viewport.height-h-margin),width:w,height:h};
     return {side,box,overlap:targets.reduce((n,r)=>n+overlapArea(box,r),0),shift:Math.abs(box.x-ideal.x)+Math.abs(box.y-ideal.y)};
   });
-  const best=candidates.find(c=>c.overlap===0&&c.shift===0) ?? candidates.sort((a,b)=>a.overlap-b.overlap||a.shift-b.shift)[0];
+  // A horizontal viewport clamp should not discard a safe preferred side.
+  const best=candidates[0].overlap===0 ? candidates[0] : candidates.find(c=>c.overlap===0&&c.shift===0) ?? candidates.sort((a,b)=>a.overlap-b.overlap||a.shift-b.shift)[0];
   const edge=({right:'left',left:'right',top:'bottom',bottom:'top'} as const)[best.side];
   const primary=targets[0];
   const arrow=edge==='left'||edge==='right' ? clamp(primary.y+primary.height/2-best.box.y,20,h-20) : clamp(primary.x+primary.width/2-best.box.x,20,w-20);

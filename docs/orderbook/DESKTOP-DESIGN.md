@@ -4,11 +4,15 @@ One desktop system: select a contract on the left, read its market in the
 centre, prepare the order on the right. The active call/put is marked in its
 side of the chain, beside the strike, and in the ticket.
 
-- Self-hosted Outfit Variable (SIL OFL, license in trader/public/fonts) and
-  tabular figures; prices and quantities align right. No font CDN at runtime.
-- Navy surfaces, blue selection and buy action, subdued violet sell action.
-  Environment/session information is under Testnet in the header; funds and
-  wallet access stay visible.
+- The December design kit sets the visual language: Georgia headings,
+  self-hosted Inter controls and tabular monospace prices. No font CDN.
+- Ink market (#101924), blue half-row selection (#223B58), paper ticket
+  (#EAE8DD) and blue action (#21559D). Environment, spendable balance and
+  session tools are under GIWA Sepolia; wallet/session state stays visible.
+- IV/delta and additional position columns have explicit detail toggles.
+  Below 1180 px the left column orders chain, positions, then order book.
+  Ticket scrolling reserves room for the currency unit. The final tour step
+  uses one outer frame around Positions and Open orders.
 - Total premium leads the ticket. Lots, BTC size and unit price explain it;
   additional collateral appears separately. Existing premium, collateral,
   band and offset calculations are untouched.
@@ -32,23 +36,35 @@ Screenshots are actual browser captures, not generated mockups. The market
 index is $59,357.47 and the expiry is 4 Dec 2026, 08:00 UTC.
 
 1. **1366×768, Sell with an open position.** The ticket selects the $59,000
-   put, 1 lot, limit 564 tUSDC/BTC, total premium 5.64 tUSDC and additional
+   put, 1 lot, limit 650 tUSDC/BTC, minimum premium if filled 6.50 tUSDC and additional
    collateral 590.00 tUSDC. The wallet holds a separate 1-lot $59,000 call
-   at 1,056 and has 24,989.44 tUSDC spendable. Every financial field and the
-   viewport were compared between the two captures and match exactly.
+   at 974 and has 24,990.26 tUSDC spendable. The order rests above the current bid of 564; no payment is claimed
+   until it fills. The open Call is independent of the selected Put.
 2. **1440×900, first view with no wallet connected.** The nearest two-sided
    call at $59,000 is selected automatically, 1 lot, limit 1,056, premium
    10.56 tUSDC. Contract, index, price, amount, premium and disconnected
    wallet state match. The same four book levels remain in both captures.
+3. **1072×768, narrow Sell.** Same Put, limit, amount and open Call as (1).
+   Full 590.00 tUSDC collateral and Close remain visible; no page horizontal
+   overflow. The book follows the account table.
+4. **1366×768, final tour step.** Same Sell state as (1); one frame around
+   Positions and Open orders, with the paper card above without covering them.
 
 The local test-wallet label and fixed-feed indication are deliberate; these
 images do not claim that a live wallet traded at frozen market prices.
 Generated comparison images and JSON checks are delivered as review artifacts
 and are not committed as application assets.
 
-## Validation
+## Current kit validation
 
-- All 52 trader unit/integration tests pass, including existing hanging-read,
+The December 3 kit pass was checked in the browser at all four requested
+viewports using a local Anvil deployment and fixed feeds. It also completed
+a real local Close: estimated 9.74 tUSDC, executed 9.74, remaining position
+none. These are local integration checks, not new live GIWA evidence.
+
+## Earlier flow validation
+
+- All 59 trader unit/integration tests pass, including existing hanging-read,
   unknown-write-outcome, stale-session and settlement counter cases.
 - TypeScript check passes. Production Next build passes in a clean source
   copy with public preview API settings, without reading local env files.

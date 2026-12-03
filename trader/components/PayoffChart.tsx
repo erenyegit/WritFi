@@ -19,6 +19,7 @@ type Props = {
   /** Collateral per lot in tUSDC (caps a seller's loss). */
   collPerLot: number;
   spot: number | null;
+  compact?: boolean;
 };
 
 const W = 320;
@@ -39,6 +40,7 @@ export function pnlAt(p: Props, s: number) {
 
 export default function PayoffChart(props: Props) {
   const { type, strike, price, spot } = props;
+  const H = props.compact ? 68 : 134, T = props.compact ? 6 : 22, B = props.compact ? 44 : 104;
   const breakeven = type === "call" ? strike + price : strike - price;
   const [hover, setHover] = useState<number | null>(null);
 
@@ -65,7 +67,7 @@ export default function PayoffChart(props: Props) {
     const area = `${line} L${x(hi).toFixed(1)},${y(0).toFixed(1)} L${x(lo).toFixed(1)},${y(0).toFixed(1)} Z`;
     return { lo, hi, x, y, line, area, zero: y(0), first: ys[0], last: ys[ys.length - 1] };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [type, strike, price, props.lots, props.long, props.collPerLot, spot, breakeven]);
+  }, [type, strike, price, props.lots, props.long, props.collPerLot, spot, breakeven, props.compact]);
 
   const at = hover ?? spot ?? breakeven;
   const atPnl = pnlAt(props, at);
@@ -78,7 +80,7 @@ export default function PayoffChart(props: Props) {
   const beIn = breakeven > g.lo && breakeven < g.hi;
 
   return (
-    <div className="payoff" data-testid="payoff-chart">
+    <div className={`payoff ${props.compact ? "compact" : ""}`} data-testid="payoff-chart">
       <div className="payoff-head">
         <span>Profit / loss at expiry</span>
         <span className="num" data-testid="payoff-readout">

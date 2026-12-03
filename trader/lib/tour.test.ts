@@ -37,3 +37,14 @@ test('desktop callouts avoid highlighted figures and remain inside viewport',()=
   for(const g of groups){const r=placeTourCard([...g.targets],{width:328,height:360},viewport,g.side);assert.ok(r.x>=16&&r.y>=16);assert.ok(r.x+r.width<=viewport.width-16&&r.y+r.height<=viewport.height-16);for(const t of g.targets)assert.equal(overlapArea(r,t),0);}
  }
 });
+
+// The final-step tabs sit at the left edge: keep the card above them even
+// though its horizontal position must be clamped into the viewport.
+test('final-step card stays above left-edge tabs without covering them',()=>{
+  const tabs={x:21,y:558,width:191,height:59};
+  const card=placeTourCard([tabs],{width:292,height:280},{width:1366,height:768},'top');
+  assert.equal(card.edge,'bottom');
+  assert.equal(overlapArea(card,tabs),0);
+  assert.ok(card.y+card.height<tabs.y);
+  assert.ok(card.x>=16);
+});
