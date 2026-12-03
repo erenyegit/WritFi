@@ -23,18 +23,18 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
   useEffect(() => setMenuOpen(false), [pathname]);
 
   const desk = [
-    { href: "/earn", label: "Earn", soon },
+    { href: homeHref === "/early" ? "/earn" : "/", label: "Earn", soon },
     { href: "/positions", label: "Portfolio", soon },
   ];
-  const early = { href: "/early", label: "Early access", soon: false };
-  const nav = [
+  const early = { href: "/early", label: "Writ Points", soon: false };
+  const nav: { href: string; label: string; soon: boolean; external?: boolean }[] = [
     // Pre-launch, the one open part of the site leads.
     ...(soon ? [early, ...desk] : [...desk, early]),
     // While the splash holds "/", the explainer is not reachable; skip the link.
-    ...(homeHref === "/" ? [{ href: "/#how", label: "How it works", soon: false }] : []),
+    { href: "https://demo.writ.fi", label: "Trader ↗", soon: false, external: true },
   ];
   const active = (href: string) =>
-    href.startsWith("/#") ? false : pathname === href || pathname.startsWith(`${href}/`);
+    href === "/" ? pathname === "/" || pathname === "/earn" : pathname === href || pathname.startsWith(`${href}/`);
   const tone = (n: (typeof nav)[number]) =>
     active(n.href) ? "text-ink" : n.soon ? "text-ink-300 hover:text-ink-500" : "text-ink-500 hover:text-ink";
 
@@ -46,6 +46,8 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
             <Link
               key={n.href}
               href={n.href}
+              target={n.external ? "_blank" : undefined}
+              rel={n.external ? "noopener noreferrer" : undefined}
               aria-current={active(n.href) ? "page" : undefined}
               title={n.soon ? "Coming soon" : undefined}
               className={`whitespace-nowrap text-[14.5px] transition-colors ${tone(n)}`}
@@ -96,6 +98,8 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
               <Link
                 key={n.href}
                 href={n.href}
+                target={n.external ? "_blank" : undefined}
+                rel={n.external ? "noopener noreferrer" : undefined}
                 aria-current={active(n.href) ? "page" : undefined}
                 className={`flex items-center justify-between border-b border-paper-line py-3.5 text-[16px] last:border-b-0 ${tone(n)}`}
               >

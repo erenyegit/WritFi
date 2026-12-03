@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import localFont from "next/font/local";
 
 import "./globals.css";
+import "./earn.css";
 
 // The faces ship in app/fonts: the latin files Google Fonts serves, under the
 // SIL Open Font License. Fetching them at build time failed on the VPS, where

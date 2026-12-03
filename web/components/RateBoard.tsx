@@ -1,100 +1,37 @@
 "use client";
 
 import type { Market } from "@/lib/api";
-import { fmtDay, fmtDistance, fmtPct, fmtRelative, fmtUsd0 } from "@/lib/format";
+import { estimatedPremium } from "@/lib/earnSelection";
+import { fmtDay, fmtDistance, fmtPct, fmtPremium, fmtRelative, fmtUsd0 } from "@/lib/format";
 
 export type Side = "put" | "call";
-
-/**
- * Every listed expiry against every listed strike, with the indicative annual
- * rate in each cell. One screen shows how the rate moves with distance and with
- * time, which a single-expiry strike picker hides.
- *
- * Shading is a single hue by rank, never red and green: on Upbit red means the
- * price went up, so a traffic-light scale would read backwards to half the
- * people using this.
- */
-export function RateBoard({
-  market,
-  side,
-  now,
-  selected,
-  onSelect,
-  rows,
-}: {
-  market: Market;
-  side: Side;
-  now: number;
+export function RateBoard({ market, side, now, selected, onSelect, rows, size, onExpiryChange }: {
+  market: Market; side: Side; now: number;
   selected?: { expiry: number; strike: number } | null;
   onSelect?: (expiry: number, strike: number) => void;
-  /** Show only the first N expiries (landing page). */
-  rows?: number;
+  rows?: number; size?: string; onExpiryChange?: (expiry: number) => void;
 }) {
   const board = market[side];
   const expiries = market.expiries.slice(0, rows ?? market.expiries.length);
-  const all = board.cells.slice(0, expiries.length).flat().map((c) => c.aprPct);
-  const lo = Math.min(...all);
-  const hi = Math.max(...all);
-  const shade = (apr: number) => {
-    const t = hi > lo ? (apr - lo) / (hi - lo) : 0.5;
-    return `color-mix(in srgb, rgb(var(--heat)) ${Math.round(6 + t * 50)}%, rgb(var(--paper-sheet)))`;
+  const ei = Math.max(0, expiries.indexOf(selected?.expiry ?? expiries[0]));
+  const label = (i: number, j: number) => {
+    const cell = board.cells[i]?.[j];
+    if (!cell) return "—";
+    if (size === undefined) return fmtPct(cell.aprPct);
+    const p = estimatedPremium(cell.premiumPerBtc, size);
+    return p === null ? "—" : fmtPremium(p);
   };
-
-  return (
-    <div className="sheet overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[640px] border-collapse text-left">
-          <thead>
-            <tr className="table-head">
-              <th className="sticky left-0 z-10 w-[168px] bg-paper-sunk px-4 py-3 font-medium">
-                {side === "put" ? "Buy at" : "Sell at"} →
-              </th>
-              {board.strikes.map((k) => (
-                <th key={k} className="px-3 py-3 text-right font-medium">
-                  <div className="num text-[13px] normal-case tracking-normal text-ink">{fmtUsd0(k)}</div>
-                  <div className="num mt-0.5 text-[11.5px] normal-case tracking-normal text-ink-400">
-                    {fmtDistance(k, market.spot.usd)}
-                  </div>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {expiries.map((e, i) => (
-              <tr key={e} className="border-b border-paper-line last:border-b-0">
-                <th scope="row" className="sticky left-0 z-10 bg-paper-sheet px-4 py-2.5 text-left font-normal">
-                  <div className="text-[14px] font-medium text-ink">{fmtDay(e)}</div>
-                  <div className="text-[12px] text-ink-400">{fmtRelative(e, now)}</div>
-                </th>
-                {board.cells[i].map((cell, j) => {
-                  const k = board.strikes[j];
-                  const isSel = selected?.expiry === e && selected?.strike === k;
-                  return (
-                    <td key={k} className="p-1">
-                      <button
-                        type="button"
-                        onClick={() => onSelect?.(e, k)}
-                        disabled={!onSelect}
-                        aria-pressed={isSel}
-                        aria-label={`${fmtPct(cell.aprPct)} a year, ${fmtUsd0(k)} on ${fmtDay(e)}`}
-                        title={`${fmtUsd0(cell.premiumPerBtc)} per BTC · ${Math.round(cell.probAssigned * 100)}% model chance of assignment`}
-                        className={`num block w-full rounded-md px-2 py-2.5 text-right text-[14px] transition ${
-                          isSel
-                            ? "bg-ink font-medium text-paper"
-                            : "text-ink enabled:hover:outline enabled:hover:outline-1 enabled:hover:outline-ink-400"
-                        }`}
-                        style={isSel ? undefined : { background: shade(cell.aprPct) }}
-                      >
-                        {fmtPct(cell.aprPct)}
-                      </button>
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
+  if (!expiries.length || !board.strikes.length) return <div className="sheet p-6 text-ink-500">No prices are listed for this side right now.</div>;
+  return <div className="earn-board">
+    <div className="earn-desktop-board sheet"><div className="earn-board-scroll"><table>
+      <thead><tr><th scope="col">Expiry <span>08:00 UTC</span></th>{board.strikes.map(k => <th scope="col" key={k}><strong className="num">{fmtUsd0(k)}</strong><span>{fmtDistance(k, market.spot.usd)} from spot</span></th>)}</tr></thead>
+      <tbody>{expiries.map((e, i) => <tr key={e}><th scope="row"><strong>{fmtDay(e)}</strong><span>{fmtRelative(e, now)}</span></th>{board.strikes.map((k,j) => <td key={k}><button type="button" disabled={!onSelect} aria-pressed={selected?.expiry === e && selected?.strike === k} onClick={() => onSelect?.(e,k)} aria-label={`${fmtDay(e)}, ${side === "put" ? "buy" : "sell"} at ${fmtUsd0(k)}, ${size === undefined ? label(i,j)+" annual rate" : "estimated premium "+label(i,j)+" test USDC for "+size+" BTC"}`}><strong className="num">{size !== undefined && label(i,j) !== "—" ? "≈ " : ""}{label(i,j)}</strong>{size !== undefined && <span>USDC</span>}</button></td>)}</tr>)}</tbody>
+    </table></div></div>
+    <div className="earn-mobile-board">
+      <label className="label" htmlFor="earn-expiry">Choose expiry · 08:00 UTC</label>
+      <select id="earn-expiry" className="field" value={expiries[ei]} onChange={e => onExpiryChange?.(Number(e.target.value))}>{expiries.map(e => <option key={e} value={e}>{fmtDay(e)} · {fmtRelative(e,now)}</option>)}</select>
+      <div className="earn-mobile-labels"><span>{side === "put" ? "Buy BTC at" : "Sell BTC at"}</span><span>Est. premium · test USDC</span></div>
+      <div className="earn-strike-list">{board.strikes.map((k,j) => <button type="button" key={k} aria-pressed={selected?.strike === k} disabled={!onSelect} onClick={() => onSelect?.(expiries[ei],k)}><span><strong className="num">{fmtUsd0(k)}</strong><small>{fmtDistance(k,market.spot.usd)} from spot</small></span><span><strong className="num">{label(ei,j) !== "—" ? "≈ " : ""}{label(ei,j)}</strong><small>{selected?.strike === k ? "Selected" : "View outcomes →"}</small></span></button>)}</div>
     </div>
-  );
+  </div>;
 }

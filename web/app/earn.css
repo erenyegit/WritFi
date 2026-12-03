@@ -1,0 +1,130 @@
+/* Earn: one selection, one position preview. All colours follow the existing theme. */
+.earn-experience { padding-top:28px; }
+.earn-intro { display:flex; justify-content:space-between; align-items:center; gap:28px; }
+.earn-intro h1 { font-size:38px; letter-spacing:-1.5px; line-height:1.1; margin:9px 0; }
+.earn-intro p { color:rgb(var(--ink-500)); font-size:15px; max-width:660px; line-height:1.5; }
+.earn-spot { min-width:175px; border-left:1px solid rgb(var(--paper-line)); padding-left:24px; display:grid; gap:5px; }
+.earn-spot strong { font-size:24px; font-weight:500; letter-spacing:-1px; }
+.earn-spot>span:last-child { color:rgb(var(--ink-400)); font-size:12px; }
+.earn-directions { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:24px 0; max-width:748px; }
+.earn-directions button { position:relative; padding:14px 18px; border:1px solid rgb(var(--paper-rule)); border-radius:8px; text-align:left; background:rgb(var(--paper-sheet)); transition:background .15s,border-color .15s; }
+.earn-directions button[aria-pressed=true] { border-color:rgb(var(--brand)); background:rgb(var(--brand-50)); box-shadow:inset 3px 0 rgb(var(--brand)); }
+.earn-direction-title { display:block; font-size:18px; font-weight:500; color:rgb(var(--ink)); }
+.earn-directions button>span+span { display:block; font-size:12px; color:rgb(var(--ink-500)); margin-top:3px; }
+.earn-directions b { position:absolute; right:14px; top:18px; font-size:10px; font-weight:500; color:rgb(var(--ink-400)); }
+.earn-directions button[aria-pressed=true] b { color:rgb(var(--brand)); }
+.earn-workspace { display:grid; grid-template-columns:minmax(0,1fr) 390px; gap:28px; align-items:start; }
+.earn-market,.earn-ticket-anchor { min-width:0; }
+.earn-ticket-anchor { scroll-margin-top:80px; }
+.earn-board-heading { display:flex; gap:12px; justify-content:space-between; align-items:flex-end; }
+.earn-board-heading h2 { font-size:23px; letter-spacing:-.6px; font-weight:500; margin-top:7px; }
+.earn-test-label { font-size:10px; color:rgb(var(--ink-400)); text-align:right; max-width:140px; }
+.earn-board-caption { color:rgb(var(--ink-500)); font-size:13px; line-height:1.5; margin:9px 0 18px; }
+.earn-board-caption strong { color:rgb(var(--ink)); font-weight:500; }
+.earn-board-scroll { overflow-x:auto; }
+.earn-desktop-board { overflow:hidden; }
+.earn-desktop-board table { border-collapse:collapse; width:100%; min-width:580px; table-layout:fixed; }
+.earn-desktop-board th { background:rgb(var(--paper-sunk)); font-size:12px; font-weight:400; text-align:right; padding:14px 8px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-desktop-board th:first-child { width:112px; text-align:left; padding-left:16px; }
+.earn-desktop-board th strong { display:block; font-size:13px; font-weight:500; }
+.earn-desktop-board th span { display:block; font-size:10px; color:rgb(var(--ink-400)); margin-top:4px; }
+.earn-desktop-board tbody th { background:rgb(var(--paper-sheet)); font-size:12px; }
+.earn-desktop-board tbody td { padding:4px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-desktop-board tr:last-child>* { border-bottom:0; }
+.earn-desktop-board td button { display:grid; gap:4px; text-align:right; width:100%; padding:11px 8px; border-radius:5px; border:1px solid transparent; }
+.earn-desktop-board td button strong { font-size:14px; font-weight:500; white-space:nowrap; }
+.earn-desktop-board td button span { font-size:9px; letter-spacing:.3px; color:rgb(var(--ink-400)); }
+.earn-desktop-board td button[aria-pressed=true] { background:rgb(var(--brand-50)); border-color:rgb(var(--brand)); color:rgb(var(--brand)); }
+.earn-desktop-board td button:hover { background:rgb(var(--paper-tint)); }
+.earn-mobile-board { display:none; }
+.earn-explainer { margin-top:22px; border-top:1px solid rgb(var(--paper-line)); padding-top:18px; max-width:620px; }
+.earn-explainer>p { font-size:15px; line-height:1.6; margin:9px 0; color:rgb(var(--ink-700)); }
+.earn-explainer>span:last-of-type { display:block; font-size:12px; color:rgb(var(--ink-500)); }
+.earn-explainer details { font-size:12px; color:rgb(var(--ink-500)); margin-top:15px; }
+.earn-explainer details p { margin-top:10px; line-height:1.65; }
+.earn-notice { background:rgb(var(--paper-sunk)); border:1px solid rgb(var(--paper-line)); padding:12px 16px; margin:12px 0; font-size:13px; color:rgb(var(--ink-700)); border-radius:6px; }
+.earn-ticket { border-top:3px solid rgb(var(--brand)); overflow:hidden; }
+.earn-ticket-heading { padding:15px 18px 12px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-ticket-heading h2 { font-size:20px; margin-top:6px; }
+.earn-ticket-heading p { font-size:11px; }
+.earn-size-section { padding:12px 18px 10px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-size-section .field { height:38px; font-size:18px; }
+.earn-size-section .chip { font-size:11px; min-height:25px; padding:3px 10px; }
+.earn-size-section>p { font-size:11px; line-height:1.4; margin-top:5px; }
+.earn-money-section { padding:14px 18px 10px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-money-pair { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-bottom:8px; }
+.earn-money-pair>div+div { padding-left:14px; border-left:1px solid rgb(var(--paper-line)); }
+.earn-money-pair .label { font-size:10px; letter-spacing:.02em; text-transform:none; }
+.earn-money-value { display:block; margin:5px 0 3px; font-size:26px; line-height:1.2; font-weight:500; letter-spacing:-1px; overflow-wrap:anywhere; }
+.earn-money-pair>div+div .earn-money-value { color:rgb(var(--brand)); }
+.earn-money-unit { display:block; color:rgb(var(--ink-500)); font-size:10px; }
+.earn-pricing-details { font-size:11px; margin-top:8px; color:rgb(var(--ink-500)); }
+.earn-outcomes { padding:13px 18px; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-outcomes>.label { font-size:10px; }
+.earn-outcomes ul { margin-top:10px; }
+.earn-outcomes li { font-size:13px; line-height:1.45; }
+.earn-outcomes li div>div:first-child { font-size:11px; }
+.earn-outcomes>p { font-size:11px; margin-top:10px; color:rgb(var(--brand)); }
+.earn-ticket-action { padding:12px 18px 15px; }
+.earn-ticket-action>.btn-primary { height:42px; }
+.earn-capacity { margin-top:10px; padding:12px; background:rgb(var(--brand-50)); border:1px solid rgb(var(--brand)/.3); border-radius:5px; font-size:12px; line-height:1.5; color:rgb(var(--ink-700)); }
+.earn-capacity button { margin-top:8px; padding:6px 10px; border:1px solid rgb(var(--brand)); border-radius:4px; color:rgb(var(--brand)); font-weight:500; }
+@media(min-width:1100px) { .earn-ticket-anchor { margin-top:-102px; } .earn-directions { margin-right:418px; max-width:none; } }
+@media(max-width:1099px) { .earn-workspace { grid-template-columns:minmax(0,1fr) 360px; gap:22px; } .earn-directions { max-width:none; } .earn-directions b { display:none; } }
+@media(max-width:767px) {
+  .earn-experience { padding-top:24px; }
+  .earn-intro { display:block; }
+  .earn-intro h1 { font-size:31px; letter-spacing:-1px; }
+  .earn-intro p { font-size:14px; line-height:1.55; }
+  .earn-spot { display:flex; gap:8px; align-items:baseline; border:0; padding:0; margin-top:16px; min-width:0; }
+  .earn-spot strong { font-size:17px; letter-spacing:-.5px; }
+  .earn-spot>span:last-child { font-size:10px; margin-left:auto; }
+  .earn-spot .label { font-size:10px; }
+  .earn-directions { margin:20px 0 24px; gap:10px; }
+  .earn-directions button { padding:12px; min-width:0; }
+  .earn-direction-title { font-size:16px; }
+  .earn-directions button>span+span { font-size:10px; line-height:1.4; margin-top:5px; }
+  .earn-workspace { display:flex; flex-direction:column; gap:24px; }
+  .earn-market,.earn-ticket-anchor { width:100%; }
+  .earn-board-heading h2 { font-size:21px; }
+  .earn-board-heading .label { font-size:10px; }
+  .earn-board-caption { font-size:12px; margin-bottom:15px; }
+  .earn-desktop-board { display:none; }
+  .earn-mobile-board { display:block; }
+  .earn-mobile-board select { margin-top:7px; height:44px; font-size:14px; }
+  .earn-mobile-labels { display:flex; justify-content:space-between; font-size:10px; color:rgb(var(--ink-400)); padding:14px 0 7px; }
+  .earn-strike-list { border:1px solid rgb(var(--paper-line)); border-radius:8px; overflow:hidden; background:rgb(var(--paper-sheet)); }
+  .earn-strike-list button { display:flex; align-items:center; justify-content:space-between; text-align:left; padding:12px 14px; width:100%; border-bottom:1px solid rgb(var(--paper-line)); min-height:65px; }
+  .earn-strike-list button:last-child { border-bottom:0; }
+  .earn-strike-list button[aria-pressed=true] { background:rgb(var(--brand-50)); box-shadow:inset 3px 0 rgb(var(--brand)); }
+  .earn-strike-list button>span:last-child { text-align:right; }
+  .earn-strike-list strong { display:block; font-size:16px; font-weight:500; }
+  .earn-strike-list small { display:block; font-size:10px; color:rgb(var(--ink-400)); margin-top:4px; }
+  .earn-strike-list button[aria-pressed=true]>span:last-child { color:rgb(var(--brand)); }
+  .earn-explainer { margin-top:28px; }
+  .earn-ticket-anchor { margin-top:0; }
+  .earn-money-value { font-size:27px; }
+}
+
+/* Keep all three decisions in the first desktop screen. */
+.earn-ticket-heading { padding:11px 18px 10px; }
+.earn-ticket-heading h2 { margin-top:4px; line-height:1.2; font-size:19px; }
+.earn-ticket-heading p { margin-top:3px; font-size:10px; }
+.earn-ticket-heading .label { font-size:10px; }
+.earn-size-controls { display:grid; grid-template-columns:minmax(105px,1fr) auto; gap:7px; align-items:center; margin-top:6px; }
+.earn-size-presets { max-width:185px; gap:3px; }
+.earn-size-section .chip { padding:3px 6px; font-size:10px; min-height:24px; }
+.earn-size-section .field { font-size:16px; padding-left:10px; padding-right:40px; }
+.earn-size-controls .pointer-events-none { font-size:11px; right:10px; }
+.earn-size-section .label { font-size:10px; }
+.earn-money-section { padding:12px 18px 10px; }
+.earn-quote-status[data-connected=false] { display:none; }
+.earn-pricing-details { padding:9px 18px; margin:0; border-bottom:1px solid rgb(var(--paper-line)); }
+.earn-outcomes>p { font-weight:500; }
+
+@media(min-width:768px) {
+  .earn-experience { padding-top:24px; }
+  .earn-directions { margin-block:20px; }
+  .earn-ticket-heading { padding-block:9px; }
+  .earn-ticket-action { padding-block:10px 12px; }
+}

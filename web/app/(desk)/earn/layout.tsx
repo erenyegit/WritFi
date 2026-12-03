@@ -5,7 +5,7 @@ import { deskLocked } from "@/lib/beta";
 
 export const metadata: Metadata = {
   title: "Earn",
-  description: "Pick a price and a Friday, see the rate for every strike, and get paid the moment you sign.",
+  description: "Choose your BTC amount, price and expiry. Preview your collateral, upfront premium and both settlement outcomes before connecting a wallet.",
 };
 
 export default function EarnLayout({ children }: { children: React.ReactNode }) {
