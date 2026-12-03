@@ -11,9 +11,9 @@ const linkClass = "text-[14px] text-ink-500 transition hover:text-ink";
 
 export function Footer({ homeHref, soon = false }: { homeHref: string; soon?: boolean }) {
   const product = [
-    { href: "/earn", label: "Earn", soon },
+    { href: homeHref === "/early" ? "/earn" : "/", label: "Earn", soon },
     { href: "/positions", label: "Portfolio", soon },
-    { href: "/early", label: "Early access", soon: false },
+    { href: "/early", label: "Writ Points", soon: false },
     ...(homeHref === "/" ? [{ href: "/#how", label: "How it works", soon: false }] : []),
   ];
 
@@ -88,6 +88,7 @@ export function Footer({ homeHref, soon = false }: { homeHref: string; soon?: bo
           <span>© {new Date().getFullYear()} Writ Fi</span>
           <span>GIWA Sepolia testnet · Unaudited · Not investment advice</span>
         </div>
+        <p className="border-t border-paper-line py-4 text-[12px] text-ink-400">Selected for GASOK Phase 3 · GIWA incubation program</p>
       </div>
     </footer>
   );

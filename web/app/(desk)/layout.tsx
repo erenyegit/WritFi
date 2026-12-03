@@ -3,7 +3,6 @@ import type { Metadata } from "next";
 import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
 import { Backdrop } from "@/components/motion/Backdrop";
-import { PhaseBand } from "@/components/PhaseBand";
 import { deskLocked } from "@/lib/beta";
 
 import { Providers } from "./providers";
@@ -25,7 +24,6 @@ export default function DeskLayout({ children }: { children: React.ReactNode }) 
       <div className="relative isolate flex min-h-screen flex-col">
         <Backdrop />
         <Header homeHref={homeHref} soon={comingSoon} />
-        <PhaseBand />
         <main className="mx-auto w-full max-w-page flex-1 px-5 pb-24 sm:px-8">{children}</main>
         <Footer homeHref={homeHref} soon={comingSoon} />
       </div>

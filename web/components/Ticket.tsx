@@ -26,6 +26,7 @@ import {
 } from "@/lib/format";
 import { txLine, useTx, useWallet } from "@/lib/hooks";
 import { needsFreshQuote } from "@/lib/quoteTiming";
+import { earnAmounts, estimatedPremium, floorEarnLot, makerEarnCapacity, quoteMatchesSelection, validEarnSize } from "@/lib/earnSelection";
 
 import type { Side } from "./RateBoard";
 
@@ -34,10 +35,8 @@ const LOT = 0.0001;
 /** A re-quote this much worse than what was on screen needs a second look. */
 const DRIFT = 0.005;
 
-const floorLot = (v: number) => Math.floor(v / LOT + 1e-9) * LOT;
+const floorLot = floorEarnLot;
 const ceilLot = (v: number) => Math.ceil(v / LOT - 1e-9) * LOT;
-const toSats = (btc: number) => BigInt(Math.round(btc * 1e8));
-const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
 
 export function Ticket({
   market,
@@ -47,6 +46,8 @@ export function Ticket({
   now,
   initialSize = "0.01",
   maxSize = Infinity,
+  size: controlledSize,
+  onSizeChange,
 }: {
   market: Market;
   side: Side;
@@ -57,6 +58,8 @@ export function Ticket({
   initialSize?: string;
   /** The most this ticket takes, in BTC, below the maker's and the wallet's limits. */
   maxSize?: number;
+  size?: string;
+  onSizeChange?: (size: string) => void;
 }) {
   const isPut = side === "put";
   const token = isPut ? "USDC" : "BTC";
@@ -66,18 +69,18 @@ export function Ticket({
   const { switchChain } = useSwitchChain();
 
   // ---------------------------------------------------------------- size
-  const [size, setSize] = useState(initialSize);
+  const [localSize, setLocalSize] = useState(initialSize);
+  const size = controlledSize ?? localSize;
+  const setSize = (value: string) => onSizeChange ? onSizeChange(value) : setLocalSize(value);
   const qty = Number(size);
-  const qtyValid = Number.isFinite(qty) && qty > 0 && Math.abs(qty / LOT - Math.round(qty / LOT)) < 1e-6;
+  const qtyValid = validEarnSize(size);
 
   const limits = market.limits;
+  const ei = market.expiries.indexOf(expiry);
+  const si = market[side].strikes.indexOf(strike);
+  const cell = ei >= 0 && si >= 0 ? market[side].cells[ei]?.[si] : null;
   const minQty = limits ? Math.max(LOT, ceilLot(limits.minNotionalUsdc / strike)) : LOT;
-  const makerMax = market.maker
-    ? isPut
-      ? market.maker.putCapacityBtc
-      : // The maker reserves the strike in cash and also pays the premium from it.
-        market.maker.callCapacityUsdc / (strike * 1.05)
-    : Infinity;
+  const makerMax = makerEarnCapacity(isPut, strike, cell?.premiumPerBtc, market.maker);
   const walletMax = isPut
     ? wallet.usdc !== undefined
       ? Number(wallet.usdc) / 1e6 / strike
@@ -86,9 +89,10 @@ export function Ticket({
       ? Number(wallet.btc) / 1e8
       : Infinity;
   const notionalMax = limits ? limits.maxNotionalUsdc / strike : Infinity;
-  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize));
-
-  const makerRoom = floorLot(Math.min(makerMax, notionalMax));
+  const globalRoom = limits ? Math.max(0, limits.maxTotalNotionalUsdc - limits.openNotionalUsdc) / strike : Infinity;
+  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize, globalRoom));
+  const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
+  const availableRoom = floorLot(Math.min(makerRoom, maxSize));
   const sizeProblem = makerRoom < minQty
     ? `The maker has no room for ${isPut ? "puts" : "calls"} at this price right now. Try the other side or check back soon.`
     : !qtyValid
@@ -104,18 +108,15 @@ export function Ticket({
           : null;
 
   // ---------------------------------------------------------------- amounts
-  const qtySats = qtyValid ? toSats(qty) : 0n;
-  const strike8 = BigInt(strike) * 100_000_000n;
+  const amounts = earnAmounts(strike, size);
+  const qtySats = amounts?.sats ?? 0n;
   /** USDC (1e6) for a put, BTC (1e8) for a covered call. Mirrors the contract. */
-  const collateral = isPut ? ceilDiv(strike8 * qtySats, 10n ** 10n) : qtySats;
-  const notionalUsdc = ceilDiv(strike8 * qtySats, 10n ** 10n);
-
-  const ei = market.expiries.indexOf(expiry);
-  const si = market[side].strikes.indexOf(strike);
-  const cell = ei >= 0 && si >= 0 ? market[side].cells[ei][si] : null;
+  const collateral = isPut ? amounts?.notional ?? 0n : qtySats;
+  const notionalUsdc = amounts?.notional ?? 0n;
 
   // ---------------------------------------------------------------- quote
-  const [quote, setQuote] = useState<SignedQuote | null>(null);
+  const [rawQuote, setQuote] = useState<SignedQuote | null>(null);
+  const quote = rawQuote && quoteMatchesSelection(rawQuote.quote, { writer: wallet.address, isPut, strike, size, expiry }) ? rawQuote : null;
   const [quoteError, setQuoteError] = useState<string | null>(null);
   /** Set when the beta refused the wallet itself; the fix is on Early access. */
   const [signInNeeded, setSignInNeeded] = useState(false);
@@ -137,6 +138,7 @@ export function Ticket({
    */
   const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean } | null>(null);
   const requestId = useRef(0);
+  const completedFor = useRef<string | null>(null);
   /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
   const quotedAt = useRef(0);
 
@@ -150,6 +152,9 @@ export function Ticket({
     try {
       const q = await getQuote({ writer: wallet.address, isPut, strike, qty, expiry });
       if (id !== requestId.current) return null;
+      if (!quoteMatchesSelection(q.quote, {writer: wallet.address, isPut, strike, size, expiry})) {
+        throw new Error("The maker quote does not match this selection. Please request a fresh quote.");
+      }
       quotedAt.current = Math.floor(Date.now() / 1000);
       setQuote(q);
       setQuoteError(null);
@@ -170,13 +175,18 @@ export function Ticket({
 
   // A new question gets a new quote, a moment after the last keystroke.
   useEffect(() => {
+    ++requestId.current;
     setQuote(null);
+    setQuoting(false);
     setQuoteError(null);
     setDrift(null);
-    if (stage !== "done") setStage("edit");
+    if (stage !== "done" || completedFor.current !== key) {
+      setStage("edit");
+      if (completedFor.current !== key) { setOpened(null); setEarned(null); }
+    }
     if (!canQuote) return;
     const t = setTimeout(fetchQuote, 350);
-    return () => clearTimeout(t);
+    return () => { clearTimeout(t); ++requestId.current; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, canQuote]);
 
@@ -276,6 +286,7 @@ export function Ticket({
         // not ours
       }
     }
+    completedFor.current = key;
     setOpened({ id, hash: receipt.transactionHash, premium: BigInt(w.premium) });
     setStage("done");
     wallet.refetch();
@@ -299,6 +310,7 @@ export function Ticket({
   const namedConnectors = connectors.filter((c) => c.id !== "injected");
   const cta = ((): { label: string; onClick?: () => void; href?: string; to?: string; disabled?: boolean } => {
     if (limits?.paused) return { label: "New positions are paused", disabled: true };
+    if (!wallet.isConnected && sizeProblem) return { label: "Adjust the size to continue", disabled: true };
     if (!wallet.isConnected) {
       return {
         label: connecting ? "Connecting…" : "Connect a wallet",
@@ -330,14 +342,14 @@ export function Ticket({
   })();
 
   // ---------------------------------------------------------------- render
-  const premium = quote ? BigInt(quote.quote.premium) : cell && qtyValid ? BigInt(Math.floor(cell.premiumPerBtc * qty * 1e6)) : null;
+  const premium = quote ? BigInt(quote.quote.premium) : cell ? estimatedPremium(cell.premiumPerBtc, size) : null;
   const firm = !!quote;
   const apr = quote ? quote.meta.aprPct : cell?.aprPct;
   const prob = quote ? quote.meta.probAssigned : cell?.probAssigned;
   const premiumPerBtc = premium !== null && qtyValid ? Number(premium) / 1e6 / qty : null;
   const effective = premiumPerBtc === null ? null : isPut ? strike - premiumPerBtc : strike + premiumPerBtc;
 
-  if (stage === "done" && opened) {
+  if (stage === "done" && opened && completedFor.current === key) {
     return (
       <div className="sheet p-6">
         <div className="label">Position opened{opened.id !== null ? ` · #${opened.id}` : ""}</div>
@@ -399,10 +411,10 @@ export function Ticket({
   }
 
   return (
-    <div className="sheet">
+    <div className="sheet earn-ticket" data-testid="earn-ticket">
       {/* ------------------------------------------------ the question */}
-      <div className="border-b border-paper-line px-5 pb-4 pt-5">
-        <div className="label">{isPut ? "Cash-secured put" : "Covered call"}</div>
+      <div className="earn-ticket-heading">
+        <div className="label">02 / Your position · {isPut ? "Buy lower" : "Sell higher"}</div>
         <h2 className="display mt-2 text-[22px] leading-snug">
           {isPut ? "Buy" : "Sell"} BTC at {fmtUsd0(strike)} on {fmtDay(expiry)}
         </h2>
@@ -412,10 +424,10 @@ export function Ticket({
       </div>
 
       {/* ------------------------------------------------ size */}
-      <div className="border-b border-paper-line px-5 py-4">
+      <div className="earn-size-section">
         <div className="flex items-baseline justify-between">
           <label htmlFor="size" className="label">
-            Size
+            Your amount
           </label>
           {wallet.isConnected && balance !== undefined && (
             <span className="text-[12.5px] text-ink-400">
@@ -423,7 +435,7 @@ export function Ticket({
             </span>
           )}
         </div>
-        <div className="relative mt-2">
+        <div className="earn-size-controls"><div className="relative">
           <input
             id="size"
             className="field pr-14"
@@ -437,7 +449,7 @@ export function Ticket({
             BTC
           </span>
         </div>
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="earn-size-presets flex flex-wrap gap-1.5">
           {SIZES.filter((s) => Number(s) <= maxSize + 1e-12).map((s) => (
             <button
               key={s}
@@ -458,22 +470,23 @@ export function Ticket({
               Max
             </button>
           )}
-        </div>
-        <p className={`mt-2 text-[13px] ${sizeProblem && size !== "" ? "text-bad" : "text-ink-500"}`}>
-          {sizeProblem && size !== ""
-            ? sizeProblem
-            : qtyValid
-              ? isPut
-                ? `Locks ${fmtUsdcAmount(collateral)} USDC until the fixing.`
-                : `Locks ${fmtBtc(qty)} BTC until the fixing.`
-              : " "}
-        </p>
+        </div></div>
+        {sizeProblem && size !== "" && <p className="mt-2 text-[12px] text-bad" role="status">{sizeProblem}</p>}
+        {market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty && (
+          <div className="earn-capacity" role="status" data-testid="earn-capacity">
+            <p>Your {fmtBtc(qty)} BTC is unchanged. Available capacity is approximately {fmtBtc(availableRoom)} BTC right now.</p>
+            <button type="button" disabled={stage !== "edit" || tx.busy} onClick={() => setSize(availableRoom.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""))}>Use {fmtBtc(availableRoom)} BTC</button>
+          </div>
+        )}
       </div>
 
       {/* ------------------------------------------------ what you get now */}
-      <div className="border-b border-paper-line px-5 py-5">
-        <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-          <span className="label">Paid to you when you sign</span>
+      <div className="earn-money-section">
+        <div className="earn-money-pair">
+          <div><span className="label">You lock until expiry</span><strong className="earn-money-value num" data-testid="earn-collateral">{qtyValid ? isPut ? fmtUsdcAmount(collateral) : fmtBtc(qty) : "—"}</strong><span className="earn-money-unit">test {token}</span></div>
+          <div><span className="label">{firm ? "Signed maker premium" : "Est. premium today"}</span><strong className="earn-money-value num" data-testid="earn-premium">{premium === null ? "—" : `${firm ? "" : "≈ "}${fmtPremium(premium)}`}</strong><span className="earn-money-unit">test USDC · paid upfront</span></div>
+        </div>
+        <div className="earn-quote-status flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1" data-connected={wallet.isConnected}>
           <span className="text-[12px] text-ink-400">
             {firm
               ? `Best of ${quote?.competingBids ?? 1} maker${(quote?.competingBids ?? 1) === 1 ? "" : "s"}`
@@ -484,28 +497,7 @@ export function Ticket({
                 : "Indicative, connect for a firm price"}
           </span>
         </div>
-        <div className="mt-2 flex items-baseline gap-2">
-          <span className={`display text-[40px] leading-none ${firm ? "" : "text-ink-400"}`}>
-            {premium === null ? "—" : fmtPremium(premium)}
-          </span>
-          <span className="font-mono text-[14px] text-ink-500">USDC</span>
-        </div>
-        <dl className="mt-4 grid grid-cols-2 gap-x-4 gap-y-2 text-[13.5px]">
-          {/* Annualized, minutes to a fixing read as hundreds of percent: true, and not a rate anyone earns. */}
-          {isGridExpiry(expiry) && (
-            <>
-              <dt className="text-ink-500">Annual rate</dt>
-              <dd className="num text-right text-ink">{apr === undefined ? "—" : fmtPct(apr)}</dd>
-            </>
-          )}
-          <dt className="text-ink-500">{isPut ? "Your buy price, net" : "Your sell price, net"}</dt>
-          <dd className="num text-right text-ink">{effective === null ? "—" : fmtUsd(effective)}</dd>
-          <dt className="text-ink-500">Chance of assignment</dt>
-          <dd className="num text-right text-ink">
-            {prob === undefined ? "—" : `${Math.round(prob * 100)}%`}
-            <span className="ml-1 font-sans text-[11.5px] text-ink-400">model</span>
-          </dd>
-        </dl>
+
         {firm && stage === "edit" && (
           <div className="mt-4">
             <div className="h-[2px] w-full bg-paper-line">
@@ -538,7 +530,7 @@ export function Ticket({
       </div>
 
       {/* ------------------------------------------------ at expiry */}
-      <div className="border-b border-paper-line px-5 py-5">
+      <div className="earn-outcomes" data-testid="earn-outcomes">
         <div className="label">
           At the fixing, {fmtTimeUtc(expiry)} on {fmtDay(expiry)}
         </div>
@@ -547,22 +539,38 @@ export function Ticket({
             when={isPut ? `BTC at or above ${fmtUsd0(strike)}` : `BTC at or below ${fmtUsd0(strike)}`}
             then={
               isPut
-                ? `Your ${qtyValid ? fmtUsdcAmount(collateral) : "—"} USDC comes back.`
-                : `Your ${qtyValid ? fmtBtc(qty) : "—"} BTC comes back.`
+                ? `${qtyValid ? fmtUsdcAmount(collateral) : "—"} test USDC returns to your wallet.`
+                : `${qtyValid ? fmtBtc(qty) : "—"} test BTC returns to your wallet.`
             }
           />
           <Outcome
             when={isPut ? `BTC below ${fmtUsd0(strike)}` : `BTC above ${fmtUsd0(strike)}`}
             then={
               isPut
-                ? `You buy ${qtyValid ? fmtBtc(qty) : "—"} BTC at ${fmtUsd0(strike)}. Your USDC pays for it and the BTC arrives in your wallet.`
-                : `You sell ${qtyValid ? fmtBtc(qty) : "—"} BTC at ${fmtUsd0(strike)} and receive ${qtyValid ? fmtUsdcAmount(notionalUsdc) : "—"} USDC.`
+                ? `${qtyValid ? fmtBtc(qty) : "—"} test BTC arrives in your wallet. Your locked USDC buys it at ${fmtUsd0(strike)}.`
+                : `${qtyValid ? fmtUsdcAmount(notionalUsdc) : "—"} test USDC arrives in your wallet. Your locked BTC is sold at ${fmtUsd0(strike)}.`
             }
           />
         </ul>
         <p className="mt-3 text-[13px] text-ink-500">Either way, the premium is yours to keep.</p>
       </div>
 
+        <details className="earn-pricing-details"><summary>Pricing details · annual rate & model</summary><dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 text-[13.5px]">
+          {/* Annualized, minutes to a fixing read as hundreds of percent: true, and not a rate anyone earns. */}
+          {isGridExpiry(expiry) && (
+            <>
+              <dt className="text-ink-500">Annual rate</dt>
+              <dd className="num text-right text-ink">{apr === undefined ? "—" : fmtPct(apr)}</dd>
+            </>
+          )}
+          <dt className="text-ink-500">{isPut ? "Your buy price, net" : "Your sell price, net"}</dt>
+          <dd className="num text-right text-ink">{effective === null ? "—" : fmtUsd(effective)}</dd>
+          <dt className="text-ink-500">Chance of assignment</dt>
+          <dd className="num text-right text-ink">
+            {prob === undefined ? "—" : `${Math.round(prob * 100)}%`}
+            <span className="ml-1 font-sans text-[11.5px] text-ink-400">model</span>
+          </dd>
+        </dl></details>
       {/* ------------------------------------------------ review */}
       {stage === "review" && quote && (
         <div className="border-b border-paper-line bg-paper-sunk px-5 py-5">
@@ -582,7 +590,7 @@ export function Ticket({
       )}
 
       {/* ------------------------------------------------ action */}
-      <div className="px-5 py-5">
+      <div className="earn-ticket-action">
         {drift && (
           <p className="mb-3 text-[13.5px] text-warn">
             The price moved from {fmtUsdcPair(drift.from, drift.to)[0]} to {fmtUsdcPair(drift.from, drift.to)[1]} USDC while you were
