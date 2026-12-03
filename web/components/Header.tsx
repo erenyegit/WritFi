@@ -71,6 +71,7 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
           {!soon && <TestFunds className="hidden sm:inline-flex" />}
           {/* Pre-launch, connecting is only for early access sign-in, which works on any chain. */}
           <WalletButton
+            listenForRequests
             requireGiwa={!soon}
             connectClassName="btn btn-sm border border-ink/80 bg-transparent text-ink hover:bg-ink hover:text-paper"
           />

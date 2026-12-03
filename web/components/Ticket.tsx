@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { decodeEventLog, erc20Abi } from "viem";
-import { useConnect, useSwitchChain } from "wagmi";
+import { useSwitchChain } from "wagmi";
 
 import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
@@ -27,6 +27,7 @@ import {
 import { txLine, useTx, useWallet } from "@/lib/hooks";
 import { needsFreshQuote } from "@/lib/quoteTiming";
 import { earnAmounts, estimatedPremium, floorEarnLot, makerEarnCapacity, quoteMatchesSelection, validEarnSize } from "@/lib/earnSelection";
+import { requestWalletConnect } from "@/lib/walletLinks";
 
 import type { Side } from "./RateBoard";
 
@@ -65,7 +66,6 @@ export function Ticket({
   const token = isPut ? "USDC" : "BTC";
   const wallet = useWallet();
   const tx = useTx();
-  const { connect, connectors, isPending: connecting } = useConnect();
   const { switchChain } = useSwitchChain();
 
   // ---------------------------------------------------------------- size
@@ -93,6 +93,7 @@ export function Ticket({
   const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize, globalRoom));
   const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
   const availableRoom = floorLot(Math.min(makerRoom, maxSize));
+  const suggestSize = !!market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty;
   const sizeProblem = makerRoom < minQty
     ? `The maker has no room for ${isPut ? "puts" : "calls"} at this price right now. Try the other side or check back soon.`
     : !qtyValid
@@ -307,17 +308,13 @@ export function Ticket({
   };
 
   // ---------------------------------------------------------------- CTA
-  const namedConnectors = connectors.filter((c) => c.id !== "injected");
   const cta = ((): { label: string; onClick?: () => void; href?: string; to?: string; disabled?: boolean } => {
     if (limits?.paused) return { label: "New positions are paused", disabled: true };
     if (!wallet.isConnected && sizeProblem) return { label: "Adjust the size to continue", disabled: true };
     if (!wallet.isConnected) {
       return {
-        label: connecting ? "Connecting…" : "Connect a wallet",
-        onClick: () => {
-          const c = namedConnectors[0] ?? connectors[0];
-          if (c) connect({ connector: c, chainId: giwaSepolia.id });
-        },
+        label: "Connect a wallet",
+        onClick: requestWalletConnect,
       };
     }
     if (wallet.wrongChain) return { label: "Switch to GIWA Sepolia", onClick: () => switchChain({ chainId: giwaSepolia.id }) };
@@ -471,8 +468,8 @@ export function Ticket({
             </button>
           )}
         </div></div>
-        {sizeProblem && size !== "" && <p className="mt-2 text-[12px] text-bad" role="status">{sizeProblem}</p>}
-        {market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty && (
+        {!suggestSize && sizeProblem && size !== "" && <p className="mt-2 text-[12px] text-bad" role="status">{sizeProblem}</p>}
+        {suggestSize && (
           <div className="earn-capacity" role="status" data-testid="earn-capacity">
             <p>Your {fmtBtc(qty)} BTC is unchanged. Available capacity is approximately {fmtBtc(availableRoom)} BTC right now.</p>
             <button type="button" disabled={stage !== "edit" || tx.busy} onClick={() => setSize(availableRoom.toFixed(4).replace(/0+$/, "").replace(/\.$/, ""))}>Use {fmtBtc(availableRoom)} BTC</button>

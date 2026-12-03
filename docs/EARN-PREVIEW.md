@@ -39,9 +39,33 @@ and write APIs; capacity changes affect only that local fixture. It is not
 live pricing or proof of a wallet transaction. Production APIs are unchanged.
 Generated screenshots and the proxy stay outside the repository.
 
-Validation: 77 web tests (76 pass, one existing real-Postgres test skipped),
+Validation: 83 web tests (82 pass, one existing real-Postgres test skipped),
 including six amount/selection/capacity tests. TypeScript passes. Browser
 checks cover both directions, size-preserving capacity updates, explicit
 suggestion selection and `/earn` share-link reloads. The production Next build passes in a clean source copy without local env
 files (single worker, webpack cache off; standalone packaging omitted for
 local disk usage). This preview has not changed live `writ.fi`.
+
+
+## Wallet handoff follow-up
+
+The ticket delegates Connect to the header's existing WalletButton. The
+no-extension panel therefore opens visibly without duplicating wallet UI or
+placing a popover inside the clipped ticket. Its provider detection, network
+handling and pending state remain owned by the same header instance.
+
+Copy and app links carry the entire current URL, including selected side,
+expiry, strike, quantity, other query parameters and fragment. A validated kept
+invite is added as `ref`; an earlier invite keeps precedence. Earn captures
+incoming invite parameters using the existing referral hook, so subsequent
+navigation to Writ Points retains attribution. Links refresh on Earn selection,
+history and fragment changes; copying reads the current URL again.
+
+Acceptance on the production-built local preview without an extension:
+- Ticket Connect opened the visible no-wallet panel.
+- Copy link was read back from the clipboard and opened in another tab.
+- Call, 18 Dec, $55,000 and 0.0037 BTC were restored, including `#how` and ref.
+- A later referral URL did not replace the previously kept invite.
+- An excessive size showed one capacity status message and its use-size action.
+- All five wallet-app URL wrappers passed complete-destination round-trip tests.
+Actual installed wallet-app navigation is not claimed by these tests.
