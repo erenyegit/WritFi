@@ -10,20 +10,28 @@
  * Positions sharing an expiry settle in one settleMany call against one update.
  */
 
-import { createWalletClient, encodeAbiParameters, http } from "viem";
+import { createPublicClient, createWalletClient, encodeAbiParameters, encodeFunctionData } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { coreAbi, PositionState } from "../abi";
 import { giwaSepolia } from "../chain";
-import { publicClient, rpcFetchOptions } from "./client";
+import { rpcFetchOptions } from "./client";
 import { deskConfig, resolveKeeperKey } from "./config";
 import { fetchSettlementUpdate } from "./hermes";
+import { errorLine, rpcTransport, rpcUrls, sendSigned } from "./rpcFallback";
 
 /** Pyth publishes the expiry tick within a second or two; allow a little more. */
 const GRACE_SEC = 60;
 const PAGE = 200n;
 /** Keeps a single settleMany comfortably inside a block. */
 const BATCH = 40;
+
+/** The keeper's endpoints: RPC_URL, then a fallback for when it refuses (rpcFallback.ts). */
+const rpcEndpoints = rpcUrls(deskConfig.rpcUrl, process.env.RPC_FALLBACK_URL);
+const keeperClient = createPublicClient({
+  chain: giwaSepolia,
+  transport: rpcTransport(rpcEndpoints, { timeout: 8_000, fetchOptions: rpcFetchOptions }),
+});
 
 export interface DueGroup {
   expiry: number;
@@ -65,7 +73,7 @@ export const keeperLastRun = () => lastRun;
 
 /** Every open position whose expiry is at least GRACE_SEC in the past, by expiry. */
 export async function findDue(now = Math.floor(Date.now() / 1000)): Promise<{ scanned: number; groups: DueGroup[] }> {
-  const next = await publicClient.readContract({
+  const next = await keeperClient.readContract({
     abi: coreAbi,
     address: deskConfig.coreAddress,
     functionName: "nextPositionId",
@@ -74,7 +82,7 @@ export async function findDue(now = Math.floor(Date.now() / 1000)): Promise<{ sc
   const byExpiry = new Map<number, bigint[]>();
   let scanned = 0;
   for (let from = 1n; from < next; from += PAGE) {
-    const page = await publicClient.readContract({
+    const page = await keeperClient.readContract({
       abi: coreAbi,
       address: deskConfig.coreAddress,
       functionName: "getPositions",
@@ -121,7 +129,7 @@ export async function runKeeper({ dryRun = false } = {}): Promise<KeeperReport> 
     run.failed = report.failed.reduce((n, f) => n + f.ids.length, 0);
     return report;
   } catch (err) {
-    run.error = err instanceof Error ? err.message.split("\n")[0] : String(err);
+    run.error = errorLine(err);
     throw err;
   } finally {
     run.finishedAt = Date.now();
@@ -149,7 +157,7 @@ async function settleDue({ dryRun }: { dryRun: boolean }): Promise<KeeperReport>
   const wallet = createWalletClient({
     account,
     chain: giwaSepolia,
-    transport: http(deskConfig.rpcUrl, { timeout: 15_000, fetchOptions: rpcFetchOptions }),
+    transport: rpcTransport(rpcEndpoints, { timeout: 15_000, fetchOptions: rpcFetchOptions }),
   });
 
   for (const group of groups) {
@@ -170,22 +178,26 @@ async function settleDue({ dryRun }: { dryRun: boolean }): Promise<KeeperReport>
       const ids = group.ids.slice(i, i + BATCH);
       try {
         // Simulate first: a revert here costs nothing and says why.
-        const { request } = await publicClient.simulateContract({
+        await keeperClient.simulateContract({
           account,
           abi: coreAbi,
           address: deskConfig.coreAddress,
           functionName: "settleMany",
           args: [ids, oracleData],
         });
-        const tx = await wallet.writeContract(request);
-        const receipt = await publicClient.waitForTransactionReceipt({ hash: tx, timeout: 30_000 });
+        // Signed once: a lost answer and a resend through the fallback stay one transaction.
+        const tx = await sendSigned(wallet, keeperClient, {
+          to: deskConfig.coreAddress,
+          data: encodeFunctionData({ abi: coreAbi, functionName: "settleMany", args: [ids, oracleData] }),
+        });
+        const receipt = await keeperClient.waitForTransactionReceipt({ hash: tx, timeout: 30_000 });
         if (receipt.status !== "success") throw new Error(`settleMany reverted in ${tx}`);
         report.settled.push({ expiry: group.expiry, ids: ids.map(String), tx });
       } catch (err) {
         report.failed.push({
           expiry: group.expiry,
           ids: ids.map(String),
-          error: err instanceof Error ? err.message.split("\n")[0] : String(err),
+          error: errorLine(err),
         });
       }
     }

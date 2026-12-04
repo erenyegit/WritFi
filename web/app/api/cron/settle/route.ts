@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { runKeeper } from "@/lib/desk/keeper";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
+import { errorLine } from "@/lib/desk/rpcFallback";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -31,7 +32,7 @@ export async function GET(req: NextRequest) {
   } catch (err) {
     console.error("[keeper]", err);
     // The scheduled task prints this body (curl --fail-with-body); anyone else gets no internals.
-    const detail = authorized && err instanceof Error ? err.message.split("\n")[0] : "keeper failed";
+    const detail = authorized ? errorLine(err) : "keeper failed";
     return NextResponse.json({ error: detail }, { status: 500 });
   }
 }
