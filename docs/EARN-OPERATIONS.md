@@ -79,6 +79,12 @@ file out; runtime values come from the platform.
   this process and the beta's state, neither of which changes the status.
 - The keeper needs a little ETH on its key (`KEEPER_PRIVATE_KEY`, or the quoter
   key when unset). `GET /api/cron/settle?dry=1` shows what is due.
+- When `RPC_URL` refuses, the keeper moves on to `RPC_FALLBACK_URL` (by default
+  GIWA's standard endpoint `https://sepolia-rpc.giwa.io` after a GIWA
+  `RPC_URL`; `none` turns it off). On 4 December 2026 the public Flashblocks
+  endpoint answered every keeper run from 08:02 to 10:48 UTC with `-32016 over
+  rate limit`, and the Friday fixing waited 90 minutes for a user to settle it
+  ([EARN-INCIDENT-2026-12-04.md](EARN-INCIDENT-2026-12-04.md)).
 - Historical proof availability depends on the Hermes service and the adapter's
   pinned guardian set. Do not assume indefinite retention or compatibility;
   fetch and settle promptly, and monitor failures.

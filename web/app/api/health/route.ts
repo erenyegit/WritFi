@@ -14,13 +14,14 @@ import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
 import { getSpot, pythSpotError } from "@/lib/desk/price";
 import { quoterAddress } from "@/lib/desk/quote";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
+import { errorLine } from "@/lib/desk/rpcFallback";
 
 export const dynamic = "force-dynamic";
 
 const settle = <T,>(p: Promise<T>) =>
   p.then((value) => ({ ok: true as const, value })).catch((e: unknown) => ({
     ok: false as const,
-    error: e instanceof Error ? e.message.split("\n")[0] : String(e),
+    error: errorLine(e),
   }));
 
 /**
