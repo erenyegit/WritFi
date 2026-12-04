@@ -14,6 +14,7 @@ export type QuestId =
   | "beta_announcement"
   | "final_wave"
   | "explain_option"
+  | "friday_settlement"
   | "testnet";
 
 /** Where a step is done: on Writ itself, on X, or on the desk on GIWA Sepolia. The board lists the steps in these groups. */
@@ -107,6 +108,14 @@ export const QUESTS: readonly Quest[] = [
     prize: "Top 10 earn WP · Top 5 also share 300 USDC",
   },
   {
+    id: "friday_settlement",
+    group: "social",
+    title: "Friday settlement on X",
+    body: "Like the post and reply on X. If you had a position, tell us how it settled. If you didn't, tell us what you'd like to know about Writ Earn. Screenshots are optional.",
+    points: 50,
+    isNew: true,
+  },
+  {
     id: "testnet",
     group: "onchain",
     title: "Write your first option",
@@ -155,6 +164,7 @@ export const X_STEPS: readonly QuestId[] = [
   "read_options_rewritten",
   "beta_announcement",
   "final_wave",
+  "friday_settlement",
 ];
 
 /**
@@ -194,6 +204,11 @@ export interface OpenSteps {
    * (EARLY_FINAL_WAVE_POST). Until then its step is not listed (listedQuests) and cannot be done.
    */
   finalWavePost: string | null;
+  /**
+   * The Friday settlement post on X, once the server has its link
+   * (EARLY_FRIDAY_SETTLEMENT_POST). Until then its step is not listed and cannot be done.
+   */
+  fridayPost: string | null;
   /** The X contest, once its challenge post is set in /early/admin; null until then. */
   contest: { post: string; closesAt: string | null; open: boolean } | null;
 }
@@ -208,6 +223,7 @@ export function listedQuests(open: OpenSteps, done: readonly string[]): readonly
   return QUESTS.filter((q) => {
     if (done.includes(q.id)) return true;
     if (q.id === "final_wave") return !!open.finalWavePost;
+    if (q.id === "friday_settlement") return !!open.fridayPost;
     // The contest shows once its challenge post is set, and stays (closed) after it closes.
     if (q.id === "explain_option") return !!open.contest;
     return true;
@@ -222,6 +238,8 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   // The like is read by signing in to X; the repost and the reply are found with the site's own X keys.
   if (id === "beta_announcement") return open.connect && open.post;
   if (id === "final_wave") return open.connect && open.post && !!open.finalWavePost;
+  // The like is read by signing in to X; the reply, from its pasted link, with the site's own X keys.
+  if (id === "friday_settlement") return open.connect && open.post && !!open.fridayPost;
   // An entry needs a linked X account; nothing is read from X.
   if (id === "explain_option") return open.connect && !!open.contest?.open;
   return true;

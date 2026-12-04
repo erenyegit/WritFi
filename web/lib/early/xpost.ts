@@ -1,5 +1,6 @@
 import { getDb } from "./db";
 import { isCode } from "./quests";
+import type { ReplyFacts } from "./replyQuest";
 import { ownerGet, ownerReady, XApiError } from "./xapi";
 
 /**
@@ -81,6 +82,27 @@ export async function postFacts(id: string, beforeRead?: () => Promise<void>): P
     [id, body.data.author_id, codes.join(",")],
   );
   return { authorId: body.data.author_id, codes };
+}
+
+/**
+ * Who wrote a pasted reply and which posts it replies to, or null when X has
+ * no public post with that id. Read from X each time (about $0.005): unlike
+ * postFacts this is not kept, since a claim reads it once.
+ */
+export async function replyFacts(id: string): Promise<ReplyFacts | null> {
+  let body: { data?: { author_id?: string; referenced_tweets?: { type?: string; id?: string }[] } };
+  try {
+    body = await ownerGet(`/2/tweets/${id}`, { "tweet.fields": "author_id,referenced_tweets" });
+  } catch (err) {
+    // As in postFacts: only a 404 is about the post; anything else is X refusing the app.
+    if (err instanceof XApiError && err.status === 404) return null;
+    throw err;
+  }
+  if (!body.data?.author_id) return null;
+  return {
+    authorId: body.data.author_id,
+    repliedTo: (body.data.referenced_tweets ?? []).filter((r) => r.type === "replied_to" && r.id).map((r) => r.id!),
+  };
 }
 
 interface XSearch {

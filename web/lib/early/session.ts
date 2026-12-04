@@ -104,13 +104,15 @@ export interface XAuth {
   address: string;
   /**
    * Set when this sign-in checks a like instead of linking an account: for the
-   * like step, the article step, or the beta announcement step.
+   * like step, the article step, an announcement step, or the Friday settlement step.
    */
-  check?: "like" | "article" | "announce";
+  check?: "like" | "article" | "announce" | "reply";
   /** The article step's answer, checked again when X sends the person back. */
   answer?: string;
   /** Which announcement step an announce check is for; a sign-in started without one is for beta_announcement. */
   step?: AnnouncementId;
+  /** The Friday settlement step's reply, by post id, checked when X sends the person back. */
+  reply?: string;
 }
 
 /** Holds a Sign in with X for ten minutes, signed like the session so it cannot be forged. */
@@ -126,7 +128,7 @@ export function readXAuth(req: NextRequest): XAuth | null {
   const [payload, mac] = raw?.split(".") ?? [];
   if (!payload || !mac || !equal(mac, sign(payload))) return null;
   try {
-    const { state, verifier, address, check, answer, step, e } = JSON.parse(
+    const { state, verifier, address, check, answer, step, reply, e } = JSON.parse(
       Buffer.from(payload, "base64url").toString("utf8"),
     );
     if (typeof e !== "number" || e * 1000 < Date.now()) return null;
@@ -135,9 +137,10 @@ export function readXAuth(req: NextRequest): XAuth | null {
       state,
       verifier,
       address,
-      check: check === "like" || check === "article" || check === "announce" ? check : undefined,
+      check: check === "like" || check === "article" || check === "announce" || check === "reply" ? check : undefined,
       answer: typeof answer === "string" ? answer : undefined,
       step: isAnnouncementId(step) ? step : undefined,
+      reply: typeof reply === "string" && /^\d{1,25}$/.test(reply) ? reply : undefined,
     };
   } catch {
     return null;

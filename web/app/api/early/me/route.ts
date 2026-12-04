@@ -5,6 +5,7 @@ import { sessionAddress } from "@/lib/early/session";
 import {
   contestState,
   finalWavePostId,
+  fridayPostId,
   followQuestOpen,
   getAccount,
   postQuestOpen,
@@ -21,6 +22,7 @@ export async function GET(req: NextRequest) {
     const address = sessionAddress(req);
     const account = address ? await getAccount(address) : null;
     const finalWave = finalWavePostId();
+    const friday = fridayPostId();
     // The contest's settings live in the database: none while it is not reachable, which shows no contest.
     const contest = await contestState().catch(() => null);
     return NextResponse.json(
@@ -31,6 +33,7 @@ export async function GET(req: NextRequest) {
         postOpen: postQuestOpen(),
         xConnect: xConnectOpen(),
         finalWavePost: finalWave ? `${X_URL}/status/${finalWave}` : null,
+        fridayPost: friday ? `${X_URL}/status/${friday}` : null,
         contest: contest?.post ? contest : null,
       },
       { headers: noStore },

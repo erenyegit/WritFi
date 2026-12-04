@@ -5,6 +5,7 @@ import postgres from "postgres";
 
 import { EarlyUnavailable } from "./errors";
 import { CONTEST_SCHEMA } from "./contest";
+import { REPLY_SCHEMA } from "./replyQuest";
 import { TRADE_SCHEMA } from "./tradePoints";
 
 /**
@@ -144,6 +145,8 @@ const SCHEMA = [
   // position id, whoever asks and however often (tradePoints.ts).
   ...TRADE_SCHEMA,
   ...CONTEST_SCHEMA,
+  // "Friday settlement on X": one reply per wallet, and a reply claimed by one wallet only (replyQuest.ts).
+  ...REPLY_SCHEMA,
   // Posts read from X once each: who wrote them and which invite codes they carry (see xpost.ts).
   `create table if not exists early_x_posts (
     post_id     text primary key,
