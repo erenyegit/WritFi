@@ -11,7 +11,9 @@
 //   liked:     [post ids]         newest first; only the first 5 are read
 //   reposts:   [post ids]         posts the account reposted
 //   replies:   [{ to, conversation }]  the account's replies, newest first
-//   fail:      { liked: 429, search: 402 }  answer that status instead
+//   posts:     { [id]: { author_id, replied_to: [ids] } }  posts read by id; any other id is a 404
+//   fail:      { liked: 429, search: 402, post: 503, me: 403 }  answer that status instead
+//              (me: the account read after a check's sign-in, with a problem body like X's)
 //   delayMs:   wait before answering likes and search (to overlap two checks)
 // Reply searches are paged like X's (max_results, meta.next_token); GET
 // /__stats counts the reply-search pages served.
@@ -59,6 +61,19 @@ http
     if (url.pathname === "/2/oauth2/token") return json(res, { access_token: `fake-token-${++tokens}` });
     if (url.pathname === "/2/oauth2/revoke") return json(res, { revoked: true });
     if (url.pathname === "/2/users/me") {
+      if (s.fail?.me) {
+        // A problem body in the shape X sends when it refuses the app.
+        return json(
+          res,
+          {
+            title: "Client Forbidden",
+            detail: "Detail that may name the app (client id 12345) or the account.",
+            reason: "client-not-enrolled",
+            type: "https://api.twitter.com/2/problems/client-forbidden",
+          },
+          s.fail.me,
+        );
+      }
       const who = (req.headers.authorization ?? "").startsWith("Bearer ") ? (s.oauthUser ?? user) : user;
       return json(res, {
         data: { ...who, created_at: "2019-05-01T00:00:00.000Z", verified: false, public_metrics: { followers_count: 42 } },
@@ -97,6 +112,14 @@ http
         return json(res, data.length ? { data, meta } : { meta });
       }
       return json(res, { meta: { result_count: 0 } });
+    }
+    const post = url.pathname.match(/^\/2\/tweets\/(\d+)$/);
+    if (post) {
+      if (s.fail?.post) return json(res, { title: "fail" }, s.fail.post);
+      const p = s.posts?.[post[1]];
+      if (!p) return json(res, { title: "Not Found Error" }, 404);
+      const refs = (p.replied_to ?? []).map((id) => ({ type: "replied_to", id }));
+      return json(res, { data: { id: post[1], author_id: p.author_id, ...(refs.length ? { referenced_tweets: refs } : {}) } });
     }
     // Anything else (followers lists and the like): nothing found.
     return json(res, { data: [], meta: { result_count: 0 } });

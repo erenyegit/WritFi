@@ -58,7 +58,7 @@ export function authorizeUrl(
   state: string,
   verifier: string,
   redirect: string,
-  check?: "like" | "article" | "announce",
+  check?: "like" | "article" | "announce" | "reply",
 ) {
   const c = client();
   if (!c) throw new Error("X OAuth is not configured");
@@ -118,8 +118,30 @@ async function readAs<T>(token: string, path: string): Promise<T> {
     signal: AbortSignal.timeout(10_000),
   });
   // Ids are left out of the message, so logs do not collect them.
-  if (!res.ok) throw new Error(`X answered ${res.status} for ${path.split("?")[0].replace(/\d{5,}/g, ":id")}`);
+  if (!res.ok) {
+    throw new Error(`X answered ${res.status} for ${path.split("?")[0].replace(/\d{5,}/g, ":id")}${await problemOf(res)}`);
+  }
   return (await res.json()) as T;
+}
+
+/**
+ * Why X refused, from its problem body: the title, type and reason only (for
+ * example "Client Forbidden, client-forbidden, client-not-enrolled"), enough to
+ * tell a refusal of the app (access level, credits, scopes) from one about the
+ * person's account. The detail is left out: it can name the account or the
+ * app's client id.
+ */
+async function problemOf(res: Response): Promise<string> {
+  const body = (await res.json().catch(() => null)) as { title?: unknown; type?: unknown; reason?: unknown } | null;
+  const short = (v: unknown) =>
+    typeof v === "string" && v
+      ? v
+          .replace(/^https?:\/\/\S*\/problems\//, "")
+          .replace(/[^\w .:-]/g, "")
+          .slice(0, 60)
+      : null;
+  const parts = [short(body?.title), short(body?.type), short(body?.reason)].filter(Boolean);
+  return parts.length ? ` (${parts.join(", ")})` : "";
 }
 
 /** Reads who signed in, once. */

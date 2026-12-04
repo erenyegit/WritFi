@@ -88,6 +88,26 @@ const X_NOTICES: Record<string, XNotice> = {
     tone: "error",
   },
   announcefailed: { text: "We could not check X just now. Try again in a minute.", tone: "error" },
+  fridaydone: {
+    text: `Friday settlement mission completed. +${questById("friday_settlement")?.points ?? 0} WP added to your pass.`,
+    tone: "info",
+  },
+  replybad: { text: "That is not a link to a post on X. Copy your reply's link from X and paste it again.", tone: "error" },
+  replytaken: { text: "That reply has already been used by another wallet.", tone: "error" },
+  replygone: { text: "We could not find that reply on X. Check the link, and that the post is public.", tone: "error" },
+  replyother: {
+    text: "That reply is from a different X account. Paste a reply from the X account linked here.",
+    tone: "error",
+  },
+  replynotdirect: {
+    text: "That post is not a reply to our post itself. A reply to a comment does not count: reply to the post, then paste that link.",
+    tone: "error",
+  },
+  replynolike: {
+    text: "We do not see your like among your 5 latest likes. Like the post, then claim right away.",
+    tone: "error",
+  },
+  replyfailed: { text: "We could not check X just now. Try again in a minute.", tone: "error" },
 };
 
 /** The site is public (COMING_SOON off, fixed at build): the desk is open to every wallet. */

@@ -33,11 +33,21 @@ import {
   type AnnouncementId,
   type QuestId,
 } from "./quests";
+import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
 import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
 import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
-import { postCheckReady, postedAt, postFacts, postIdFrom, repliedBy, repostedBy, type ReplyFound } from "./xpost";
+import {
+  postCheckReady,
+  postedAt,
+  postFacts,
+  postIdFrom,
+  repliedBy,
+  replyFacts,
+  repostedBy,
+  type ReplyFound,
+} from "./xpost";
 
 /** The testnet step is listed but stays closed until the desk's maker is funded. */
 export const testnetQuestOpen = () => process.env.EARLY_TESTNET_QUEST === "on";
@@ -70,6 +80,29 @@ export function finalWavePostId(): string | null {
     finalWaveWarned = true;
     console.error(
       "[early] EARLY_FINAL_WAVE_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays hidden.",
+    );
+  }
+  return null;
+}
+
+let fridayWarned = false;
+
+/**
+ * The Friday settlement post on X, from EARLY_FRIDAY_SETTLEMENT_POST: its link
+ * or id, set once the post is live. Until then the step is not listed and
+ * cannot be verified. Read as text only, like EARLY_FINAL_WAVE_POST: a link
+ * must name @Writ_Fi (or be the i/status form), and the id must not be a post
+ * another step already asks for.
+ */
+export function fridayPostId(): string | null {
+  const raw = process.env.EARLY_FRIDAY_SETTLEMENT_POST ?? "";
+  if (!raw.trim()) return null;
+  const id = postIdFromSetting(raw, X_HANDLE);
+  if (id && ![X_POST_ID, ARTICLE_POST_ID, BETA_POST_ID, finalWavePostId()].includes(id)) return id;
+  if (!fridayWarned) {
+    fridayWarned = true;
+    console.error(
+      "[early] EARLY_FRIDAY_SETTLEMENT_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays hidden.",
     );
   }
   return null;
@@ -668,6 +701,82 @@ export async function confirmAnnouncement(
   if (replied === "no") return "announcenoreply";
   await db.tx((q) => award(q, address, step, `@${me.x_handle}`));
   return done;
+}
+
+export type ReplyOutcome =
+  | "fridaydone"
+  | "replytaken"
+  | "replygone"
+  | "replyother"
+  | "replynotdirect"
+  | "replynolike"
+  | "replyfailed"
+  | "off"
+  | "likenox"
+  | "likeother"
+  | "likelimit"
+  | "likefailed";
+
+const REPLY_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ReplyOutcome> = {
+  no: "replynolike",
+  other: "likeother",
+  limit: "likelimit",
+  failed: "likefailed",
+};
+
+/**
+ * "Friday settlement on X", back from Sign in with X with the reply link the
+ * person pasted (replyQuest.ts). The free checks come first: the step is not
+ * done yet, its post is set, the wallet has an X account, and no other wallet
+ * has claimed this reply. Then the like (read from the account's own newest
+ * likes, like the like step) and the reply itself (one post read: written by
+ * the linked account, a reply to the post itself). The credit and the claim are
+ * one transaction, so a reply claimed twice at once is credited once. What the
+ * reply says is not judged. One of the wallet's daily checks on X covers the
+ * whole go; when X does not answer it is given back.
+ */
+export async function confirmFridayReply(
+  wallet: string,
+  replyId: string,
+  code: string,
+  verifier: string,
+  redirect: string,
+): Promise<ReplyOutcome> {
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  if (await credited(db.query, address, REPLY_QUEST)) return "fridaydone";
+  const postId = fridayPostId();
+  if (!postQuestOpen() || !postId) return "off";
+  const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
+    `select x_handle, x_id from early_users where address = $1`,
+    [address],
+  );
+  if (!me?.x_id) return "likenox";
+  if (await replyClaimedElsewhere(db.query, replyId, address)) return "replytaken";
+
+  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  if (read !== "yes") return REPLY_LIKE_OUTCOMES[read];
+  let verdict;
+  try {
+    verdict = judgeReply(await replyFacts(replyId), me.x_id, postId);
+  } catch (err) {
+    console.error("[early] reply check failed:", err instanceof Error ? err.message : err);
+    await refundXCheck(db.query, address);
+    return "replyfailed";
+  }
+  if (verdict === "gone") return "replygone";
+  if (verdict === "other") return "replyother";
+  if (verdict === "notdirect") return "replynotdirect";
+
+  const xId = me.x_id;
+  const claimed = await db.tx(async (q) => {
+    if (!(await recordReply(q, { address, xId, replyId }))) return false;
+    await award(q, address, REPLY_QUEST, `@${me.x_handle ?? ""} ${replyId}`);
+    return true;
+  });
+  if (claimed) return "fridaydone";
+  // Lost a race: this wallet was credited meanwhile, or another wallet claimed the same reply.
+  return (await credited(db.query, address, REPLY_QUEST)) ? "fridaydone" : "replytaken";
 }
 
 /**

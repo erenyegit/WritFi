@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { isAnnouncementId } from "@/lib/early/quests";
 import { publicOrigin, rememberXAuth, sessionAddress } from "@/lib/early/session";
-import { articleAnswerRight, finalWavePostId } from "@/lib/early/store";
+import { replyIdFrom } from "@/lib/early/replyQuest";
+import { articleAnswerRight, finalWavePostId, fridayPostId } from "@/lib/early/store";
 import { authorizeUrl, newState, newVerifier, redirectUri, xConnectReady } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
@@ -15,7 +16,9 @@ export const dynamic = "force-dynamic";
  * ?check=article&answer= the article step, whose answer goes along with it, and
  * with ?check=announce&step= an announcement step (its like here, its repost
  * and reply found when X sends the person back). Without a step, announce is
- * the beta announcement.
+ * the beta announcement. With ?check=reply&reply= the Friday settlement step:
+ * the reply's link goes along, and the like and the reply are checked when X
+ * sends the person back.
  */
 export async function GET(req: NextRequest) {
   const origin = publicOrigin(req);
@@ -27,7 +30,7 @@ export async function GET(req: NextRequest) {
 
   const params = req.nextUrl.searchParams;
   const kind = params.get("check");
-  const check = kind === "like" || kind === "article" || kind === "announce" ? kind : undefined;
+  const check = kind === "like" || kind === "article" || kind === "announce" || kind === "reply" ? kind : undefined;
   const answer = check === "article" ? (params.get("answer") ?? "").slice(0, 8) : undefined;
   // The page checks the answer first; a wrong one here does not send anyone to X.
   if (check === "article" && !articleAnswerRight(answer)) return back("articlewrong");
@@ -35,10 +38,14 @@ export async function GET(req: NextRequest) {
   if (step !== undefined && !isAnnouncementId(step)) return back("failed");
   // The final wave's step is closed until its post is set; nobody is sent to X for it before then.
   if (step === "final_wave" && !finalWavePostId()) return back("off");
+  // The Friday step: its post must be set, and the pasted link must be a post link; nobody is sent to X otherwise.
+  const reply = check === "reply" ? replyIdFrom(params.get("reply") ?? "") : undefined;
+  if (check === "reply" && !fridayPostId()) return back("off");
+  if (check === "reply" && !reply) return back("replybad");
 
   const state = newState();
   const verifier = newVerifier();
   const res = NextResponse.redirect(authorizeUrl(state, verifier, redirectUri(origin), check), 303);
-  rememberXAuth(res, { state, verifier, address, check, answer, step });
+  rememberXAuth(res, { state, verifier, address, check, answer, step, reply: reply ?? undefined });
   return res;
 }

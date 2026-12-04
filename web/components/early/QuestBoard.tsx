@@ -203,6 +203,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
                       inviteUrl={inviteUrl}
                       connect={open.connect}
                       finalWavePost={open.finalWavePost}
+                      fridayPost={open.fridayPost}
                       contest={open.contest}
                       onAccount={onAccount}
                       auth={auth}

@@ -74,6 +74,8 @@ interface Me {
   xConnect: boolean;
   /** The final wave's announcement on X, once its link is set on the server. */
   finalWavePost: string | null;
+  /** The Friday settlement post on X, once its link is set on the server. */
+  fridayPost: string | null;
   /** The X contest, once its challenge post is set in /early/admin. */
   contest: OpenSteps["contest"];
 }
@@ -84,6 +86,7 @@ const CLOSED: OpenSteps = {
   post: false,
   connect: false,
   finalWavePost: null,
+  fridayPost: null,
   contest: null,
 };
 
@@ -115,6 +118,7 @@ export function useEarly() {
           postOpen: false,
           xConnect: false,
           finalWavePost: null,
+          fridayPost: null,
           contest: null,
         });
       });
@@ -150,6 +154,7 @@ export function useEarly() {
       postOpen: m?.postOpen ?? false,
       xConnect: m?.xConnect ?? false,
       finalWavePost: m?.finalWavePost ?? null,
+      fridayPost: m?.fridayPost ?? null,
       contest: m?.contest ?? null,
     }));
   }, []);
@@ -164,6 +169,7 @@ export function useEarly() {
           post: me.postOpen,
           connect: me.xConnect,
           finalWavePost: me.finalWavePost ?? null,
+          fridayPost: me.fridayPost ?? null,
           contest: me.contest ?? null,
         }
       : CLOSED,

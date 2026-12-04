@@ -40,6 +40,8 @@ interface Props {
   connect: boolean;
   /** The final wave's announcement on X, once its link is set. */
   finalWavePost: string | null;
+  /** The Friday settlement post on X, once its link is set. */
+  fridayPost: string | null;
   /** The X contest, once its challenge post is set. */
   contest: OpenSteps["contest"];
   /** What came back from Sign in with X, worth saying. */
@@ -155,6 +157,7 @@ function Controls({
   inviteUrl,
   connect,
   finalWavePost,
+  fridayPost,
   contest,
   onAccount,
   auth,
@@ -228,6 +231,8 @@ function Controls({
       return <AnnouncementStep account={account} step="beta_announcement" postUrl={BETA_POST_URL} />;
     case "final_wave":
       return finalWavePost ? <AnnouncementStep account={account} step="final_wave" postUrl={finalWavePost} /> : null;
+    case "friday_settlement":
+      return fridayPost ? <FridayStep account={account} postUrl={fridayPost} /> : null;
     case "explain_option":
       return contest ? (
         <ContestStep account={account} contest={contest} inviteUrl={inviteUrl} onAccount={onAccount} />
@@ -684,6 +689,47 @@ function AnnouncementStep({ account, step, postUrl }: { account: Account; step: 
         </li>
         <li>X&apos;s search reaches back 7 days: verify within 7 days of your repost and reply.</li>
       </ul>
+    </div>
+  );
+}
+
+/**
+ * Friday settlement on X: like the post and reply to it, then paste the reply's
+ * link. Claim WP signs in to X once to read the like; the reply is read from
+ * its link (replyQuest.ts). The form goes to the connect route as a plain GET.
+ */
+function FridayStep({ account, postUrl }: { account: Account; postUrl: string }) {
+  const [reply, setReply] = useState("");
+  if (!account.x) return <ConnectFirst action="like and reply" />;
+  return (
+    <div className="max-w-md">
+      <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+        <XIcon className="h-3.5 w-3.5" />
+        Open post on X ↗
+      </a>
+      <form action={CONNECT_URL} method="get" className="mt-4">
+        <input type="hidden" name="check" value="reply" />
+        <label htmlFor="friday-reply" className="label">
+          Your reply link
+        </label>
+        <input
+          id="friday-reply"
+          name="reply"
+          value={reply}
+          onChange={(e) => setReply(e.target.value)}
+          placeholder={`https://x.com/${account.x}/status/…`}
+          inputMode="url"
+          autoComplete="off"
+          className="mt-1.5 h-9 w-full min-w-0 rounded-md border border-paper-rule bg-paper-sunk px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400"
+        />
+        <button type="submit" className="btn-ink btn-sm mt-3" disabled={!reply.trim()}>
+          Claim WP
+        </button>
+      </form>
+      <p className="mt-3 text-[13px] leading-snug text-ink-400">
+        From @{account.x}, reply to the post itself. Claiming reads your 5 latest likes on X, so claim before you like
+        anything else.
+      </p>
     </div>
   );
 }
