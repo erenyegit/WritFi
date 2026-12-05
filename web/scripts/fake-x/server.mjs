@@ -15,8 +15,17 @@
 //   fail:      { liked: 429, search: 402, post: 503, me: 403 }  answer that status instead
 //              (me: the account read after a check's sign-in, with a problem body like X's)
 //   delayMs:   wait before answering likes and search (to overlap two checks)
+//   tokenTtl:  seconds the access tokens it hands out last (default 7200, as X's)
+//   fail.refresh: 400  refuse refresh tokens (as X does for a revoked or used one)
+// Tokens work like X's: a code gives an access token, a refresh token
+// (offline.access) and expires_in; a refresh token works once and is replaced;
+// an access token that is revoked or past its time answers 401 on likes. Each
+// token belongs to the account that signed in for it (oauthUser, else user):
+// /2/users/me names that account, and its likes are the only ones it may read
+// (another account's answer 403, as X keeps likes private).
 // Reply searches are paged like X's (max_results, meta.next_token); GET
-// /__stats counts the reply-search pages served.
+// /__stats counts the reply-search pages served and the sign-in calls
+// (authorize, code, refresh, revoke, me, liked).
 import { readFileSync } from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -41,26 +50,66 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let tokens = 0;
 /** Reply-search pages served, read with GET /__stats so a test can count a check's pages. */
 let replyPages = 0;
+/** Sign-in calls served, by kind, also in GET /__stats. */
+const calls = { authorize: 0, code: 0, refresh: 0, revoke: 0, me: 0, liked: 0 };
+/** Access tokens handed out: whose, when each runs out, and whether it was revoked. */
+const access = new Map();
+/** Refresh tokens not yet spent, and whose they are. */
+const refreshes = new Map();
+function issue(s, owner) {
+  const n = ++tokens;
+  const ttl = Number(s.tokenTtl ?? 7200);
+  access.set(`fake-token-${n}`, { owner, until: Date.now() + ttl * 1000, revoked: false });
+  refreshes.set(`fake-refresh-${n}`, owner);
+  return { access_token: `fake-token-${n}`, refresh_token: `fake-refresh-${n}`, expires_in: ttl, token_type: "bearer" };
+}
+const bearer = (req) => (req.headers.authorization ?? "").replace(/^Bearer /, "");
+function usable(req) {
+  const t = access.get(bearer(req));
+  return Boolean(t && !t.revoked && t.until > Date.now());
+}
 
 http
   .createServer(async (req, res) => {
     const url = new URL(req.url, `http://localhost:${PORT}`);
-    for await (const _ of req); // drain any body
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const form = new URLSearchParams(raw);
     const s = state();
     const user = s.user ?? DEFAULT_USER;
     console.log(req.method, url.pathname, url.searchParams.get("query") ?? "");
 
-    if (url.pathname === "/__stats") return json(res, { replyPages });
+    if (url.pathname === "/__stats") return json(res, { replyPages, ...calls });
     if (url.pathname === "/i/oauth2/authorize") {
+      calls.authorize += 1;
       const back = new URL(url.searchParams.get("redirect_uri"));
       back.searchParams.set("state", url.searchParams.get("state") ?? "");
       back.searchParams.set("code", "fake-code");
       res.writeHead(302, { location: back.toString() });
       return res.end();
     }
-    if (url.pathname === "/2/oauth2/token") return json(res, { access_token: `fake-token-${++tokens}` });
-    if (url.pathname === "/2/oauth2/revoke") return json(res, { revoked: true });
+    if (url.pathname === "/2/oauth2/token") {
+      if (form.get("grant_type") === "refresh_token") {
+        calls.refresh += 1;
+        const old = form.get("refresh_token");
+        if (s.fail?.refresh || !refreshes.has(old)) {
+          return json(res, { error: "invalid_request", error_description: "Value passed for the token was invalid." }, s.fail?.refresh ?? 400);
+        }
+        const owner = refreshes.get(old);
+        refreshes.delete(old);
+        return json(res, issue(s, owner));
+      }
+      calls.code += 1;
+      return json(res, issue(s, s.oauthUser ?? user));
+    }
+    if (url.pathname === "/2/oauth2/revoke") {
+      calls.revoke += 1;
+      const t = access.get(form.get("token"));
+      if (t) t.revoked = true;
+      return json(res, { revoked: true });
+    }
     if (url.pathname === "/2/users/me") {
+      calls.me += 1;
       if (s.fail?.me) {
         // A problem body in the shape X sends when it refuses the app.
         return json(
@@ -74,15 +123,18 @@ http
           s.fail.me,
         );
       }
-      const who = (req.headers.authorization ?? "").startsWith("Bearer ") ? (s.oauthUser ?? user) : user;
+      const who = access.get(bearer(req))?.owner ?? user;
       return json(res, {
         data: { ...who, created_at: "2019-05-01T00:00:00.000Z", verified: false, public_metrics: { followers_count: 42 } },
       });
     }
     const liked = url.pathname.match(/^\/2\/users\/(\d+)\/liked_tweets$/);
     if (liked) {
+      calls.liked += 1;
       if (s.delayMs) await sleep(s.delayMs);
       if (s.fail?.liked) return json(res, { title: "fail" }, s.fail.liked);
+      if (!usable(req)) return json(res, { title: "Unauthorized", type: "about:blank", status: 401 }, 401);
+      if (access.get(bearer(req)).owner.id !== liked[1]) return json(res, { title: "Forbidden", type: "about:blank", status: 403 }, 403);
       const n = Number(url.searchParams.get("max_results") ?? 5);
       return json(res, { data: (s.liked ?? []).slice(0, n).map((id) => ({ id })) });
     }

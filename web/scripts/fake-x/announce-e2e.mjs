@@ -61,6 +61,8 @@ function browser() {
       ...init,
       redirect: "manual",
       headers: {
+        // What a browser sends for a click on the site's own page; a case can say otherwise.
+        ...(url.startsWith(APP) ? { "sec-fetch-site": "same-origin" } : {}),
         ...(init.headers ?? {}),
         ...(url.startsWith(APP) && jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
       },
@@ -102,8 +104,9 @@ async function signIn(b, account) {
 async function viaX(b, check, step = STEP) {
   const query = check ? `?check=${check}${check === "announce" && step ? `&step=${step}` : ""}` : "";
   const start = await b.go(`${APP}/api/early/x/connect${query}`);
-  const authorize = start.headers.get("location");
-  if (!authorize?.startsWith(FAKE)) return `no-x-redirect(${start.status} ${authorize})`;
+  const authorize = start.headers.get("location") ?? "";
+  // Checked with the wallet's kept X sign-in: the outcome comes straight back.
+  if (!authorize.startsWith(FAKE)) return new URL(authorize, APP).searchParams.get("x");
   const back = (await fetch(authorize, { redirect: "manual" })).headers.get("location");
   const done = await b.go(back);
   return new URL(done.headers.get("location"), APP).searchParams.get("x");
@@ -162,7 +165,8 @@ if (STEP === "final_wave") {
   check("the page gets the final wave post", (await meAll(b1)).finalWavePost, `https://x.com/Writ_Fi/status/${POST}`);
 }
 
-setX({ user: u1, oauthUser: other, liked: [POST], reposts: [POST], replies: [{ to: POST, conversation: POST }] });
+// The kept sign-in refused (401), so the check goes to X, where another account signs in.
+setX({ user: u1, oauthUser: other, liked: [POST], reposts: [POST], replies: [{ to: POST, conversation: POST }], fail: { liked: 401 } });
 check("wrong X account at the check", await viaX(b1, "announce"), "likeother");
 
 setX({ user: u1, liked: [OTHER_POST], reposts: [OTHER_POST], replies: [{ to: OTHER_POST, conversation: OTHER_POST }] });
