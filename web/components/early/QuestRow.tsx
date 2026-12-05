@@ -536,8 +536,9 @@ function PostStep({
 }
 
 /**
- * X keeps likes private, so the check signs in to X once more, allowed to read
- * this account's likes. It leaves the page and comes back with the result.
+ * X keeps likes private, so the check reads this account's likes with the X
+ * sign-in kept since linking. Only when none is kept (an account linked before
+ * sign-ins were kept, or one X no longer takes) does it go to X once and back.
  */
 function LikeStep({ account }: { account: Account }) {
   if (!account.x) return <ConnectFirst action="like" />;
@@ -550,8 +551,8 @@ function LikeStep({ account }: { account: Account }) {
         </a>
       </div>
       <p className="mt-2 text-[13px] text-ink-400">
-        Likes are private on X, so X asks you to allow one read of your 5 latest likes on @{account.x}. Check right
-        after you like.
+        Likes are private on X, so we read your 5 latest likes on @{account.x}. Check right after you like. If X asks
+        you to sign in, that is once: later checks stay on this page.
       </p>
     </div>
   );
@@ -579,9 +580,8 @@ const ARTICLE_LINK = "/api/early/article";
 
 /**
  * Read the article, then answer its question and verify the like in one go.
- * A wrong answer is told here and costs no X check; a right one goes on to X,
- * which asks to allow one read of the latest likes, as in the like step, and
- * comes back with the result.
+ * A wrong answer is told here and costs no X check; a right one reads the
+ * latest likes, as in the like step, and comes back with the result.
  */
 function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: Account) => void }) {
   // Shown at once on the click; the server notes the open as the new tab loads.
@@ -652,8 +652,7 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
             {step.busy ? "Checking…" : "Answer & verify"}
           </button>
           <p className="mt-2 text-[13px] text-ink-400">
-            Like the article on X first. X asks you to allow one read of your 5 latest likes on @{account.x}, so verify
-            right after you like.
+            Like the article on X first. We read your 5 latest likes on @{account.x}, so verify right after you like.
           </p>
         </form>
       )}
@@ -684,8 +683,7 @@ function AnnouncementStep({ account, step, postUrl }: { account: Account; step: 
       <ul className="mt-3 space-y-1 text-[13px] leading-snug text-ink-400">
         <li>From @{account.x}: like the post, repost it, and reply to the post itself (a reply to a comment does not count).</li>
         <li>
-          Likes are private on X, so verifying asks you to allow one read of your 5 latest likes: verify before you like
-          anything else.
+          Likes are private on X, so verifying reads your 5 latest likes: verify before you like anything else.
         </li>
         <li>X&apos;s search reaches back 7 days: verify within 7 days of your repost and reply.</li>
       </ul>
@@ -695,8 +693,9 @@ function AnnouncementStep({ account, step, postUrl }: { account: Account; step: 
 
 /**
  * Friday settlement on X: like the post and reply to it, then paste the reply's
- * link. Claim WP signs in to X once to read the like; the reply is read from
- * its link (replyQuest.ts). The form goes to the connect route as a plain GET.
+ * link. Claim WP reads the like with the kept X sign-in (or signs in to X once
+ * when none is kept); the reply is read from its link (replyQuest.ts). The form
+ * goes to the connect route as a plain GET.
  */
 function FridayStep({ account, postUrl }: { account: Account; postUrl: string }) {
   const [reply, setReply] = useState("");

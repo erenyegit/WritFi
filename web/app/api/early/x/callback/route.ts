@@ -1,19 +1,21 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { clearXAuth, publicOrigin, readXAuth, sessionAddress } from "@/lib/early/session";
-import { confirmAnnouncement, confirmArticle, confirmFridayReply, confirmLike, linkX, XLinkError } from "@/lib/early/store";
-import { profileFromCode, redirectUri } from "@/lib/early/xoauth";
+import { linkXFromCode, XLinkError } from "@/lib/early/store";
+import { runXCheck } from "@/lib/early/xcheck";
+import { redirectUri, safeMessage } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
 
 /**
  * X sends the browser back here. The state must match the one this browser
  * started with, for the wallet still signed in; then the account X confirms
- * is linked to that wallet, which also decides the wallet's referral. A sign-in
- * for the like, the article or an announcement step links nothing and only
- * reads the like (an announcement then looks for the repost and the reply, the
- * Friday settlement step reads the pasted reply). The
- * page shows the outcome from ?x=.
+ * is linked to that wallet, which also decides the wallet's referral, and the
+ * sign-in is kept for the steps that read likes. A sign-in for a step (when no
+ * kept one could be used) links nothing: it reads the like (an announcement then
+ * looks for the repost and the reply, the Friday settlement step reads the
+ * pasted reply) and, on the linked account, is kept too. The page shows the
+ * outcome from ?x=.
  */
 export async function GET(req: NextRequest) {
   const origin = publicOrigin(req);
@@ -34,28 +36,18 @@ export async function GET(req: NextRequest) {
   if (!code) return finish("failed");
 
   try {
-    if (pending.check === "like") {
-      return finish(await confirmLike(pending.address, code, pending.verifier, redirectUri(origin)));
+    const redirect = redirectUri(origin);
+    if (pending.check) {
+      const source = { code, verifier: pending.verifier, redirect };
+      const outcome = await runXCheck({ ...pending, check: pending.check }, source);
+      // A fresh sign-in is never "needx"; should it be, it is a failure, not a loop.
+      return finish(outcome === "needx" ? "failed" : outcome);
     }
-    if (pending.check === "article") {
-      return finish(
-        await confirmArticle(pending.address, pending.answer, code, pending.verifier, redirectUri(origin)),
-      );
-    }
-    if (pending.check === "announce") {
-      const step = pending.step ?? "beta_announcement";
-      return finish(await confirmAnnouncement(pending.address, step, code, pending.verifier, redirectUri(origin)));
-    }
-    if (pending.check === "reply") {
-      if (!pending.reply) return finish("replybad");
-      return finish(await confirmFridayReply(pending.address, pending.reply, code, pending.verifier, redirectUri(origin)));
-    }
-    const profile = await profileFromCode(code, pending.verifier, redirectUri(origin));
-    const referral = await linkX(pending.address, profile);
+    const referral = await linkXFromCode(pending.address, code, pending.verifier, redirect);
     return finish(referral === "too_new" ? "young" : "connected");
   } catch (err) {
     if (err instanceof XLinkError) return finish(err.reason);
-    console.error("[early] Sign in with X failed:", err instanceof Error ? err.message : err);
+    console.error("[early] Sign in with X failed:", safeMessage(err));
     return finish("failed");
   }
 }
