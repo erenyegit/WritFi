@@ -17,11 +17,17 @@
  *     settled them (the keeper, their writer, another wallet) and one example
  *     transaction. This report replaces "resolved" for such a fixing;
  *   - when the chain cannot be read for ALERT_AFTER_MIN minutes in a row (then
- *     nothing is being watched), and once when it can be read again.
+ *     nothing is being watched), and once when it can be read again;
+ *   - with ALERT_CAPACITY=on, when /api/health has said for ALERT_AFTER_MIN
+ *     minutes that new puts or calls cannot open (the desk's room above its
+ *     floors is used up), or that the capacity cannot be read; again about
+ *     every ALERT_REPEAT_MIN, at once when the sides change, and once when new
+ *     positions have been able to open for ALERT_AFTER_MIN again.
  *
  * The count comes from the chain alone. https://writ.fi/api/health only adds
  * the keeper's ETH and the Pyth status to a message, when it answers; it is
- * not called on runs that send nothing.
+ * not called on runs that send nothing, unless ALERT_CAPACITY=on, which reads
+ * it on every run (one request a minute; each one reads the chain a few times).
  *
  * State (ALERT_STATE_FILE) remembers what was sent, so a minute schedule does
  * not repeat itself. A failed send exits 1 and leaves the state as it was, so
@@ -44,6 +50,7 @@
  *   ALERT_STATE_FILE          default /data/earn-alert-state.json
  *   ALERT_RPC_URL             default RPC_URL, else the public GIWA Sepolia RPC
  *   ALERT_HEALTH_URL          default https://writ.fi/api/health; "off" to skip it
+ *   ALERT_CAPACITY            on | off (default off): watch checks.capacity on ALERT_HEALTH_URL
  *   ALERT_REPORT              weekly (default: Friday 08:00 UTC fixings) | all | off
  *   ALERT_KEEPER_ADDRESSES    the keeper's sender(s), comma separated (default the desk keeper)
  *   ALERT_EXPLORER_URL        default https://sepolia-explorer.giwa.io
@@ -174,6 +181,32 @@ export interface FailureState {
   lastSentAt: number | null;
 }
 
+/** One side of /api/health's checks.capacity (web/lib/desk/capacity.ts). */
+export type CapacitySide = "open" | "partial" | "closed" | "unknown";
+
+/** What /api/health said about the desk's capacity on this run. */
+export type CapacityView =
+  | { known: true; put: CapacitySide; call: CapacitySide; roomUsdc: string; roomBtc: string; siteOk: boolean | null }
+  | { known: false; reason: string }
+  /** A desk too old to report capacity: nothing to watch, and nothing to say. */
+  | { unsupported: true };
+
+/** A capacity problem seen and not yet over. */
+export interface CapacityState {
+  problem: "closed" | "unknown";
+  /** The sides that cannot open ("put", "call"), when problem is "closed". */
+  closed: string[];
+  /** When the problem was first seen (unix seconds), whatever its sides since. */
+  since: number;
+  lastSentAt: number | null;
+  /** What the last message said ("closed:put,call" or "unknown"); null before one is sent. */
+  sentKey: string | null;
+  /** Since when every side has been fine again; the problem ends once that has lasted ALERT_AFTER_MIN. */
+  okSince?: number | null;
+  /** Since when a closed desk's capacity could not be read; it is said to be unknown once that has lasted ALERT_AFTER_MIN. */
+  unknownSince?: number | null;
+}
+
 export interface AlertState {
   version: 1;
   /** Lowercased core address the state belongs to. */
@@ -189,6 +222,8 @@ export interface AlertState {
   /** Fixings in ALERT_REPORT's scope that still had Open positions at the last check. */
   watch: Record<string, WatchState>;
   failure: FailureState | null;
+  /** ALERT_CAPACITY: the capacity problem being watched, if any. */
+  capacity?: CapacityState | null;
 }
 
 export type Observation =
@@ -211,7 +246,10 @@ export type AlertEvent =
       report?: SettlementReport | { error: string };
     }
   | { kind: "check_failing"; since: number; checks: number; error: string; age: number }
-  | { kind: "check_restored"; since: number; checks: number; age: number };
+  | { kind: "check_restored"; since: number; checks: number; age: number }
+  | { kind: "capacity_out"; closed: string[]; partial: string[]; age: number; repeat: boolean; roomUsdc: string; roomBtc: string; siteOk: boolean | null }
+  | { kind: "capacity_unknown"; age: number; repeat: boolean; reason: string }
+  | { kind: "capacity_back"; was: "closed" | "unknown"; age: number; put: CapacitySide; call: CapacitySide; roomUsdc: string; roomBtc: string };
 
 export type Target =
   | { kind: "discord"; url: string }
@@ -225,6 +263,8 @@ export interface Config {
   stateFile: string;
   rpcUrl: string;
   healthUrl: string | null;
+  /** ALERT_CAPACITY=on: watch the desk's capacity on healthUrl. */
+  capacity?: boolean;
   core: Address;
   /** Values never to print. */
   secrets: string[];
@@ -378,6 +418,105 @@ export function decide(
   };
 }
 
+const SIDES: CapacitySide[] = ["open", "partial", "closed", "unknown"];
+const sideOf = (v: unknown): CapacitySide => (SIDES.includes(v as CapacitySide) ? (v as CapacitySide) : "unknown");
+
+/**
+ * The capacity part of /api/health's answer. An answer that cannot be had, or
+ * a capacity the desk could not compute, is unknown: never open, never empty.
+ */
+export function capacityFromHealth(h: { json: any } | { error: string }): CapacityView {
+  if ("error" in h) return { known: false, reason: `health unavailable (${h.error})` };
+  const c = h.json?.checks?.capacity;
+  if (c == null) return { unsupported: true };
+  if (c.state === "unknown" || typeof c.put !== "object" || typeof c.call !== "object" || c.put == null || c.call == null) {
+    return { known: false, reason: clip(hideUrls(String(c.reason ?? "the desk could not compute it")), 160) };
+  }
+  return {
+    known: true,
+    put: sideOf(c.put.state),
+    call: sideOf(c.call.state),
+    roomUsdc: String(c.roomUsdc ?? "?"),
+    roomBtc: String(c.roomBtc ?? "?"),
+    siteOk: typeof h.json.ok === "boolean" ? h.json.ok : null,
+  };
+}
+
+/**
+ * The capacity watch, like a late fixing: a problem (a side that cannot open,
+ * or a capacity that cannot be read) is said once it has lasted afterSec,
+ * again every repeatSec, and at once when what it is changes. It is over once
+ * every side has been fine for afterSec too, and then said to be over if
+ * anything was said about it. So a desk hovering at its floors, open one
+ * minute and closed the next, is one problem with its repeats, not a message
+ * a minute; and a health read that fails now and then while the desk is
+ * closed changes nothing until the failures have lasted afterSec.
+ */
+export function decideCapacity(
+  prev: CapacityState | null | undefined,
+  view: CapacityView,
+  now: number,
+  cfg: { afterSec: number; repeatSec: number },
+): { events: AlertEvent[]; next: CapacityState | null } {
+  if ("unsupported" in view) return { events: [], next: prev ?? null };
+  const hold = cfg.afterSec - SLACK_SEC;
+  const closed = view.known ? (["put", "call"] as const).filter((k) => view[k] === "closed") : [];
+  const problem: CapacityState["problem"] | null = !view.known
+    ? "unknown"
+    : closed.length
+      ? "closed"
+      : view.put === "unknown" || view.call === "unknown"
+        ? "unknown"
+        : null;
+
+  if (!problem) {
+    if (!prev) return { events: [], next: null };
+    const okSince = prev.okSince ?? now;
+    if (now - okSince < hold) return { events: [], next: { ...prev, okSince, unknownSince: null } };
+    const events: AlertEvent[] =
+      prev.lastSentAt != null && view.known
+        ? [{ kind: "capacity_back", was: prev.problem, age: okSince - prev.since, put: view.put, call: view.call, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc }]
+        : [];
+    return { events, next: null };
+  }
+
+  // A closed desk whose capacity cannot be read now: still closed, as far as
+  // anyone knows, until the reads have failed for afterSec.
+  if (problem === "unknown" && prev?.problem === "closed") {
+    const unknownSince = prev.unknownSince ?? now;
+    if (now - unknownSince < hold) return { events: [], next: { ...prev, okSince: null, unknownSince } };
+  }
+
+  const key = problem === "closed" ? `closed:${closed.join(",")}` : "unknown";
+  const since = prev ? prev.since : now;
+  const long = now - since >= hold;
+  const changed = prev?.sentKey != null && prev.sentKey !== key;
+  const due = prev?.lastSentAt == null || now - prev.lastSentAt >= cfg.repeatSec - SLACK_SEC;
+  const next: CapacityState = {
+    problem,
+    closed: [...closed],
+    since,
+    lastSentAt: prev?.lastSentAt ?? null,
+    sentKey: prev?.sentKey ?? null,
+    okSince: null,
+    unknownSince: null,
+  };
+  const events: AlertEvent[] = [];
+  if (long && (changed || due)) {
+    const repeat = prev?.sentKey === key;
+    if (view.known && problem === "closed") {
+      const partial = (["put", "call"] as const).filter((k) => view[k] === "partial");
+      events.push({ kind: "capacity_out", closed: [...closed], partial: [...partial], age: now - since, repeat, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc, siteOk: view.siteOk });
+    } else {
+      const reason = view.known ? `the desk reports ${view.put === "unknown" ? "puts" : "calls"} as unknown` : view.reason;
+      events.push({ kind: "capacity_unknown", age: now - since, repeat, reason });
+    }
+    next.lastSentAt = now;
+    next.sentKey = key;
+  }
+  return { events, next };
+}
+
 // ----------------------------------------------------------------- formatting
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -420,8 +559,33 @@ export function reportLine(e: Extract<AlertEvent, { kind: "report" }>, explorer:
   return `Writ Earn: ${all} of ${fix} ${r.open === 0 ? (r.total === 1 ? "is" : "are") : "are"} settled${when}. Settled ${by.join(", ")}.${open}${late}${example}`;
 }
 
+const amount = (v: string, digits: number) => (Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : "?");
+const sideName = (k: string) => (k === "put" ? "puts" : "calls");
+
+/** One capacity event as a line. */
+export function capacityLine(e: Extract<AlertEvent, { kind: "capacity_out" | "capacity_unknown" | "capacity_back" }>): string {
+  if (e.kind === "capacity_unknown") {
+    return `Writ Earn capacity: whether new positions can open could not be read for ${fmtAge(e.age)}${e.repeat ? " (unchanged)" : ""}: ${clip(e.reason, 160)}. Treat it as unknown, not as open.`;
+  }
+  const room = `Room above the floors: ${amount(e.roomBtc, 4)} BTC and ${amount(e.roomUsdc, 2)} USDC, held quotes counted.`;
+  if (e.kind === "capacity_back") {
+    const how = e.put === e.call ? `puts and calls ${e.put}` : `puts ${e.put}, calls ${e.call}`;
+    const what = e.was === "unknown" ? "capacity can be read again" : "new positions can open again";
+    return `Writ Earn capacity: ${what} after ${fmtAge(e.age)} (${how}). ${room}`;
+  }
+  const both = e.closed.length === 2;
+  const what = both ? "puts or calls" : sideName(e.closed[0]);
+  const other = both ? "" : e.partial.length ? ` (${sideName(e.partial[0])} only at some strikes)` : ` (${sideName(e.closed[0] === "put" ? "call" : "put")} still can)`;
+  const site = e.siteOk === true ? " The site is otherwise healthy." : e.siteOk === false ? " /api/health also reports a fault." : "";
+  return `Writ Earn capacity: no new ${what} can open${other}, for ${fmtAge(e.age)}${e.repeat ? " (unchanged)" : ""}.${site} ${room} Fund the maker (depositMakerUsdc, depositMakerBtc).`;
+}
+
 export function eventLine(e: AlertEvent): string {
   switch (e.kind) {
+    case "capacity_out":
+    case "capacity_unknown":
+    case "capacity_back":
+      return capacityLine(e);
     case "first":
       return `Writ Earn: ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} still unsettled ${fmtAge(e.age)} after expiry.`;
     case "changed":
@@ -449,7 +613,7 @@ const wantsContext = (e: AlertEvent) => e.kind === "first" || e.kind === "change
 export function formatMessage(events: AlertEvent[], context: string | null, explorer = EXPLORER): string {
   // A report and every line about a weekly fixing are always shown, first;
   // only short test expiries beyond MAX_LINES fold into the "more" line.
-  const key = (e: AlertEvent) => (e.kind === "report" || ("expiry" in e && isWeeklyFixing(e.expiry)) ? 0 : 1);
+  const key = (e: AlertEvent) => (e.kind === "report" || e.kind.startsWith("capacity_") || ("expiry" in e && isWeeklyFixing(e.expiry)) ? 0 : 1);
   const must = events.filter((e) => key(e) === 0);
   const others = events.filter((e) => key(e) === 1);
   const room = Math.max(0, MAX_LINES - must.length);
@@ -594,6 +758,10 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
   const health = env.ALERT_HEALTH_URL ?? HEALTH_URL;
   const report = (env.ALERT_REPORT || "weekly").trim().toLowerCase();
   if (report !== "weekly" && report !== "all" && report !== "off") throw new ConfigError("ALERT_REPORT must be weekly, all or off");
+  const capacityRaw = (env.ALERT_CAPACITY || "off").trim().toLowerCase();
+  if (capacityRaw !== "on" && capacityRaw !== "off") throw new ConfigError("ALERT_CAPACITY must be on or off");
+  const healthUrl = health === "" || health.toLowerCase() === "off" ? null : httpUrl("ALERT_HEALTH_URL", health);
+  if (capacityRaw === "on" && !healthUrl) throw new ConfigError("ALERT_CAPACITY=on reads ALERT_HEALTH_URL, which is off");
   const keepers = (env.ALERT_KEEPER_ADDRESSES || DESK_KEEPER).split(",").map((a) => a.trim()).filter(Boolean);
   for (const k of keepers) if (!isAddress(k, { strict: false })) throw new ConfigError("ALERT_KEEPER_ADDRESSES must be 0x addresses, comma separated");
   return {
@@ -602,7 +770,8 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
     repeatSec: number(env, "ALERT_REPEAT_MIN", 15, 1, 7 * 24 * 60) * 60,
     stateFile: resolve(env.ALERT_STATE_FILE || DEFAULT_STATE_FILE),
     rpcUrl: httpUrl("ALERT_RPC_URL", env.ALERT_RPC_URL || env.RPC_URL || PUBLIC_RPC),
-    healthUrl: health === "" || health.toLowerCase() === "off" ? null : httpUrl("ALERT_HEALTH_URL", health),
+    healthUrl,
+    capacity: capacityRaw === "on",
     core,
     secrets,
     heartbeatUrl: env.ALERT_HEARTBEAT_URL ? httpUrl("ALERT_HEARTBEAT_URL", env.ALERT_HEARTBEAT_URL) : null,
@@ -635,7 +804,8 @@ export function readState(file: string, core: string): { state: AlertState; warn
     const s = JSON.parse(readFileSync(file, "utf8"));
     if (s?.version !== 1 || typeof s.core !== "string" || typeof s.expiries !== "object" || s.expiries == null) throw new Error("unknown shape");
     const watch = typeof s.watch === "object" && s.watch != null ? s.watch : {};
-    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, expiries: s.expiries, watch, failure: s.failure ?? null }, warning: null };
+    const capacity = typeof s.capacity === "object" && s.capacity != null && typeof s.capacity.since === "number" ? s.capacity : null;
+    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}) }, warning: null };
   } catch (err) {
     return { state: emptyState(core), warning: `state file unreadable (${(err as Error).message}); starting from an empty state` };
   }
@@ -1052,6 +1222,25 @@ export async function main(argv: string[], env: Record<string, string | undefine
     let events = decided.events;
     (obs.ok ? out : fail)(summary(obs, prev.core === cfg.core.toLowerCase() ? prev : emptyState(cfg.core), now));
 
+    // The capacity watch reads /api/health on every run; the answer also serves
+    // as the message's keeper and Pyth context below.
+    let health: { json: any } | { error: string } | null = null;
+    if (cfg.capacity && cfg.healthUrl) {
+      health = await fetchHealth(cfg.healthUrl);
+      const view = capacityFromHealth(health);
+      const prevCap = prev.core === cfg.core.toLowerCase() ? prev.capacity : null;
+      const cap = decideCapacity(prevCap, view, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec });
+      events = [...events, ...cap.events];
+      next.capacity = cap.next;
+      const said =
+        "unsupported" in view
+          ? "the desk does not report it"
+          : view.known
+            ? `put ${view.put}, call ${view.call}; room ${amount(view.roomBtc, 4)} BTC, ${amount(view.roomUsdc, 2)} USDC`
+            : `unknown (${view.reason})`;
+      out(`capacity: ${said}`);
+    }
+
     // A fixing that is all settled: who settled it, read now. When that read
     // fails, the report waits for the next run (its watch and late alert are
     // kept); after REPORT_TRIES runs it goes out saying the details could not
@@ -1089,7 +1278,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
 
     let context: string | null = null;
     if (cfg.healthUrl && events.some(wantsContext)) {
-      const h = await fetchHealth(cfg.healthUrl);
+      const h = health ?? (await fetchHealth(cfg.healthUrl));
       const u = new URL(cfg.healthUrl);
       const shown = u.origin + u.pathname.replace(/^\/$/, "");
       const part = "json" in h ? healthContext(h.json, { withOverdue: !obs.ok }) : `health unavailable (${h.error})`;

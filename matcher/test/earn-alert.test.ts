@@ -30,7 +30,10 @@ import {
   OPEN,
   PAGE,
   TEST_MESSAGE,
+  capacityFromHealth,
+  capacityLine,
   decide,
+  decideCapacity,
   isWeeklyFixing,
   findToken,
   main,
@@ -1274,5 +1277,300 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
     const copied = await cli(["--telegram-chats"], { ALERT_TELEGRAM_BOT_TOKEN: `Token: \u2066${TG_TOKEN.replace("7777777", "77777770")}\u2069 thanks\n`, ALERT_TELEGRAM_API_URL: tg });
     assert.equal(copied.code, 1, "a different token reaches the API (the stand-in answers 404)");
     assert.doesNotMatch(copied.stdout + copied.stderr, /TELEGRAM-TOKEN|77777770/);
+  });
+});
+
+// ------------------------------------------------------------- capacity watch
+
+describe("capacity watch (ALERT_CAPACITY)", () => {
+  const T0 = FIX + 3600;
+  const closedBoth = { json: { ok: true, checks: { capacity: { ok: false, roomUsdc: "2.81", roomBtc: "0.00000000", put: { state: "closed" }, call: { state: "closed" } } } } };
+  const putOnly = { json: { ok: true, checks: { capacity: { ok: false, roomUsdc: "900.00", roomBtc: "0.00000000", put: { state: "closed" }, call: { state: "open" } } } } };
+  const openBoth = { json: { ok: true, checks: { capacity: { ok: true, roomUsdc: "2002.81", roomBtc: "1.00000000", put: { state: "open" }, call: { state: "open" } } } } };
+
+  test("health's answer: sides, unknown when it cannot be had or computed, unsupported when the desk does not report it", () => {
+    assert.deepEqual(capacityFromHealth(closedBoth), { known: true, put: "closed", call: "closed", roomUsdc: "2.81", roomBtc: "0.00000000", siteOk: true });
+    assert.deepEqual(capacityFromHealth({ error: "HTTP 502" }), { known: false, reason: "health unavailable (HTTP 502)" });
+    assert.deepEqual(capacityFromHealth({ json: { ok: false, checks: { capacity: { ok: null, state: "unknown", reason: "maker book unreadable: over rate limit" } } } }), {
+      known: false,
+      reason: "maker book unreadable: over rate limit",
+    });
+    assert.deepEqual(capacityFromHealth({ json: { ok: true, checks: { settlement: {} } } }), { unsupported: true });
+    // A side state the watch does not know is unknown, not open.
+    assert.equal((capacityFromHealth({ json: { checks: { capacity: { put: { state: "weird" }, call: { state: "open" } } } } }) as any).put, "unknown");
+  });
+
+  test("closed: nothing before ALERT_AFTER_MIN, one alert at it, quiet, a repeat, back once", () => {
+    const v = capacityFromHealth(closedBoth);
+    let r = decideCapacity(null, v, T0, CFG);
+    assert.deepEqual(r.events, []);
+    assert.equal(r.next!.since, T0);
+    r = decideCapacity(r.next, v, T0 + 300, CFG);
+    assert.deepEqual(r.events, [], "5 min in: not yet");
+    r = decideCapacity(r.next, v, T0 + 600, CFG);
+    assert.equal(r.events.length, 1);
+    assert.deepEqual(r.events[0], { kind: "capacity_out", closed: ["put", "call"], partial: [], age: 600, repeat: false, roomUsdc: "2.81", roomBtc: "0.00000000", siteOk: true });
+    r = decideCapacity(r.next, v, T0 + 900, CFG);
+    assert.deepEqual(r.events, [], "no repeat within ALERT_REPEAT_MIN");
+    r = decideCapacity(r.next, v, T0 + 1500, CFG);
+    assert.equal(r.events.length, 1);
+    assert.equal((r.events[0] as any).repeat, true);
+    r = decideCapacity(r.next, capacityFromHealth(openBoth), T0 + 1560, CFG);
+    assert.deepEqual(r.events, [], "open again, but not yet for ALERT_AFTER_MIN");
+    assert.equal(r.next!.okSince, T0 + 1560);
+    r = decideCapacity(r.next, capacityFromHealth(openBoth), T0 + 2160, CFG);
+    assert.deepEqual(r.events, [{ kind: "capacity_back", was: "closed", age: 1560, put: "open", call: "open", roomUsdc: "2002.81", roomBtc: "1.00000000" }]);
+    assert.equal(r.next, null);
+    assert.deepEqual(decideCapacity(r.next, capacityFromHealth(openBoth), T0 + 2220, CFG).events, []);
+  });
+
+  test("a change of sides goes out at once; a problem over before ALERT_AFTER_MIN says nothing", () => {
+    let r = decideCapacity(null, capacityFromHealth(closedBoth), T0, CFG);
+    r = decideCapacity(r.next, capacityFromHealth(closedBoth), T0 + 600, CFG);
+    assert.equal(r.events.length, 1);
+    r = decideCapacity(r.next, capacityFromHealth(putOnly), T0 + 660, CFG);
+    assert.equal(r.events.length, 1, "calls reopened: said at once");
+    assert.deepEqual((r.events[0] as any).closed, ["put"]);
+    assert.equal(r.next!.since, T0, "the problem's start is kept");
+
+    const brief = decideCapacity(null, capacityFromHealth(closedBoth), T0, CFG);
+    let over = decideCapacity(brief.next, capacityFromHealth(openBoth), T0 + 120, CFG);
+    assert.deepEqual(over.events, []);
+    over = decideCapacity(over.next, capacityFromHealth(openBoth), T0 + 720, CFG);
+    assert.deepEqual(over.events, [], "never said, so its end is not said either");
+    assert.equal(over.next, null);
+  });
+
+  test("unknown is its own problem, said after ALERT_AFTER_MIN, and never counted as open", () => {
+    const u = capacityFromHealth({ error: "rate limited" });
+    let r = decideCapacity(null, u, T0, CFG);
+    r = decideCapacity(r.next, u, T0 + 600, CFG);
+    assert.deepEqual(r.events, [{ kind: "capacity_unknown", age: 600, repeat: false, reason: "health unavailable (rate limited)" }]);
+    r = decideCapacity(r.next, capacityFromHealth(openBoth), T0 + 660, CFG);
+    assert.deepEqual(r.events, []);
+    r = decideCapacity(r.next, capacityFromHealth(openBoth), T0 + 1260, CFG);
+    assert.equal(r.events.length, 1);
+    assert.equal((r.events[0] as any).kind, "capacity_back");
+    assert.equal((r.events[0] as any).was, "unknown");
+    assert.equal((r.events[0] as any).age, 660);
+    // One side the desk could not price is unknown too, unless the other is closed.
+    const half = capacityFromHealth({ json: { ok: true, checks: { capacity: { roomUsdc: "5", roomBtc: "1", put: { state: "open" }, call: { state: "unknown" } } } } });
+    const h1 = decideCapacity(null, half, T0, CFG);
+    assert.equal(h1.next!.problem, "unknown");
+  });
+
+  test("closed, then a health read that fails now and then: still closed; failing for ALERT_AFTER_MIN: unknown at once", () => {
+    const c = capacityFromHealth(closedBoth);
+    const u = capacityFromHealth({ error: "rate limited" });
+    let r = decideCapacity(null, c, T0, CFG);
+    r = decideCapacity(r.next, c, T0 + 600, CFG);
+    assert.equal(r.events.length, 1);
+    r = decideCapacity(r.next, u, T0 + 660, CFG);
+    assert.deepEqual(r.events, [], "one failed read changes nothing");
+    assert.equal(r.next!.problem, "closed");
+    r = decideCapacity(r.next, c, T0 + 720, CFG);
+    assert.deepEqual(r.events, []);
+    assert.equal(r.next!.unknownSince, null, "a good read clears the failures");
+    r = decideCapacity(r.next, u, T0 + 780, CFG);
+    r = decideCapacity(r.next, u, T0 + 1200, CFG);
+    assert.deepEqual(r.events, [], "failing for 7 min: not yet");
+    r = decideCapacity(r.next, u, T0 + 1380, CFG);
+    assert.equal(r.events.length, 1, "failing for 10 min: unknown, said at once (a change)");
+    assert.equal(r.events[0].kind, "capacity_unknown");
+    assert.equal((r.events[0] as any).age, 1380, "counted from the start of the problem");
+    r = decideCapacity(r.next, c, T0 + 1440, CFG);
+    assert.equal(r.events.length, 1, "readable and still closed: said at once (a change)");
+    assert.equal(r.events[0].kind, "capacity_out");
+  });
+
+  test("a desk hovering at its floors is one problem with its repeats, not a message a minute", () => {
+    const c = capacityFromHealth(closedBoth);
+    const o = capacityFromHealth(openBoth);
+    let r: { events: any[]; next: any } = { events: [], next: null };
+    const sent: string[] = [];
+    // Closed and open on alternate minutes for an hour.
+    for (let m = 0; m <= 60; m++) {
+      r = decideCapacity(r.next, m % 2 ? o : c, T0 + m * 60, CFG);
+      sent.push(...r.events.map((e) => `${m}:${e.kind}${e.repeat ? "(repeat)" : ""}`));
+    }
+    assert.deepEqual(sent, ["10:capacity_out", "26:capacity_out(repeat)", "42:capacity_out(repeat)", "58:capacity_out(repeat)"]);
+    // Then open for good: back once, ALERT_AFTER_MIN later.
+    for (let m = 61; m <= 75; m++) {
+      r = decideCapacity(r.next, o, T0 + m * 60, CFG);
+      sent.push(...r.events.map((e) => `${m}:${e.kind}`));
+    }
+    assert.deepEqual(sent.slice(4), ["71:capacity_back"]);
+  });
+
+  test("unknown, then the desk reads closed: closed is said at once, timed from the start of the problem", () => {
+    const u = capacityFromHealth({ error: "HTTP 502" });
+    let r = decideCapacity(null, u, T0, CFG);
+    r = decideCapacity(r.next, u, T0 + 600, CFG);
+    assert.equal(r.events[0].kind, "capacity_unknown");
+    r = decideCapacity(r.next, capacityFromHealth(closedBoth), T0 + 660, CFG);
+    assert.equal(r.events.length, 1);
+    assert.equal(r.events[0].kind, "capacity_out");
+    assert.equal((r.events[0] as any).age, 660);
+  });
+
+  test("a desk that does not report capacity keeps the state and sends nothing", () => {
+    const prev = { problem: "closed" as const, closed: ["put"], since: T0, lastSentAt: T0 + 600, sentKey: "closed:put" };
+    assert.deepEqual(decideCapacity(prev, { unsupported: true }, T0 + 1200, CFG), { events: [], next: prev });
+  });
+
+  test("the lines read as agreed", () => {
+    assert.equal(
+      capacityLine({ kind: "capacity_out", closed: ["put", "call"], partial: [], age: 600, repeat: false, roomUsdc: "2.81", roomBtc: "0.00000000", siteOk: true }),
+      "Writ Earn capacity: no new puts or calls can open, for 10 min. The site is otherwise healthy. Room above the floors: 0.0000 BTC and 2.81 USDC, held quotes counted. Fund the maker (depositMakerUsdc, depositMakerBtc).",
+    );
+    assert.equal(
+      capacityLine({ kind: "capacity_out", closed: ["put"], partial: [], age: 1500, repeat: true, roomUsdc: "900.00", roomBtc: "0.00000000", siteOk: null }),
+      "Writ Earn capacity: no new puts can open (calls still can), for 25 min (unchanged). Room above the floors: 0.0000 BTC and 900.00 USDC, held quotes counted. Fund the maker (depositMakerUsdc, depositMakerBtc).",
+    );
+    assert.equal(
+      capacityLine({ kind: "capacity_out", closed: ["call"], partial: ["put"], age: 600, repeat: false, roomUsdc: "3", roomBtc: "0.5", siteOk: false }),
+      "Writ Earn capacity: no new calls can open (puts only at some strikes), for 10 min. /api/health also reports a fault. Room above the floors: 0.5000 BTC and 3.00 USDC, held quotes counted. Fund the maker (depositMakerUsdc, depositMakerBtc).",
+    );
+    assert.equal(
+      capacityLine({ kind: "capacity_unknown", age: 600, repeat: false, reason: "health unavailable (HTTP 502)" }),
+      "Writ Earn capacity: whether new positions can open could not be read for 10 min: health unavailable (HTTP 502). Treat it as unknown, not as open.",
+    );
+    assert.equal(
+      capacityLine({ kind: "capacity_back", was: "closed", age: 11_400, put: "open", call: "partial", roomUsdc: "2002.81", roomBtc: "1.00000000" }),
+      "Writ Earn capacity: new positions can open again after 3 h 10 min (puts open, calls partial). Room above the floors: 1.0000 BTC and 2002.81 USDC, held quotes counted.",
+    );
+    // Never folded into "and N more" with short test expiries, and no keeper context on its own.
+    const many = Array.from({ length: 12 }, (_, i) => ({ kind: "first" as const, expiry: FIX + 900 * (i + 1), count: 1, age: 700 }));
+    const text = formatMessage([...many, { kind: "capacity_unknown", age: 600, repeat: false, reason: "x" }], "Keeper ctx");
+    assert.match(text, /Writ Earn capacity: whether new positions can open/);
+    assert.equal(formatMessage([{ kind: "capacity_unknown", age: 600, repeat: false, reason: "x" }], "Keeper ctx").includes("Keeper ctx"), false);
+  });
+
+  test("config: off by default; on needs a health URL; anything else is refused", () => {
+    assert.equal(readConfig({}, { needTarget: false }).capacity, false);
+    assert.equal(readConfig({ ALERT_CAPACITY: "on" }, { needTarget: false }).capacity, true);
+    assert.throws(() => readConfig({ ALERT_CAPACITY: "on", ALERT_HEALTH_URL: "off" }, { needTarget: false }), /ALERT_CAPACITY=on reads ALERT_HEALTH_URL/);
+    assert.throws(() => readConfig({ ALERT_CAPACITY: "yes" }, { needTarget: false }), /ALERT_CAPACITY must be on or off/);
+  });
+
+  test("the state file keeps the capacity watch", () => {
+    mkdirSync(DIR, { recursive: true });
+    const file = resolve(DIR, "capacity-state.json");
+    const st: AlertState = { ...emptyState(CORE), capacity: { problem: "closed", closed: ["put", "call"], since: T0, lastSentAt: T0 + 600, sentKey: "closed:put,call" } };
+    writeState(file, st);
+    assert.deepEqual(readState(file, CORE).state.capacity, st.capacity);
+    rmSync(file);
+  });
+});
+
+describe("capacity watch end to end (stand-in chain, health and webhook)", () => {
+  let rpc: Awaited<ReturnType<typeof chain>>;
+  let hook: Awaited<ReturnType<typeof webhook>>;
+  let healthUrl = "";
+  let healthCalls = 0;
+  let capacity: any = null;
+  let state = "";
+  const now = () => Math.floor(Date.now() / 1000);
+  const env = (over: Record<string, string> = {}) => ({
+    ALERT_RPC_URL: rpc.url,
+    ALERT_HEALTH_URL: healthUrl,
+    ALERT_STATE_FILE: state,
+    ALERT_WEBHOOK_KIND: "discord",
+    ALERT_WEBHOOK_URL: `${hook.url}/api/webhooks/1/CAP-TOKEN-do-not-print`,
+    ALERT_CAPACITY: "on",
+    ...over,
+  });
+
+  before(async () => {
+    rmSync(resolve(DIR, "capacity"), { recursive: true, force: true });
+    mkdirSync(resolve(DIR, "capacity"), { recursive: true });
+    state = resolve(DIR, "capacity/state.json");
+    rpc = await chain();
+    hook = await webhook();
+    healthUrl = await serve((_req, _body, res) => {
+      healthCalls++;
+      if (capacity === "fail") {
+        res.writeHead(502, { "content-type": "text/html" });
+        res.end("<html>bad gateway</html>");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true, state: "no_capacity", checks: { settlement: { ok: true, overdue: 0 }, pyth: { ok: true }, ...(capacity ? { capacity } : {}) } }));
+    });
+    healthUrl += "/api/health";
+    // Nothing overdue: only the capacity can speak.
+    rpc.positions = [{ expiry: now() + 7 * 86_400, state: OPEN }];
+  });
+
+  test("a closed desk is watched on every run, alerted once it has lasted, and said back once", async () => {
+    capacity = { ok: false, roomUsdc: "2.81", roomBtc: "0.00000000", put: { state: "closed" }, call: { state: "closed" } };
+    healthCalls = 0;
+    hook.hits.length = 0;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /capacity: put closed, call closed; room 0\.0000 BTC, 2\.81 USDC/);
+    assert.equal(healthCalls, 1, "read on a run that sends nothing");
+    assert.equal(hook.hits.length, 0, "not yet ALERT_AFTER_MIN");
+    const saved = JSON.parse(readFileSync(state, "utf8"));
+    assert.equal(saved.capacity.problem, "closed");
+
+    // Ten minutes later, as far as the state knows.
+    saved.capacity.since -= 600;
+    writeFileSync(state, JSON.stringify(saved));
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.content, /^Writ Earn capacity: no new puts or calls can open, for 10 min\. The site is otherwise healthy\. Room above the floors: 0\.0000 BTC and 2\.81 USDC/);
+    assert.equal(healthCalls, 2, "one health read per run, reused");
+    assert.ok(!(r.stdout + r.stderr).includes("CAP-TOKEN"));
+
+    hook.hits.length = 0;
+    r = await cli([], env());
+    assert.equal(hook.hits.length, 0, "no repeat within ALERT_REPEAT_MIN");
+
+    capacity = { ok: true, roomUsdc: "2002.81", roomBtc: "1.00000000", put: { state: "open" }, call: { state: "open" } };
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 0, "open again, not yet for ALERT_AFTER_MIN");
+    const fine = JSON.parse(readFileSync(state, "utf8"));
+    assert.equal(typeof fine.capacity.okSince, "number");
+    // Ten minutes of open, as far as the state knows.
+    fine.capacity.okSince -= 600;
+    writeFileSync(state, JSON.stringify(fine));
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.content, /^Writ Earn capacity: new positions can open again after \d+ min \(puts and calls open\)\./);
+    assert.equal(JSON.parse(readFileSync(state, "utf8")).capacity, null);
+  });
+
+  test("a health page that cannot be read: unknown after ALERT_AFTER_MIN, never open", async () => {
+    capacity = "fail";
+    hook.hits.length = 0;
+    rmSync(state, { force: true });
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /capacity: unknown \(health unavailable \(HTTP 502\)\)/);
+    assert.equal(hook.hits.length, 0);
+    const st = JSON.parse(readFileSync(state, "utf8"));
+    st.capacity.since -= 600;
+    writeFileSync(state, JSON.stringify(st));
+    r = await cli([], env());
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.content, /^Writ Earn capacity: whether new positions can open could not be read for 10 min: health unavailable \(HTTP 502\)\. Treat it as unknown, not as open\.$/);
+    rmSync(state, { force: true });
+  });
+
+  test("a desk without the capacity field: no message, and off by default reads no health", async () => {
+    capacity = null;
+    hook.hits.length = 0;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /capacity: the desk does not report it/);
+    assert.equal(hook.hits.length, 0);
+    healthCalls = 0;
+    r = await cli([], env({ ALERT_CAPACITY: "" }));
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(healthCalls, 0);
   });
 });

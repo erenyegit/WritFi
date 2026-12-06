@@ -569,7 +569,19 @@ and posts to the team's chat:
   the sender of the transaction that emitted each position's
   `OptionSettled`, as `web/scripts/expiry-report.mjs` reads it. If those
   reads fail, the report waits for the next run, up to 5 runs (about 5
-  minutes), and is then sent once, saying the details could not be read.
+  minutes), and is then sent once, saying the details could not be read;
+- with `ALERT_CAPACITY=on`, when `/api/health` has said for `ALERT_AFTER_MIN`
+  that new puts or calls cannot open, for example
+  `Writ Earn capacity: no new puts or calls can open, for 10 min. The site is otherwise healthy. Room above the floors: 0.0000 BTC and 2.81 USDC, held quotes counted. Fund the maker (depositMakerUsdc, depositMakerBtc).`;
+  again about every `ALERT_REPEAT_MIN`, at once when the closed sides change,
+  and once when new positions have been able to open for `ALERT_AFTER_MIN`
+  again. A desk hovering at its floors (open one minute, closed the next) is
+  one problem with its repeats, and a health read that fails now and then
+  while the desk is closed changes nothing until the failures have lasted
+  `ALERT_AFTER_MIN`. A capacity the desk cannot
+  compute, or a health answer that cannot be had, is its own message ("could
+  not be read … Treat it as unknown, not as open"), never counted as open.
+  A desk that does not report `checks.capacity` yet sends nothing.
 
 A fixing is watched from the first check that sees it Open. If that check
 comes after its expiry (the task started late, or the state was lost), the
@@ -586,7 +598,9 @@ minute old and says `overdue: none` or names the fixing.
 
 The script reads the chain only. It sends no transaction and needs no key.
 The count comes from the chain alone. `/api/health` only adds the keeper's ETH
-and the Pyth status to a message, and it is called only on runs that send.
+and the Pyth status to a message, and it is called only on runs that send,
+unless `ALERT_CAPACITY=on`: then every run reads it once (one request a minute
+to writ.fi, which reads the chain a few times for it).
 The script never prints a webhook URL, bot token, chat id or heartbeat URL.
 
 | Env (on the matcher app) | Value |
@@ -599,6 +613,7 @@ The script never prints a webhook URL, bot token, chat id or heartbeat URL.
 | `ALERT_STATE_FILE` | optional, default `/data/earn-alert-state.json`; must be on the volume. Without it, a redeploy forgets what was sent, and every expiry still overdue is alerted once more. |
 | `ALERT_RPC_URL` | optional; default `RPC_URL`, else `https://sepolia-rpc.giwa.io` |
 | `ALERT_HEALTH_URL` | optional; default `https://writ.fi/api/health`, `off` to skip it |
+| `ALERT_CAPACITY` | optional; `on` watches `checks.capacity` on `ALERT_HEALTH_URL` (needs it on), default `off` |
 | `EARN_CORE_ADDRESS` | optional; default the address above (`web/lib/deployments.ts`) |
 | `ALERT_REPORT` | optional; `weekly` (default, Friday 08:00 UTC fixings), `all` or `off` |
 | `ALERT_KEEPER_ADDRESSES` | optional; the keeper's sender(s), comma separated; default `0xFCCFf4324BE8cB6c42eC1a382942E715EdbeA788` |
