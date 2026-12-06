@@ -72,7 +72,7 @@ export const deskConfig = {
   testQuoteTtlSec: Number(process.env.TEST_QUOTE_TTL_SEC ?? 60),
   /** Sizes are whole lots of 0.0001 BTC (10,000 sats). */
   lotSats: 10_000n,
-  /** Warn when the maker's free balances drop below these. */
+  /** Warn when the maker's room above the floors (free, less floor and held quotes) drops below these. */
   lowUsdc: BigInt(process.env.LOW_LIQUIDITY_USDC ?? 200_000_000), // 200 USDC
   lowBtc: BigInt(process.env.LOW_LIQUIDITY_BTC ?? 2_000_000), // 0.02 BTC
   /** Below this the keeper may not cover a settlement run's gas. */
