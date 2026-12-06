@@ -6,15 +6,18 @@ import { deployment } from "@/lib/deployments";
 import { readBook } from "@/lib/desk/book";
 import { publicClient } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
-import { betaGated, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
-import { outstanding } from "@/lib/desk/admission";
+import { betaGated, betaLimits, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
+import { heldNeed, outstanding } from "@/lib/desk/admission";
+import { capacity, siteState, type Capacity, type Side } from "@/lib/desk/capacity";
 import { heldQuotesFrom } from "@/lib/desk/gate";
 import { findDue, keeperLastRun } from "@/lib/desk/keeper";
 import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
 import { getSpot, pythSpotError } from "@/lib/desk/price";
+import { priceOption, strikeLadder, YEAR_SEC } from "@/lib/desk/pricing";
 import { quoterAddress } from "@/lib/desk/quote";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { errorLine } from "@/lib/desk/rpcFallback";
+import { upcomingExpiries } from "@/lib/expiry";
 
 export const dynamic = "force-dynamic";
 
@@ -36,6 +39,19 @@ const overdueAfterSec = () => {
   return (Number.isFinite(min) && min >= 2 && min <= 24 * 60 ? min : 30) * 60;
 };
 const iso = (ms: number | null) => (ms ? new Date(ms).toISOString() : null);
+const usdcText = (v: bigint) => (Number(v) / 1e6).toFixed(2);
+const btcText = (v: bigint) => (Number(v) / 1e8).toFixed(8);
+
+const sideJson = (s: Side) => ({
+  state: s.state,
+  cellsOpen: s.cellsOpen,
+  cells: s.cells,
+  unquotable: s.unquotable,
+  maxBtcEveryCell: btcText(s.maxQtyEveryCell),
+  smallest: s.smallest
+    ? { btc: btcText(s.smallest.qty), needsBtc: btcText(s.smallest.btc), needsUsdc: usdcText(s.smallest.usdc) }
+    : null,
+});
 
 /**
  * One call that answers "can people trade and will positions settle?". It
@@ -61,6 +77,54 @@ export async function GET(req: NextRequest) {
   ]);
 
   const maker = book.ok ? book.value.maker : null;
+
+  // What quotes can still use: the listed Friday cells, priced as quotes are,
+  // against the maker's room above the floors and the quotes held right now.
+  // Unknown, not empty, when the book or the price cannot be read.
+  const floors = betaLimits();
+  const held = heldNeed(deskConfig.makerAddress);
+  const cap: Capacity = (() => {
+    if (!book.ok) return capacity({ unknown: `maker book unreadable: ${book.error}` });
+    if (!spot.ok) return capacity({ unknown: `no price: ${spot.error}` });
+    try {
+      const usd = spot.value.usd;
+      const now = Math.floor(Date.now() / 1000);
+      const lim = book.value.limits;
+      // The board's cells that priceQuote would take now (its tenor bounds), priced as it prices them.
+      const expiries = upcomingExpiries(now).filter(
+        (e) => e >= now + Number(lim.minTenor) + 120 && e <= now + Number(lim.maxTenor),
+      );
+      const cells = (isPut: boolean) =>
+        expiries.flatMap((e) =>
+          strikeLadder(isPut, usd).map((k) => {
+            const bidPerBtc = priceOption(isPut, usd, k, (e - now) / YEAR_SEC, surface.iv(e, k, usd, now)).bidPerBtc;
+            if (!Number.isFinite(bidPerBtc)) throw new Error(`no price for ${isPut ? "put" : "call"} ${k}`);
+            return { strike: BigInt(Math.round(k * 1e8)), bidPerBtc };
+          }),
+        );
+      const halted = lim.paused ? "market paused" : !book.value.maker.active ? "maker inactive" : null;
+      return capacity({
+        usdcFree: book.value.maker.usdcFree,
+        btcFree: book.value.maker.btcFree,
+        floorUsdc: floors.floorUsdc,
+        floorBtc: floors.floorBtc,
+        heldUsdc: held.usdc,
+        heldBtc: held.btc,
+        minNotional: lim.minPositionNotional,
+        maxNotional: lim.maxPositionNotional,
+        maxTotalNotional: lim.maxTotalNotional,
+        totalOpenNotional: lim.totalOpenNotional,
+        lot: deskConfig.lotSats,
+        maxPremiumPerBtc: book.value.maker.maxPremiumPerBtc,
+        halted,
+        puts: cells(true),
+        calls: cells(false),
+      });
+    } catch (e) {
+      return capacity({ unknown: `capacity not computed: ${errorLine(e)}` });
+    }
+  })();
+  const capKnown = cap.state === "known";
   const paused = book.ok ? book.value.limits.paused : null;
   const signerMatches = !!(maker && quoter.ok && maker.signer.toLowerCase() === quoter.value.toLowerCase());
   const overdue = due.ok ? due.value.groups.reduce((n, g) => n + g.ids.length, 0) : null;
@@ -86,10 +150,25 @@ export async function GET(req: NextRequest) {
           paused,
           usdcFree: (Number(maker.usdcFree) / 1e6).toFixed(2),
           btcFree: (Number(maker.btcFree) / 1e8).toFixed(8),
-          lowUsdc: maker.usdcFree < deskConfig.lowUsdc,
-          lowBtc: maker.btcFree < deskConfig.lowBtc,
+          // Measured above the floors: below them nothing is quoted anyway.
+          lowUsdc: capKnown ? cap.roomUsdc < deskConfig.lowUsdc : null,
+          lowBtc: capKnown ? cap.roomBtc < deskConfig.lowBtc : null,
         }
       : { ok: false, error: book.ok ? "no maker" : book.error },
+    // What new positions can still open. Never changes the status code: a desk
+    // at its floors is working, just full. See state below.
+    capacity: capKnown
+      ? {
+          ok: cap.put.state === "unknown" || cap.call.state === "unknown" ? null : cap.put.state === "open" && cap.call.state === "open",
+          roomUsdc: usdcText(cap.roomUsdc),
+          roomBtc: btcText(cap.roomBtc),
+          floors: { usdc: usdcText(floors.floorUsdc), btc: btcText(floors.floorBtc) },
+          held: { usdc: usdcText(held.usdc), btc: btcText(held.btc) },
+          put: sideJson(cap.put),
+          call: sideJson(cap.call),
+          ...(cap.reason ? { reason: cap.reason } : {}),
+        }
+      : { ok: null, state: "unknown", reason: cap.reason },
     settlement: {
       // Nothing may be overdue, and the keeper must be able to pay for the next run.
       ok: overdue === 0 && lowEth === false,
@@ -122,6 +201,8 @@ export async function GET(req: NextRequest) {
   return NextResponse.json(
     {
       ok,
+      // ok | limited | no_capacity | capacity_unknown | impaired (lib/desk/capacity.ts siteState).
+      state: siteState(ok, cap),
       checks,
       deployment: { chainId: deployment.chainId, core: deployment.core, oracle: deployment.oracle, maker: deployment.maker },
     },

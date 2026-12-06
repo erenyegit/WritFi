@@ -264,6 +264,29 @@ export function outstanding(nowMs = Date.now()) {
   return { slots: live, quotes };
 }
 
+/**
+ * For the health check: what the quotes held against one maker may still take
+ * from its free book, by this server's clock. Slots seen landed are left out:
+ * their positions are already in the book. A held quote that has landed but
+ * not been seen yet is counted twice, once here and once in the book, so the
+ * room this leaves is never more than the real one.
+ */
+export function heldNeed(maker: string, nowMs = Date.now()): Need {
+  const nowS = Math.floor(nowMs / 1000);
+  forget(nowS);
+  const m = maker.toLowerCase();
+  let btc = 0n;
+  let usdc = 0n;
+  for (const s of slots) {
+    if (s.maker !== m || s.usedAt !== undefined) continue;
+    const need = liveNeed(s, nowS);
+    if (!need) continue;
+    btc += need.btc;
+    usdc += need.usdc;
+  }
+  return { btc, usdc };
+}
+
 /** Tests only. */
 export function _resetHolds() {
   slots.length = 0;

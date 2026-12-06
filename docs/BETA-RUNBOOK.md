@@ -303,8 +303,8 @@ Before turning it off:
    today's free USDC until its fixing. The capacity check refuses whatever does
    not fit, so nothing is oversold, but everyone else is then told the desk is
    at capacity. Fund the maker for launch-day traffic (`depositMakerUsdc`, and
-   BTC for puts), and watch `maker.usdcFree` and `maker.btcFree` on
-   `/api/health` (`LOW_LIQUIDITY_*`).
+   BTC for puts), and watch `checks.capacity` and `state` on `/api/health`
+   (`LOW_LIQUIDITY_*` warn on the room above the floors).
 2. **Keeper.** Each due slot is one Pyth update and a `settleMany` per 40
    positions. Top up the keeper's GIWA Sepolia ETH and watch `LOW_KEEPER_WEI` on
    `/api/health`.

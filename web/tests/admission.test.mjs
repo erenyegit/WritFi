@@ -8,6 +8,7 @@ import {
   MAX_VIEW_AGE_S,
   StaleView,
   _resetHolds,
+  heldNeed,
   admit,
   noncesOf,
   outstanding,
@@ -202,4 +203,25 @@ test("without a wallet limit, a refreshed question stays on its slot and is held
 test("the cohort's and the public's quotes share one capacity", () => {
   go(call(W("a"), "C", 590, 10), view(), limits({ maxOpen: 1 }));
   assert.throws(() => go(call(W("b"), "C", 590, 10), view(), open()), refused("capacity"));
+});
+
+test("heldNeed sums the live quotes held against one maker, leaving out landed slots", () => {
+  _resetHolds();
+  const now = 1_800_000_000_000;
+  const at = now / 1000;
+  const view = { at, makerUsdcFree: USDC(10_000), makerBtcFree: BTC(10), writerOpen: 0, used: new Set() };
+  const limits = { floorUsdc: USDC(250), floorBtc: BTC(0.05) };
+  let n = 0n;
+  const nonce = () => ++n;
+  admit({ writer: W("a"), maker: MAKER, ticket: "p1", btc: BTC(0.01), usdc: USDC(19), deadline: at + 20 }, view, limits, now, nonce);
+  // A refresh of the same question stays on its slot: the slot holds the larger of the two.
+  admit({ writer: W("a"), maker: MAKER, ticket: "p1", btc: BTC(0.01), usdc: USDC(21), deadline: at + 25 }, view, limits, now, nonce);
+  admit({ writer: W("b"), maker: MAKER, ticket: "c1", btc: 0n, usdc: USDC(500), deadline: at + 20 }, view, limits, now, nonce);
+  admit({ writer: W("c"), maker: W("8"), ticket: "x", btc: BTC(1), usdc: USDC(1), deadline: at + 20 }, view, limits, now, nonce);
+  assert.deepEqual(heldNeed(MAKER, now), { btc: BTC(0.01), usdc: USDC(521) });
+  // Once a read shows writer a's nonce used, its slot is in the book, not held.
+  admit({ writer: W("a"), maker: MAKER, ticket: "p2", btc: 0n, usdc: USDC(1), deadline: at + 20 }, { ...view, used: new Set([1n]) }, limits, now, nonce);
+  assert.deepEqual(heldNeed(MAKER, now), { btc: 0n, usdc: USDC(501) });
+  // Past every deadline nothing is held.
+  assert.deepEqual(heldNeed(MAKER, now + 30_000), { btc: 0n, usdc: 0n });
 });

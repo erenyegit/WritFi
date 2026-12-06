@@ -77,6 +77,24 @@ file out; runtime values come from the platform.
   holding less than `LOW_KEEPER_WEI`, in wei, default 1000000000000000 = 0.001
   ETH); point an uptime monitor at it. It also shows the keeper's last run in
   this process and the beta's state, neither of which changes the status.
+- Capacity: `/api/health` also says what new positions can still open, in
+  `checks.capacity` and a one-word `state`. The room is the maker's free
+  balance less the floors (`BETA_FLOOR_USDC`, `BETA_FLOOR_BTC`) and the quotes
+  held in this process. A put needs its size in BTC and its premium in USDC; a
+  covered call needs its notional plus its premium in USDC, priced as quotes
+  are priced; the market's open-interest cap counts too, and nothing opens
+  while the market is paused or the maker inactive. Each side is `open`
+  when its smallest position (the fewest lots that reach the contract's minimum
+  notional) fits at every listed Friday cell, `partial` at some, `closed` at
+  none, and `unknown` when the maker's book or the price cannot be read.
+  It adds no chain read: it uses the book the check reads anyway.
+  `state` is `ok`, `limited` (a side closed or partial), `no_capacity` (both
+  closed), `capacity_unknown` or `impaired` (the 503 case). Capacity never
+  changes the status code: a desk at its floors is working, just full; fund
+  the maker (`depositMakerUsdc`, `depositMakerBtc`). `maker.lowUsdc` and
+  `maker.lowBtc` warn when the room above the floors is below
+  `LOW_LIQUIDITY_USDC` and `LOW_LIQUIDITY_BTC`, and are null when it is not
+  known.
 - The keeper needs a little ETH on its key (`KEEPER_PRIVATE_KEY`, or the quoter
   key when unset). `GET /api/cron/settle?dry=1` shows what is due.
 - When `RPC_URL` refuses, the keeper moves on to `RPC_FALLBACK_URL` (by default
