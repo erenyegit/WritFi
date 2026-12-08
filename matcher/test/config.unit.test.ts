@@ -128,3 +128,20 @@ test("R30d RELAY_TRUSTED_PROXIES: private ranges by default, \"none\", or a list
   assert.throws(() => load("proxy.internal"), /RELAY_TRUSTED_PROXIES/);
   assert.throws(() => load("10.0.0.1/8/1"), /RELAY_TRUSTED_PROXIES/);
 });
+
+test("R30e INDEXER_*: the indexer reads at 500 ms at the head, 2 s while catching up, 2,000 blocks a range; bounds are enforced", () => {
+  const load = (env: Record<string, string | undefined>) =>
+    withEnv({ DEPLOYMENT_FILE: join(dir, "missing.json"), TEAM_MAKER_ADDRESS: undefined, INDEXER_INTERVAL_MS: undefined, INDEXER_CATCHUP_INTERVAL_MS: undefined, INDEXER_RANGE_BLOCKS: undefined, ...env }, () => loadConfig({ ...base }));
+  const d = load({}).indexerPace;
+  assert.equal(d.intervalMs, 500);
+  assert.equal(d.catchupIntervalMs, 2_000);
+  assert.equal(d.rangeBlocks, 2_000n);
+  assert.equal(d.backoffMs, 5_000);
+  assert.equal(d.maxBackoffMs, 60_000);
+  const t = load({ INDEXER_INTERVAL_MS: "1000", INDEXER_CATCHUP_INTERVAL_MS: "4000", INDEXER_RANGE_BLOCKS: "1000" }).indexerPace;
+  assert.deepEqual([t.intervalMs, t.catchupIntervalMs, t.rangeBlocks], [1_000, 4_000, 1_000n]);
+  assert.throws(() => load({ INDEXER_RANGE_BLOCKS: "20000" }), /INDEXER_RANGE_BLOCKS must be between 1 and 10000/);
+  assert.throws(() => load({ INDEXER_RANGE_BLOCKS: "0" }), /INDEXER_RANGE_BLOCKS/);
+  assert.throws(() => load({ INDEXER_CATCHUP_INTERVAL_MS: "50" }), /INDEXER_CATCHUP_INTERVAL_MS must be between 100 and 60000/);
+  assert.throws(() => load({ INDEXER_INTERVAL_MS: "fast" }), /INDEXER_INTERVAL_MS must be a whole number/);
+});

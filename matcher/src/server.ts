@@ -39,7 +39,7 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
   engine.on((topic) => {
     if (topic === "fill") submitter.kick();
   });
-  const indexer = new Indexer(engine, chain, db, cfg.deployBlock);
+  const indexer = new Indexer(engine, chain, db, cfg.deployBlock, cfg.indexerPace);
   await indexer.init();
   await indexer.tick();
   // Resolve what was in flight before the restart in the background; the API and

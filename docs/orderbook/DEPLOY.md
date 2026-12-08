@@ -458,6 +458,7 @@ It needs a public HTTPS domain and one persistent volume for `DATA_DIR`.
 | `PORT`, `DATA_DIR` | for example `8790`, `/data/matcher` |
 | `HOST` | `0.0.0.0` (the default `127.0.0.1` cannot be reached from the proxy or the maker container) |
 | `LOGIN_TTL_S` | optional; API login lifetime, default `86400` (5–86400) |
+| `INDEXER_INTERVAL_MS`, `INDEXER_CATCHUP_INTERVAL_MS`, `INDEXER_RANGE_BLOCKS` | optional; how fast the indexer reads: every `500` ms at the head, every `2000` ms while catching up after a restart, `2000` blocks per `eth_getLogs` (at most `10000`). A read the RPC refuses for load waits 5 s, doubling to 60 s, and the cursor stays where it was. The public RPC limits each server IP, and the Earn keeper on the same host shares that limit: a catch-up at the head pace got its settlement runs refused. Raise the catch-up interval if the Earn keeper still reports `over rate limit` while the matcher catches up. |
 | `TEAM_MAKER_ADDRESS` | the maker's main account address, as the maker logs it (`[maker] team maker 0x…`); not its session key, and not a private key. Book levels and exit quotes then report the team maker's part (`team_lots`), and trades flag it on either side, so the terminal labels it "team maker" (P6). Unset: the terminal shows "unknown" and the health check's `book` line is WARN. A mixed-case value must have a correct checksum. |
 
 Sponsored (zero-ETH) join and emergency revoke:
