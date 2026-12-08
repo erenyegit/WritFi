@@ -597,6 +597,8 @@ export class Api {
       relayer: this.relayer?.status() ?? { enabled: false },
       stuck: Object.fromEntries(this.submitter.stuck),
       indexer_cursor: this.indexer.cursor.toString(),
+      indexer_head: this.indexer.head.toString(),
+      indexer_backoff_ms: this.indexer.backoffMs,
       orders: this.engine.orders.size,
       fills: this.engine.fills.size,
     };

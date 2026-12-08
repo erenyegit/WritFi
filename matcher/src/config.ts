@@ -7,6 +7,8 @@ import { getAddress, isAddress, parseEther } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import type { Address, Hex } from "../shared/orders.ts";
+import { DEFAULT_PACE } from "./indexer.ts";
+import type { IndexerPace } from "./indexer.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 export const MATCHER_ROOT = resolve(here, "..");
@@ -51,6 +53,13 @@ export interface Config {
    * X-Forwarded-For is never used.
    */
   trustedProxies: string[];
+  /**
+   * How fast the indexer reads: INDEXER_INTERVAL_MS at the head (500),
+   * INDEXER_CATCHUP_INTERVAL_MS while catching up after a restart (2000) and
+   * INDEXER_RANGE_BLOCKS per eth_getLogs (2000, at most 10000). A read refused
+   * for load waits 5 s, doubling to 60 s, before the next.
+   */
+  indexerPace: IndexerPace;
 }
 
 export interface RelayerConfig {
@@ -194,6 +203,17 @@ function trustedProxiesFrom(value: string | undefined): string[] {
   });
 }
 
+function indexerPaceFrom(env: NodeJS.ProcessEnv): IndexerPace {
+  const intervalMs = wholeNumber("INDEXER_INTERVAL_MS", env.INDEXER_INTERVAL_MS, DEFAULT_PACE.intervalMs);
+  const catchupIntervalMs = wholeNumber("INDEXER_CATCHUP_INTERVAL_MS", env.INDEXER_CATCHUP_INTERVAL_MS, DEFAULT_PACE.catchupIntervalMs);
+  const rangeBlocks = wholeNumber("INDEXER_RANGE_BLOCKS", env.INDEXER_RANGE_BLOCKS, Number(DEFAULT_PACE.rangeBlocks));
+  if (intervalMs < 100 || intervalMs > 60_000) throw new Error("INDEXER_INTERVAL_MS must be between 100 and 60000");
+  if (catchupIntervalMs < 100 || catchupIntervalMs > 60_000) throw new Error("INDEXER_CATCHUP_INTERVAL_MS must be between 100 and 60000");
+  // The public RPC answers at most 10,000 blocks per eth_getLogs.
+  if (rangeBlocks < 1 || rangeBlocks > 10_000) throw new Error("INDEXER_RANGE_BLOCKS must be between 1 and 10000");
+  return { ...DEFAULT_PACE, intervalMs, catchupIntervalMs, rangeBlocks: BigInt(rangeBlocks) };
+}
+
 export function loadConfig(overrides: Partial<Config> = {}): Config {
   const env = process.env;
   const dep = readLocalDeployment(env.DEPLOYMENT_FILE ? resolve(env.DEPLOYMENT_FILE) : LOCAL_DEPLOYMENT_FILE);
@@ -220,6 +240,7 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     teamMaker: teamMakerFrom(env.TEAM_MAKER_ADDRESS, local ? dep?.makerKey : undefined),
     relayer: null,
     trustedProxies: trustedProxiesFrom(env.RELAY_TRUSTED_PROXIES),
+    indexerPace: indexerPaceFrom(env),
     ...overrides,
   };
   if (overrides.relayer === undefined) cfg.relayer = relayerFrom(env, dep, local, cfg.fillerKey, cfg.keeperKey);
