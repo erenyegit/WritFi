@@ -7,7 +7,7 @@ import { useSwitchChain } from "wagmi";
 
 import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
-import { ApiError, getQuote, type Market, type SignedQuote } from "@/lib/api";
+import { ApiError, getQuote, getWalletRoom, type Market, type SignedQuote, type WalletCap, type WalletRoom } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
 import { syncTrades } from "@/lib/early/client";
 import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
@@ -74,6 +74,64 @@ export function Ticket({
   const setSize = (value: string) => onSizeChange ? onSizeChange(value) : setLocalSize(value);
   const qty = Number(size);
   const qtyValid = validEarnSize(size);
+  const key = `${wallet.address}|${side}|${strike}|${expiry}|${size}`;
+
+  // ---------------------------------------------------------------- wallet cap
+  /**
+   * Where this wallet stands against the Earn wallet cap (strike x size of its
+   * open positions and its quotes still able to land): the room a new question
+   * finds, so the ticket shows the real largest size, zero included, before it
+   * asks for a quote.
+   */
+  const [walletRoom, setWalletRoom] = useState<WalletRoom | null>(null);
+  const [walletRoomTick, setWalletRoomTick] = useState(0);
+  /**
+   * The exact room the desk gave the current question, from its last quote or
+   * refusal, until `until` (unix seconds). A quote's room refreshes with every
+   * quote. A refusal's holds until the wallet's earlier quotes that took part
+   * of the room run out (freesAt), or 20 seconds when only open positions did;
+   * then the ticket asks again.
+   */
+  const [questionRoom, setQuestionRoom] = useState<{ key: string; cap: WalletCap; until: number } | null>(null);
+  const answerRoom = questionRoom && questionRoom.key === key && now < questionRoom.until ? questionRoom.cap : null;
+  /**
+   * While the current question has a quote, its room is the exact one and
+   * refreshes with every quote: the separate read waits, so an open ticket
+   * costs no extra chain reads.
+   */
+  const roomFromAnswer = useRef(false);
+  roomFromAnswer.current = !!answerRoom && questionRoom?.until === Infinity;
+  useEffect(() => setWalletRoom(null), [wallet.address]);
+  useEffect(() => {
+    const addr = wallet.address;
+    if (!addr) return;
+    let live = true;
+    const load = (always: boolean) => {
+      if (!always && roomFromAnswer.current) return;
+      getWalletRoom(addr)
+        .then((r) => live && setWalletRoom(r))
+        .catch(() => undefined);
+    };
+    load(true);
+    const t = setInterval(() => load(false), 20_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, [wallet.address, walletRoomTick]);
+  const cap: WalletCap | null = answerRoom ?? (walletRoom?.capped ? walletRoom : null);
+  // Read the room again once what holds it back has run out: a refusal's
+  // earlier quotes, or the quotes the last read counted.
+  useEffect(() => {
+    const refusalUntil = questionRoom && questionRoom.until !== Infinity ? questionRoom.until : Infinity;
+    const readUntil = walletRoom?.capped && walletRoom.freesAt !== undefined ? walletRoom.freesAt + 1 : Infinity;
+    const until = Math.min(refusalUntil, readUntil);
+    if (!Number.isFinite(until)) return;
+    const t = setTimeout(() => setWalletRoomTick((n) => n + 1), Math.max(500, until * 1000 - Date.now()));
+    return () => clearTimeout(t);
+  }, [questionRoom, walletRoom]);
+  const capHeldFor = cap?.freesAt !== undefined ? Math.max(1, cap.freesAt - now) : null;
+  const capQty = cap ? floorLot(Math.max(0, cap.roomUsdc) / strike) : Infinity;
 
   const limits = market.limits;
   const ei = market.expiries.indexOf(expiry);
@@ -90,12 +148,20 @@ export function Ticket({
       : Infinity;
   const notionalMax = limits ? limits.maxNotionalUsdc / strike : Infinity;
   const globalRoom = limits ? Math.max(0, limits.maxTotalNotionalUsdc - limits.openNotionalUsdc) / strike : Infinity;
-  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize, globalRoom));
+  const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize, globalRoom, capQty));
   const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
-  const availableRoom = floorLot(Math.min(makerRoom, maxSize));
+  const availableRoom = floorLot(Math.min(makerRoom, maxSize, capQty));
   const suggestSize = !!market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty;
   const sizeProblem = makerRoom < minQty
     ? `The maker has no room for ${isPut ? "puts" : "calls"} at this price right now. Try the other side or check back soon.`
+    : cap && capQty < minQty
+    ? capHeldFor !== null
+      ? `A wallet can have up to ${fmtUsd0(cap.capUsdc)} of positions open at a time (strike × size). Quotes this wallet asked for moments ago still hold part of it for up to ${capHeldFor}s; the ticket asks again then.`
+      : `A wallet can have up to ${fmtUsd0(cap.capUsdc)} of positions open at a time (strike × size). ${
+          cap.roomUsdc >= 1
+            ? `This one has about ${fmtUsd0(Math.floor(cap.roomUsdc))} left, less than the smallest size here.`
+            : "This one has no room left."
+        } Once a position has passed its fixing, settle it in Portfolio to make room.`
     : !qtyValid
     ? size.trim() === ""
       ? "Enter a size."
@@ -104,6 +170,10 @@ export function Ticket({
       ? `The smallest size at this strike is ${fmtBtc(minQty)} BTC.`
       : qty > maxSize + 1e-12
         ? `This ticket takes up to ${fmtBtc(maxSize)} BTC.`
+        : cap && qty > capQty + 1e-12
+        ? capHeldFor !== null
+          ? `This wallet can take up to ${fmtBtc(capQty)} BTC here right now: quotes it asked for moments ago still hold part of its ${fmtUsd0(cap.capUsdc)} limit (strike × size) for up to ${capHeldFor}s.`
+          : `This wallet can take up to ${fmtBtc(capQty)} BTC here: a wallet can have up to ${fmtUsd0(cap.capUsdc)} of positions open at a time (strike × size).`
         : qty > makerRoom + 1e-12
           ? `The maker can take up to ${fmtBtc(makerRoom)} BTC here right now.`
           : null;
@@ -144,7 +214,6 @@ export function Ticket({
   const quotedAt = useRef(0);
 
   const canQuote = !!wallet.address && !wallet.wrongChain && qtyValid && !sizeProblem;
-  const key = `${wallet.address}|${side}|${strike}|${expiry}|${size}`;
 
   const fetchQuote = useCallback(async () => {
     if (!wallet.address || !canQuote) return null;
@@ -157,6 +226,7 @@ export function Ticket({
         throw new Error("The maker quote does not match this selection. Please request a fresh quote.");
       }
       quotedAt.current = Math.floor(Date.now() / 1000);
+      setQuestionRoom(q.wallet ? { key, cap: q.wallet, until: Infinity } : null);
       setQuote(q);
       setQuoteError(null);
       setLimitedWallet(null);
@@ -167,6 +237,11 @@ export function Ticket({
       setQuoteError((e as Error).message);
       setSignInNeeded(e instanceof ApiError && (e.code === "signin" || e.code === "wrong_wallet"));
       setLimitedWallet(e instanceof ApiError && e.code === "wallet_limit" ? wallet.address : null);
+      // The exact room for this question: the size check below then says what fits.
+      if (e instanceof ApiError && e.code === "wallet_cap" && e.wallet) {
+        const at = Math.floor(Date.now() / 1000);
+        setQuestionRoom({ key, cap: e.wallet, until: e.wallet.freesAt !== undefined ? e.wallet.freesAt + 1 : at + 20 });
+      }
       return null;
     } finally {
       if (id === requestId.current) setQuoting(false);
@@ -291,6 +366,8 @@ export function Ticket({
     setOpened({ id, hash: receipt.transactionHash, premium: BigInt(w.premium) });
     setStage("done");
     wallet.refetch();
+    // The new position takes from the wallet cap: read where the wallet stands again.
+    setWalletRoomTick((n) => n + 1);
     // Writ Points for it, counted from this opening's OptionWritten log. A wallet
     // not signed in to Early access, or points not open, answers with an error:
     // the screen then just says nothing about points.

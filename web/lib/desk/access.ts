@@ -78,6 +78,15 @@ export function betaLimits() {
 }
 
 /**
+ * The most notional (strike x size), in USDC 1e6, one wallet may have in open
+ * Earn positions plus quotes still able to land: EARN_WALLET_CAP_USDC, 2,000 by
+ * default. It applies to every held quote, the cohort's and the public's; the
+ * team's quotes are not held, so it does not apply to them.
+ */
+export const walletCapUsdc = () =>
+  BigInt(Math.round(num(process.env.EARN_WALLET_CAP_USDC, 2_000, 1, 1e9) * 1e6));
+
+/**
  * Which policy quotes `writer` for the session `signedIn` (the signed-in
  * wallet, lowercase, or null). Throws AccessRefused when the beta has no place
  * for this request.

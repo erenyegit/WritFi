@@ -48,6 +48,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_MAX_OPEN` | 1 | Open positions, plus live quote slots, per cohort wallet. One to start. |
 | `BETA_FLOOR_USDC` | 250 | Maker free USDC the cohort's quotes never dip into. |
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
+| `EARN_WALLET_CAP_USDC` | 2000 | Most notional (strike × size) one wallet may have in open positions plus live quotes, cohort and public alike; the smallest ticket has no exception. The ticket shows the room before quoting (`/api/wallet-room`). |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
 | `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP for the wallet's first position, then +50 WP for every position after it, puts and calls alike, open or settled (a reverted transaction writes none). Each position counts once, by chain, contract and position id (`early_trades`): right after the ticket opens it, from its `OptionWritten` log, and when Early access opens. Counts for one wallet take its `early_users` row lock, so they run one after the other. Wallets outside the cohort see the step as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
@@ -283,6 +284,11 @@ Portfolio after the fixing, which always works.
   as large and as many as the maker's capacity and the contract allow. The
   cohort's limits (`BETA_MAX_QTY_BTC`, `BETA_MAX_OPEN`) are not applied to it.
   This was decided on 2026-11-28, with the risk below in view.
+- **Wallet cap, for everyone.** Since 2026-12-09 one per-wallet limit applies
+  to the public too: the notional (strike × size) of a wallet's open positions
+  plus its live quotes stays within `EARN_WALLET_CAP_USDC` (2,000 by default).
+  Quotes still able to land count toward it; positions already open, and their
+  settlement, are untouched. Settling a position past its fixing frees its room.
 - **Short tests** are open to every wallet, out of the money, up to
   `TEST_MAX_QTY_BTC` each, on GIWA Sepolia only, and on shared slots: the
   quarter hours, UTC (testSlots.ts). The server refuses any other time, so a

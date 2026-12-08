@@ -52,6 +52,8 @@ export interface SignedQuote {
   signature: `0x${string}`;
   competingBids?: number;
   makersAsked?: number;
+  /** A held quote's standing against the wallet cap, USDC: the most notional this question could take. */
+  wallet?: WalletCap;
   meta: {
     spotUsd: number;
     ivAnnualized: number;
@@ -70,22 +72,42 @@ export interface SignedQuote {
   };
 }
 
+/** The Earn wallet cap and the most notional one question could take under it, in USDC. */
+export interface WalletCap {
+  capUsdc: number;
+  roomUsdc: number;
+  /** On a refusal: when (unix seconds, chain time) quotes of the wallet's that still hold part of the room run out. */
+  freesAt?: number;
+}
+
 /** A refusal from the API: the message to show, and its code when it has one (see desk/gate.ts). */
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly code: string | null,
+    /** With code "wallet_cap": the cap and the room this question had. */
+    readonly wallet: WalletCap | null = null,
   ) {
     super(message);
   }
 }
 
 async function json<T>(res: Response): Promise<T> {
-  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string };
-  if (!res.ok) throw new ApiError(body.error ?? `request failed (${res.status})`, res.status, body.code ?? null);
+  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; wallet?: WalletCap };
+  if (!res.ok) {
+    throw new ApiError(body.error ?? `request failed (${res.status})`, res.status, body.code ?? null, body.wallet ?? null);
+  }
   return body as T;
 }
+
+/** Where a wallet stands against the Earn wallet cap, for a new question (see /api/wallet-room). */
+export type WalletRoom =
+  | { capped: false }
+  | { capped: true; capUsdc: number; openUsdc: number; heldUsdc: number; roomUsdc: number; freesAt?: number };
+
+export const getWalletRoom = (writer: `0x${string}`) =>
+  fetch(`/api/wallet-room?writer=${writer}`, { cache: "no-store" }).then((r) => json<WalletRoom>(r));
 
 export const getMarket = () => fetch("/api/market", { cache: "no-store" }).then((r) => json<Market>(r));
 

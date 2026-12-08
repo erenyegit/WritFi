@@ -5,7 +5,9 @@
  * for everyone, it then prices the quote, holds it against the maker's book
  * (admission.ts), and signs it with the nonce admission picked. The capacity is
  * one pool for every held quote, so two writers are never quoted the same room;
- * the cohort's wallet limit is checked on top, the public has none. /api/quote
+ * the cohort's wallet limit is checked on top, the public has none, and the
+ * wallet cap (open notional per wallet, EARN_WALLET_CAP_USDC) on top of that,
+ * for the cohort and the public alike. /api/quote
  * and /api/rfq both go through quoteFor, so the RFQ never fans out a request
  * this server would not sign itself.
  *
@@ -24,13 +26,14 @@ import { NextResponse } from "next/server";
 
 import { coreAbi, PositionState } from "../abi";
 import { sessionAddress } from "../early/session";
-import { AccessRefused, betaLimits, resolveTier } from "./access";
-import { AdmissionRefused, admit, noncesOf, release, StaleView, type View } from "./admission";
+import { AccessRefused, betaLimits, resolveTier, walletCapUsdc } from "./access";
+import { AdmissionRefused, admit, noncesOf, release, StaleView, walletStanding, type View } from "./admission";
 import { publicClient } from "./client";
 import { deskConfig } from "./config";
 import {
   assertListed,
   buildSignedQuote,
+  notionalUsdc,
   priceQuote,
   QuoteError,
   randomNonce,
@@ -76,12 +79,12 @@ const core = { abi: coreAbi, address: deskConfig.coreAddress } as const;
 const VIEW_CACHE_MS = 3_000;
 const viewCache = new Map<string, { at: number; value: Promise<View> }>();
 
-function viewFor(writer: `0x${string}`, withPositions: boolean) {
-  const key = `${writer}|${withPositions ? 1 : 0}`;
+function viewFor(writer: `0x${string}`) {
+  const key = writer;
   const hit = viewCache.get(key);
   if (hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
   if (viewCache.size > 5_000) viewCache.clear();
-  const value = readView(writer, withPositions);
+  const value = readView(writer);
   viewCache.set(key, { at: Date.now(), value });
   value.catch(() => {
     if (viewCache.get(key)?.value === value) viewCache.delete(key);
@@ -91,11 +94,12 @@ function viewFor(writer: `0x${string}`, withPositions: boolean) {
 
 /**
  * What a check needs, all read at one block: its timestamp, the maker's free
- * book, which of the writer's slot nonces are used, and, for a wallet limit,
- * the writer's open positions. Without a wallet limit they are not read, so a
- * wallet with many positions costs no more to quote.
+ * book, which of the writer's slot nonces are used, and the writer's open
+ * positions, their count (the cohort's wallet limit) and their notional (the
+ * wallet cap, everyone's). Every one of the writer's positions is read, settled
+ * ones included, so a wallet with many costs more to quote.
  */
-async function readView(writer: `0x${string}`, withPositions: boolean): Promise<View> {
+async function readView(writer: `0x${string}`): Promise<View> {
   const slots = noncesOf(writer);
   try {
     const block = await publicClient.getBlock();
@@ -121,18 +125,20 @@ async function readView(writer: `0x${string}`, withPositions: boolean): Promise<
           })
         : Promise.resolve([] as boolean[]),
     ]);
-    const positions = withPositions && ids.length
+    const positions = ids.length
       ? await publicClient.multicall({
           allowFailure: false,
           blockNumber,
           contracts: ids.map((id) => ({ ...core, functionName: "getPosition" as const, args: [id] as const })),
         })
       : [];
+    const open = positions.filter((p) => p.state === PositionState.Open);
     return {
       at: Number(block.timestamp),
       makerUsdcFree: maker[1],
       makerBtcFree: maker[3],
-      writerOpen: positions.filter((p) => p.state === PositionState.Open).length,
+      writerOpen: open.length,
+      writerOpenNotional: open.reduce((sum, p) => sum + notionalUsdc(p.strike, p.qty), 0n),
       used: new Set(slots.filter((_, i) => used[i]).map((s) => s.nonce)),
     };
   } catch (err) {
@@ -140,16 +146,21 @@ async function readView(writer: `0x${string}`, withPositions: boolean): Promise<
   }
 }
 
+/** A held quote, with where its question stands against the wallet cap (USDC, whole units). */
+export type HeldQuote = SignedQuote & { wallet: { capUsdc: number; roomUsdc: number } };
+
+const usdcNumber = (v: bigint) => Number(v) / 1e6;
+
 /**
  * A held quote, the cohort's or the public's: priced first, so the hold carries
- * the real premium; checked against the maker's capacity (and, for the cohort,
- * the wallet's limit) and held in one step; then signed with the nonce the
- * check picked.
+ * the real premium; checked against the maker's capacity, the wallet cap (and,
+ * for the cohort, the wallet's limit) and held in one step; then signed with
+ * the nonce the check picked.
  */
-async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public"): Promise<SignedQuote> {
+async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public"): Promise<HeldQuote> {
   const writer = q.writer.toLowerCase() as `0x${string}`;
   const walletLimit = tier === "cohort";
-  const [view, priced] = await Promise.allSettled([viewFor(writer, walletLimit), priceQuote(q, spot, undefined, tier)]);
+  const [view, priced] = await Promise.allSettled([viewFor(writer), priceQuote(q, spot, undefined, tier)]);
   // A quote the maker would refuse anyway says why: that is the writer's next
   // step. Otherwise an unreadable chain is the reason, whatever else failed with it.
   if (priced.status === "rejected" && priced.reason instanceof QuoteError) throw priced.reason;
@@ -166,6 +177,7 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
 
   const { terms, makerNeed } = priced.value;
   const limits = betaLimits();
+  const cap = walletCapUsdc();
   const admitted = admit(
     {
       writer,
@@ -174,16 +186,24 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
       btc: makerNeed.btc,
       usdc: makerNeed.usdc,
       deadline: Number(terms.quoteDeadline),
+      notional: notionalUsdc(terms.strike, terms.qty),
     },
     view.value,
     // The floors keep room for the team and for assignment, for every held quote;
     // the wallet limit is the cohort's only. The public has none, by decision.
-    { floorUsdc: limits.floorUsdc, floorBtc: limits.floorBtc, maxOpen: walletLimit ? limits.maxOpen : undefined },
+    // The wallet cap is everyone's.
+    {
+      floorUsdc: limits.floorUsdc,
+      floorBtc: limits.floorBtc,
+      maxOpen: walletLimit ? limits.maxOpen : undefined,
+      walletCapUsdc: cap,
+    },
     Date.now(),
     randomNonce,
   );
   try {
-    return await signQuote(priced.value, admitted.nonce);
+    const signed = await signQuote(priced.value, admitted.nonce);
+    return { ...signed, wallet: { capUsdc: usdcNumber(cap), roomUsdc: usdcNumber(admitted.walletRoomUsdc ?? 0n) } };
   } catch (err) {
     release(admitted.id);
     throw err;
@@ -222,7 +242,14 @@ export function quoteFailure(err: unknown, fallback: string) {
     return NextResponse.json({ error: err.message, code: err.code }, { status: err.status, headers: noStore });
   }
   if (err instanceof AdmissionRefused) {
-    return NextResponse.json({ error: err.message, code: err.reason }, { status: 409, headers: noStore });
+    const wallet = err.walletCap
+      ? {
+          capUsdc: usdcNumber(err.walletCap.capUsdc),
+          roomUsdc: usdcNumber(err.walletCap.roomUsdc),
+          ...(err.walletCap.freesAt !== undefined ? { freesAt: err.walletCap.freesAt } : {}),
+        }
+      : undefined;
+    return NextResponse.json({ error: err.message, code: err.reason, wallet }, { status: 409, headers: noStore });
   }
   if (err instanceof LimitsUnavailable || err instanceof StaleView) {
     console.error("[gate] limits unavailable:", err.message);
@@ -236,4 +263,35 @@ export function quoteFailure(err: unknown, fallback: string) {
   }
   console.error("[quote]", err);
   return NextResponse.json({ error: fallback }, { status: 503, headers: noStore });
+}
+
+/**
+ * Where a wallet stands against the cap, for the ticket to show before it asks
+ * for a quote: the cap, the notional of its open positions, what its quotes
+ * still able to land hold, and the room a new question would find, counted as
+ * a quote counts it (admission.ts walletStanding), in USDC. `freesAt` says when
+ * the first of those quotes runs out and the room grows. A quote's own answer
+ * gives the exact room for its question, its own quotes left out. The team's
+ * quotes are not held, so a team wallet has no cap here.
+ */
+export async function walletRoom(req: NextRequest, writer: `0x${string}`) {
+  const w = writer.toLowerCase() as `0x${string}`;
+  let tier: string | null = null;
+  try {
+    tier = resolveTier(signedIn(req), w);
+  } catch {
+    tier = null;
+  }
+  if (tier === "team") return { capped: false as const };
+  const view = await viewFor(w);
+  const maxOpen = tier === "cohort" ? betaLimits().maxOpen : undefined;
+  const s = walletStanding(w, view, walletCapUsdc(), Date.now(), maxOpen, deskConfig.makerAddress);
+  return {
+    capped: true as const,
+    capUsdc: usdcNumber(s.capUsdc),
+    openUsdc: usdcNumber(s.openUsdc),
+    heldUsdc: usdcNumber(s.heldUsdc),
+    roomUsdc: usdcNumber(s.roomUsdc),
+    ...(s.freesAt !== undefined ? { freesAt: s.freesAt } : {}),
+  };
 }
