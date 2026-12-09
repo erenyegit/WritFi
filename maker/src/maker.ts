@@ -1,8 +1,10 @@
 /**
  * Reference team maker: an ordinary API client with its own balance and its
- * own session key. Quotes 2 levels a side on the weekly and short demo series
- * around the matcher's mark, pulls everything when the mark is not valid, and
- * keeps the P1 demo series on fixed, never-refreshed quotes.
+ * own session key. Quotes up to 2 levels a side around the matcher's mark
+ * within the account's open-order limit (near-spot level 1 first; see
+ * plan.ts), pulls its quotes on a series whose mark is not valid, and keeps
+ * the P1 demo series on fixed, never-refreshed quotes. It cancels only its
+ * own orders, one by one.
  *
  * It survives a matcher restart and the end of its API login: a token the
  * matcher no longer accepts is replaced by a new login signed with the same
@@ -35,6 +37,7 @@ import {
   type Hex,
   type Order,
 } from "../../matcher/shared/orders.ts";
+import { RetryBook, ladderBudget, plan, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const depFile = process.env.DEPLOYMENT_FILE ?? resolve(here, "../../matcher/.local/deployment.json");
@@ -175,10 +178,20 @@ async function priv(method: string, params: unknown = {}) {
 
 let counter = 0;
 const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
-async function place(inst: any, isBuy: boolean, lots: number, price: number) {
+const MAX_ORDERS = Number(process.env.MAKER_MAX_ORDERS || 100);
+const ORDER_MARGIN = Number(process.env.MAKER_ORDER_MARGIN || 4);
+
+/** The account epoch, read from the chain once a round and only when an order is placed. */
+let epochThisRound: bigint | null = null;
+async function epoch(): Promise<bigint> {
+  epochThisRound ??= (await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "epoch", args: [main.address] })) as bigint;
+  return epochThisRound;
+}
+
+async function place(inst: any, isBuy: boolean, lots: number, price: number, kind: "L1" | "L2" | "P1") {
   // Stay under the matcher's 10 orders per second per account.
   await pause(130);
-  const epoch = (await pub.readContract({ address: clearing, abi: clearingAbi, functionName: "epoch", args: [main.address] })) as bigint;
+  const nonce = BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000);
   const order: Order = {
     account: main.address,
     signer: session.address,
@@ -188,14 +201,15 @@ async function place(inst: any, isBuy: boolean, lots: number, price: number) {
     limitPrice: BigInt(Math.max(1, Math.round(price))),
     tif: TIF.GTC,
     reduceOnly: false,
-    nonce: BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000),
-    epoch,
+    nonce,
+    epoch: await epoch(),
     expiry: BigInt(Math.min(inst.cutoff, Math.floor(Date.now() / 1000) + 86_400)),
   };
   const signature = await session.signTypedData({ domain: eip712Domain(clearing), types: ORDER_TYPES, primaryType: "Order", message: order });
-  const r = await priv("private/order", { order: orderToJson(order), signature });
+  const r = await priv("private/order", { order: orderToJson(order), signature, client_order_id: tagFor(kind, nonce) });
   if (r.status === "rejected") {
     console.log(`[maker] rejected ${inst.instrument_name} ${isBuy ? "bid" : "ask"} ${lots}@${order.limitPrice}: ${r.reason}`);
+    if (r.reason === "stale_epoch") epochThisRound = null;
     // The key is no longer accepted (expired or revoked): the next login checks it on chain.
     if (r.reason === "session_invalid") {
       login = null;
@@ -205,64 +219,85 @@ async function place(inst: any, isBuy: boolean, lots: number, price: number) {
   return r;
 }
 
-const lastMark = new Map<string, number>();
+/** Cancel one of the maker's own orders by its nonce; never a whole series. */
+async function cancelOwn(o: OpenOrder, why: string) {
+  const r = await priv("private/cancel", { nonce: o.nonce });
+  if (!r?.ok && r?.reason !== "already_filled" && r?.reason !== "already_cancelled") console.log(`[maker] cancel ${o.instrument_name} ${o.direction} ${o.amount_lots}@${o.limit_price} (${why}): ${r?.reason ?? "no answer"}`);
+}
+
+const retry = new RetryBook();
+let lastGaps = new Set<string>();
+
+/** Log the series that are one-sided or empty, only when that list changes. */
+function reportGaps(gaps: string[]) {
+  const now = new Set(gaps.map((g) => g.replace(/ in \d+s/, "")));
+  const added = [...now].filter((g) => !lastGaps.has(g));
+  const gone = [...lastGaps].filter((g) => !now.has(g));
+  for (const g of added) console.log(`[maker] quote gap ${g}`);
+  if (gone.length) console.log(`[maker] quote gaps closed: ${gone.map((g) => g.split(" ")[0]).join(", ")}`);
+  lastGaps = now;
+}
 
 async function quoteAll() {
+  epochThisRound = null;
   const instruments = (await rpc("public/get_all_instruments")) as any[];
-  const open = (await priv("private/get_open_orders")) as any[];
+  const open = (await priv("private/get_open_orders")) as OpenOrder[];
   const now = Math.floor(Date.now() / 1000);
   // P1 demo series: MAKER_P1_SERIES (ids, comma separated) on the preview,
   // the local deployment file otherwise.
   const p1Series: number[] = process.env.MAKER_P1_SERIES
     ? process.env.MAKER_P1_SERIES.split(",").map((x) => Number(x.trim())).filter((x) => Number.isInteger(x))
     : (dep.series ?? []).filter((s: any) => s.role === "p1_demo").map((s: any) => s.id);
-  for (const inst of instruments) {
-    if (inst.state !== "open" || now >= inst.cutoff - 10) continue;
-    const mine = open.filter((o) => o.instrument_name === inst.instrument_name);
-    const t = await rpc("public/get_ticker", { instrument_name: inst.instrument_name });
-    if (p1Series.includes(inst.series_id)) {
-      // P1: one sell lot near mark, a funded 3-lot bid below; placed once, never refreshed.
-      // Orders that are not part of that pair (the normal ladder, from before
-      // MAKER_P1_SERIES was set) are cancelled first.
-      const p1Pair = (o: any) => (o.direction === "sell" && o.amount_lots === 1) || (o.direction === "buy" && o.amount_lots === 3);
-      if (mine.some((o) => !p1Pair(o))) {
-        await priv("private/cancel_all", { instrument_name: inst.instrument_name });
-        mine.length = 0;
-      }
-      if (mine.length === 0 && t.mark_status === "ok" && t.band) {
-        const ask = Math.max(t.band.floor, Math.round(t.mark_price));
-        const bid = Math.max(t.band.floor, Math.round(t.mark_price * 0.9));
-        await place(inst, false, 1, ask);
-        await place(inst, true, 3, bid);
-        console.log(`[maker] P1 ${inst.instrument_name}: ask 1 @ ${ask}, bid 3 @ ${bid}`);
-      }
-      continue;
+  const live = instruments.filter((i) => i.state === "open" && now < i.cutoff - 10);
+  const p1 = new Set(live.filter((i) => p1Series.includes(i.series_id)).map((i) => i.instrument_name as string));
+  const tickers = new Map<string, Ticker>();
+  for (const inst of live) tickers.set(inst.instrument_name, await rpc("public/get_ticker", { instrument_name: inst.instrument_name }));
+
+  for (const inst of live.filter((i) => p1.has(i.instrument_name))) {
+    const t = tickers.get(inst.instrument_name) as any;
+    // P1: one sell lot near mark, a funded 3-lot bid below; placed once, never refreshed.
+    // The maker's orders that are not part of that pair (the normal ladder,
+    // from before MAKER_P1_SERIES was set) are cancelled first.
+    const mine = open.filter((o) => o.instrument_name === inst.instrument_name && (o.client_order_id ? o.client_order_id.startsWith("mk.") : o.signed_by === "session"));
+    const p1Pair = (o: OpenOrder) => (o.direction === "sell" && o.amount_lots === 1) || (o.direction === "buy" && o.amount_lots === 3);
+    const extra = mine.filter((o) => !p1Pair(o));
+    for (const o of extra) await cancelOwn(o, "not a P1 order");
+    if (mine.length - extra.length === 0 && t.mark_status === "ok" && t.band) {
+      const ask = Math.max(t.band.floor, Math.round(t.mark_price));
+      const bid = Math.max(t.band.floor, Math.round(t.mark_price * 0.9));
+      await place(inst, false, 1, ask, "P1");
+      await place(inst, true, 3, bid, "P1");
+      console.log(`[maker] P1 ${inst.instrument_name}: ask 1 @ ${ask}, bid 3 @ ${bid}`);
     }
-    if (p1Only) continue;
-    if (t.mark_status !== "ok" || !t.band) {
-      if (mine.length) await priv("private/cancel_all", { instrument_name: inst.instrument_name });
-      lastMark.delete(inst.instrument_name);
-      continue;
-    }
-    const m = t.mark_price as number;
-    const prev = lastMark.get(inst.instrument_name);
-    if (mine.length > 0 && prev && Math.abs(m - prev) / Math.max(prev, 1) < 0.05) continue;
-    // Forget the old centre first: if this requote is cut short (restart,
-    // refused login), the partial ladder is replaced on the next round.
-    lastMark.delete(inst.instrument_name);
-    if (mine.length) await priv("private/cancel_all", { instrument_name: inst.instrument_name });
-    if (m < 2) continue;
-    const half = Math.max(1, Math.round(m * 0.06));
-    const levels = [
-      { bid: m - half, ask: m + half, lots: 5 },
-      { bid: m - 2 * half, ask: m + 2 * half, lots: 10 },
-    ];
-    for (const l of levels) {
-      if (l.bid >= 1 && l.bid >= t.band.floor) await place(inst, true, l.lots, l.bid);
-      if (l.ask >= t.band.floor) await place(inst, false, l.lots, l.ask);
-    }
-    lastMark.set(inst.instrument_name, m);
   }
+  if (p1Only) return;
+
+  const p = plan({
+    instruments: live,
+    tickers,
+    open,
+    p1,
+    budget: ladderBudget(open, p1, MAX_ORDERS, ORDER_MARGIN),
+    retry,
+    now: Date.now(),
+  });
+  for (const c of p.cancels) await cancelOwn(c.order, c.why);
+  let placed = 0;
+  for (const x of p.places) {
+    const r = await place(x.instrument, x.side === "bid", x.lots, x.price, x.level === 1 ? "L1" : "L2");
+    if (r.status === "rejected") {
+      retry.fail(x.key, String(r.reason), x.mark, Date.now());
+      // The count was off (an order arrived since the read): the rest waits for the next round's count.
+      if (r.reason === "too_many_open_orders") break;
+    } else {
+      retry.ok(x.key);
+      placed++;
+    }
+  }
+  if (p.cancels.length || p.places.length) {
+    console.log(`[maker] ladder: ${p.used} of ${p.budget} order slots used, placed ${placed} of ${p.places.length}, cancelled ${p.cancels.length}`);
+  }
+  reportGaps(p.gaps);
 }
 
 console.log(`[maker] team maker ${main.address} quoting via session ${session.address}${p1Only ? " (P1 only)" : ""}`);

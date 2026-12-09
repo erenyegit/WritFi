@@ -513,6 +513,8 @@ It needs one small persistent volume.
 | `MAKER_PRIVATE_KEY` | secret |
 | `MAKER_SESSION_FILE` | on the volume, for example `/data/maker/session.json`. Without a volume every redeploy authorizes a new session key, and an account allows 5 live keys. |
 | `MAKER_INTERVAL_MS` | optional, default `5000` |
+| `MAKER_MAX_ORDERS` | optional, default `100`: the matcher's open-order limit per account. The maker fills it in this order: level 1 bid and ask on the 7 strikes nearest the index for each expiry, then level 2 on those strikes (closest first, across expiries), then the other strikes. See `maker/src/plan.ts`. |
+| `MAKER_ORDER_MARGIN` | optional, default `4`: open orders the maker leaves free under `MAKER_MAX_ORDERS` |
 | `MAKER_P1_SERIES` | for P1 only: the series id(s) the maker quotes on fixed, never-refreshed P1 terms (a 1-lot ask near the mark and a funded 3-lot bid below it); set it, then restart the maker |
 
 How the maker behaves on its own:
