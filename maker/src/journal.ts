@@ -6,8 +6,9 @@
  * volume, and survives a maker restart; the matcher keeps the client order id
  * in its own log, so it survives a matcher restart too.
  *
- * Orders end within a day (the maker signs them for at most 24 h), so entries
- * older than KEEP_MS are dropped when the file is opened.
+ * The maker signs each order to expire at the series cutoff or 24 h after it
+ * is placed, whichever is first, so entries older than KEEP_MS are dropped when
+ * the file is opened.
  */
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
