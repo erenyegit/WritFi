@@ -17,6 +17,7 @@ import { KEEP_MS, OrderJournal, ownership, parseAdoptList } from "../src/journal
 import {
   DRIFT,
   RETRY,
+  GapLog,
   RetryBook,
   ladderBudget,
   nearRanks,
@@ -364,4 +365,25 @@ describe("status", () => {
       "status: 1 far series not fully quoted (see the quote gap lines)",
     ]);
   });
+});
+
+test("gap lines are logged again only when their cause changes, not when prices move", () => {
+  const log = new GapLog();
+  const a = (bid: number, ask: number) => [
+    `BTC-20261211-50000-P (near) one-sided: bid: bid ${bid} would trade with order 1796843133542343 (sell @ 1169) on the same account`,
+    `BTC-20261218-48000-C (near) no quotes: bid: order budget; ask: ask ${ask} would trade with order 1796838063329270 (buy @ 3734) on the same account`,
+  ];
+  assert.deepEqual(log.update(a(1207, 3399)).added.length, 2);
+  // Prices move with the mark: nothing new, nothing closed.
+  assert.deepEqual(log.update(a(1215, 3405)), { added: [], closed: [] });
+  // A retry's countdown is not a change either.
+  log.update([...a(1215, 3405), "BTC-20261211-50000-C (near) one-sided: ask: insufficient_balance, retry in 15s"]);
+  assert.deepEqual(log.update([...a(1172, 3462), "BTC-20261211-50000-C (near) one-sided: ask: insufficient_balance, retry in 30s"]), { added: [], closed: [] });
+  // A different blocking order, or a different cause, is logged.
+  const other = "BTC-20261211-50000-P (near) one-sided: bid: bid 1189 would trade with order 1796843133542999 (sell @ 1169) on the same account";
+  assert.deepEqual(log.update([other, a(0, 3462)[1]]), { added: [other], closed: ["BTC-20261211-50000-C"] });
+  const budget = "BTC-20261211-50000-P (near) one-sided: ask: order budget";
+  assert.deepEqual(log.update([budget, a(0, 3462)[1]]).added, [budget]);
+  // Closed only when the series has no gap at all.
+  assert.deepEqual(log.update([]), { added: [], closed: ["BTC-20261211-50000-P", "BTC-20261218-48000-C"] });
 });
