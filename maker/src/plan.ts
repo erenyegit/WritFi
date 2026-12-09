@@ -429,3 +429,31 @@ export class GapLog {
     return { added, closed };
   }
 }
+
+/** The answer of the matcher's private/get_balance (tUSDC, decimal strings). */
+export interface Collateral {
+  balance: string;
+  locked: string;
+  reserve: string;
+  free: string;
+}
+
+const DECIMAL = /^-?\d+(\.\d+)?$/;
+
+/**
+ * One status line on the account's collateral as the matcher counts it, read
+ * when the status lines are written. A failed or malformed read says so and
+ * shows no figures, so an earlier reading is never passed off as current.
+ */
+export function collateralLine(read: { ok: true; value: unknown } | { ok: false; error: string }): string {
+  if (!read.ok) return `status: collateral: not read this time (${read.error.slice(0, 120)}); no figures shown`;
+  const v = read.value as Partial<Collateral> | null;
+  const fields = ["balance", "locked", "reserve", "free"] as const;
+  if (!v || fields.some((f) => typeof v[f] !== "string" || !DECIMAL.test(v[f] as string)))
+    return "status: collateral: not read this time (unexpected answer from private/get_balance); no figures shown";
+  return (
+    `status: collateral (tUSDC, as the matcher counts it): balance ${v.balance} deposited in clearing; ` +
+    `locked ${v.locked} by open short positions; reserve ${v.reserve} held for open orders and pending fills; ` +
+    `free ${v.free} left for new orders`
+  );
+}

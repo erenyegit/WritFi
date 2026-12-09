@@ -287,6 +287,7 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
     assert.match(mkr.log(), new RegExp(`left alone, not in the maker's records: nonce ${manual[1].nonce} ${call.name} sell 10@130 signed by session, tag none, created \\S+, open until ${new Date((expiry - 60) * 1000).toISOString()} at the latest \\(series cutoff`));
     await waitLog(mkr.log, /status: 8 of 8 open orders on the account: 4 ladder \(budget 4\), 0 P1, 4 left alone/, 100);
     await waitLog(mkr.log, /status: near series quoted on both sides: 2 of 2/, 100);
+    await waitLog(mkr.log, /status: collateral \(tUSDC, as the matcher counts it\): balance \d+\.\d{6} deposited in clearing; locked \d+\.\d{6} .*free -?\d+\.\d{6} left for new orders/, 100);
     // The short-lived order ends: the matcher's record gives the status, reason and time; its place goes to the ladder.
     const endRe = new RegExp(`left-alone order nonce ${shortLived.nonce} ${put.name} ended: expired \\(order_expired\\) at (\\S+), filled 0 of 10 lots`);
     const endBy = Date.now() + 40_000;
