@@ -37,6 +37,7 @@ import {
   type Hex,
   type Order,
 } from "../../matcher/shared/orders.ts";
+import { OrderJournal, ownership, parseAdoptList } from "./journal.ts";
 import { RetryBook, ladderBudget, plan, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -69,6 +70,17 @@ function loadSessionKey(): Hex {
   return key;
 }
 const session = privateKeyToAccount(loadSessionKey());
+
+// The maker's own orders: those its journal recorded before sending them
+// (next to the session file, so on the same volume), and old ones the
+// operator lists in MAKER_ADOPT_NONCES. Every other order on the account is
+// left alone.
+const journal = new OrderJournal(
+  process.env.MAKER_ORDER_JOURNAL ? resolve(process.env.MAKER_ORDER_JOURNAL) : resolve(dirname(sessionFile), "orders.jsonl"),
+  main.address,
+);
+const adopt = parseAdoptList(process.env.MAKER_ADOPT_NONCES);
+const owns = ownership(journal, adopt);
 
 /** A JSON-RPC error answer from the matcher, with its code. */
 class RpcFailure extends Error {
@@ -192,6 +204,7 @@ async function place(inst: any, isBuy: boolean, lots: number, price: number, kin
   // Stay under the matcher's 10 orders per second per account.
   await pause(130);
   const nonce = BigInt(Date.now()) * 1000n + BigInt(counter++ % 1000);
+  const tag = tagFor(kind, nonce);
   const order: Order = {
     account: main.address,
     signer: session.address,
@@ -206,7 +219,9 @@ async function place(inst: any, isBuy: boolean, lots: number, price: number, kin
     expiry: BigInt(Math.min(inst.cutoff, Math.floor(Date.now() / 1000) + 86_400)),
   };
   const signature = await session.signTypedData({ domain: eip712Domain(clearing), types: ORDER_TYPES, primaryType: "Order", message: order });
-  const r = await priv("private/order", { order: orderToJson(order), signature, client_order_id: tagFor(kind, nonce) });
+  // Written down before it is sent: an order on the book is the maker's only if the journal has it.
+  journal.record(nonce, tag, inst.instrument_name);
+  const r = await priv("private/order", { order: orderToJson(order), signature, client_order_id: tag });
   if (r.status === "rejected") {
     console.log(`[maker] rejected ${inst.instrument_name} ${isBuy ? "bid" : "ask"} ${lots}@${order.limitPrice}: ${r.reason}`);
     if (r.reason === "stale_epoch") epochThisRound = null;
@@ -227,6 +242,28 @@ async function cancelOwn(o: OpenOrder, why: string) {
 
 const retry = new RetryBook();
 let lastGaps = new Set<string>();
+let lastOthers = new Set<string>();
+
+/** Name the orders on the account that are not the maker's, when that list changes. */
+function reportOthers(open: OpenOrder[]) {
+  const others = open.filter((o) => !owns(o));
+  const now = new Set(others.map((o) => o.nonce));
+  const added = others.filter((o) => !lastOthers.has(o.nonce));
+  if (added.length) {
+    for (const o of added) {
+      const at = Number((o as any).creation_timestamp);
+      console.log(
+        `[maker] left alone, not in the maker's records: nonce ${o.nonce} ${o.instrument_name} ${o.direction} ${o.amount_lots}@${o.limit_price}` +
+          ` signed by ${o.signed_by}, tag ${o.client_order_id ?? "none"}, created ${Number.isFinite(at) ? new Date(at).toISOString() : "?"}`,
+      );
+    }
+    console.log(
+      `[maker] ${others.length} open order(s) on the account are not the maker's: they are never cancelled here and count against the order budget.` +
+        ` To hand an old maker order over, add its nonce to MAKER_ADOPT_NONCES and restart the maker.`,
+    );
+  }
+  lastOthers = now;
+}
 
 /** Log the series that are one-sided or empty, only when that list changes. */
 function reportGaps(gaps: string[]) {
@@ -258,11 +295,12 @@ async function quoteAll() {
     // P1: one sell lot near mark, a funded 3-lot bid below; placed once, never refreshed.
     // The maker's orders that are not part of that pair (the normal ladder,
     // from before MAKER_P1_SERIES was set) are cancelled first.
-    const mine = open.filter((o) => o.instrument_name === inst.instrument_name && (o.client_order_id ? o.client_order_id.startsWith("mk.") : o.signed_by === "session"));
+    // Orders on the series that are not the maker's are left alone, and a
+    // pair-shaped one of them is taken as the P1 pair: no second pair is placed.
+    const here = open.filter((o) => o.instrument_name === inst.instrument_name);
     const p1Pair = (o: OpenOrder) => (o.direction === "sell" && o.amount_lots === 1) || (o.direction === "buy" && o.amount_lots === 3);
-    const extra = mine.filter((o) => !p1Pair(o));
-    for (const o of extra) await cancelOwn(o, "not a P1 order");
-    if (mine.length - extra.length === 0 && t.mark_status === "ok" && t.band) {
+    for (const o of here.filter((o) => owns(o) && !p1Pair(o))) await cancelOwn(o, "not a P1 order");
+    if (!here.some(p1Pair) && t.mark_status === "ok" && t.band) {
       const ask = Math.max(t.band.floor, Math.round(t.mark_price));
       const bid = Math.max(t.band.floor, Math.round(t.mark_price * 0.9));
       await place(inst, false, 1, ask, "P1");
@@ -270,6 +308,7 @@ async function quoteAll() {
       console.log(`[maker] P1 ${inst.instrument_name}: ask 1 @ ${ask}, bid 3 @ ${bid}`);
     }
   }
+  reportOthers(open);
   if (p1Only) return;
 
   const p = plan({
@@ -277,9 +316,10 @@ async function quoteAll() {
     tickers,
     open,
     p1,
-    budget: ladderBudget(open, p1, MAX_ORDERS, ORDER_MARGIN),
+    budget: ladderBudget(open, p1, MAX_ORDERS, ORDER_MARGIN, owns),
     retry,
     now: Date.now(),
+    owns,
   });
   for (const c of p.cancels) await cancelOwn(c.order, c.why);
   let placed = 0;
@@ -301,6 +341,10 @@ async function quoteAll() {
 }
 
 console.log(`[maker] team maker ${main.address} quoting via session ${session.address}${p1Only ? " (P1 only)" : ""}`);
+console.log(
+  `[maker] order journal ${journal.file}: ${journal.size} recorded order(s)${journal.skipped ? `, ${journal.skipped} unreadable line(s) dropped` : ""}` +
+    `; ${adopt.size} nonce(s) listed in MAKER_ADOPT_NONCES`,
+);
 // Every step is retried on the next round: the matcher or the RPC may be down
 // at start or restart for a while.
 let funded = false;

@@ -12,10 +12,14 @@
  *   2. level 2 of the near series, closest strikes first, across expiries,
  *   3. level 1, then level 2, of the other series.
  *
- * Only the maker's own orders are touched (tagged with a client order id
- * starting "mk.", or, from before the tags, a session-signed 5- or 10-lot
- * order). Any other order on the account is left alone and counts against
- * the budget. Orders of the P1 series are left to maker.ts.
+ * Only the maker's own orders are touched: an order is the maker's when its
+ * own journal (journal.ts, kept next to the session key) recorded that nonce
+ * with the same client order id before sending it, or when the operator
+ * listed the nonce in MAKER_ADOPT_NONCES (orders placed before the journal
+ * existed). Size, price or signer type never make an order the maker's. Any
+ * other order on the account is left alone and counts against the budget.
+ * The maker never quotes a price that would trade with one of those orders.
+ * Orders of the P1 series are left to maker.ts.
  *
  * A quote the matcher rejected is retried after a growing delay, not on the
  * next 5 % mark move; after RETRY.attempts failures it is parked for
@@ -65,30 +69,30 @@ export interface OpenOrder {
 /** The client order id the maker gives its orders: "mk.L1.<nonce>", "mk.L2.<nonce>", "mk.P1.<nonce>". */
 export const tagFor = (kind: "L1" | "L2" | "P1", nonce: bigint | string) => `mk.${kind}.${nonce}`;
 
-/** Is this order one the maker placed? */
-export function isMakerOrder(o: OpenOrder): boolean {
-  if (o.client_order_id) return o.client_order_id.startsWith("mk.");
-  return o.signed_by === "session" && (o.amount_lots === 5 || o.amount_lots === 10);
-}
+/** Decides whether an open order is the maker's, from its durable records (see journal.ts). */
+export type Owns = (o: OpenOrder) => boolean;
 
 /**
  * Open orders the ladder may hold: the account limit less a margin, the
  * orders that are not the maker's, and the P1 quotes (2 per P1 series, or as
  * many as are open).
  */
-export function ladderBudget(open: OpenOrder[], p1: Set<string>, maxOrders: number, margin: number): number {
+export function ladderBudget(open: OpenOrder[], p1: Set<string>, maxOrders: number, margin: number, owns: Owns): number {
   const p1Open = open.filter((o) => p1.has(o.instrument_name)).length;
-  const others = open.filter((o) => !p1.has(o.instrument_name) && !isMakerOrder(o)).length;
+  const others = open.filter((o) => !p1.has(o.instrument_name) && !owns(o)).length;
   return Math.max(0, maxOrders - margin - others - Math.max(p1Open, 2 * p1.size));
 }
 
-/** The ladder level of a maker order, or null for a P1 order or one that is not on the ladder. */
+/**
+ * The ladder level of one of the maker's orders, from its tag. Null for a P1
+ * order or an adopted order from before the tags: on a ladder series those
+ * are cancelled and replaced by tagged ones.
+ */
 export function levelOf(o: OpenOrder): Level | null {
   const tag = o.client_order_id;
   if (tag?.startsWith("mk.L1.")) return 1;
   if (tag?.startsWith("mk.L2.")) return 2;
-  if (tag) return null;
-  return o.amount_lots === 5 ? 1 : o.amount_lots === 10 ? 2 : null;
+  return null;
 }
 
 /**
@@ -194,16 +198,29 @@ export interface PlanInput {
   budget: number;
   retry: RetryBook;
   now: number;
+  owns: Owns;
 }
 
 export function plan(input: PlanInput): Plan {
-  const { instruments, tickers, open, p1, retry, now } = input;
+  const { instruments, tickers, open, p1, retry, now, owns } = input;
   const ladder = instruments.filter((i) => !p1.has(i.instrument_name));
   const index = [...tickers.values()].find((t) => t.index_price != null)?.index_price ?? null;
 
   const ranks = new Map<number, Map<number, number>>();
   for (const e of new Set(ladder.map((i) => i.expiry))) {
     ranks.set(e, nearRanks(ladder.filter((i) => i.expiry === e).map((i) => i.strike), index));
+  }
+
+  // Orders on the account that are not the maker's: a quote of the maker's
+  // must not trade with them (that would fill someone's order from the same
+  // account), so a side that would cross one is left empty.
+  const guard = new Map<string, { bid?: OpenOrder; ask?: OpenOrder }>();
+  for (const o of open) {
+    if (owns(o) || o.amount_lots - o.filled_lots - o.pending_lots <= 0) continue;
+    const g = guard.get(o.instrument_name) ?? {};
+    if (o.direction === "buy" && (!g.bid || o.limit_price > g.bid.limit_price)) g.bid = o;
+    if (o.direction === "sell" && (!g.ask || o.limit_price < g.ask.limit_price)) g.ask = o;
+    guard.set(o.instrument_name, g);
   }
 
   // Every slot the maker would like to hold, with the reason a side is left
@@ -219,6 +236,7 @@ export function plan(input: PlanInput): Plan {
       continue;
     }
     const m = t.mark_price;
+    const g = guard.get(inst.instrument_name) ?? {};
     const half = Math.max(1, Math.round(m * SPREAD));
     for (const l of LEVELS) {
       const bid = Math.round(m - l.mult * half);
@@ -231,8 +249,10 @@ export function plan(input: PlanInput): Plan {
       else {
         if (bid < 1 || bid < t.band.floor) blocked.set(bk, `bid ${bid} below the band floor ${t.band.floor}`);
         else if (t.band.cap < 1 || bid > t.band.cap) blocked.set(bk, `bid ${bid} above the band cap ${t.band.cap}`);
+        else if (g.ask && bid >= g.ask.limit_price) blocked.set(bk, `bid ${bid} would trade with order ${g.ask.nonce} (sell @ ${g.ask.limit_price}) on the same account`);
         else slots.push({ ...base, key: bk, side: "bid", price: bid });
         if (ask < t.band.floor) blocked.set(ak, `ask ${ask} below the band floor ${t.band.floor}`);
+        else if (g.bid && ask <= g.bid.limit_price) blocked.set(ak, `ask ${ask} would trade with order ${g.bid.nonce} (buy @ ${g.bid.limit_price}) on the same account`);
         else slots.push({ ...base, key: ak, side: "ask", price: ask });
       }
     }
@@ -253,7 +273,7 @@ export function plan(input: PlanInput): Plan {
   const cancels: Plan["cancels"] = [];
   const ladderNames = new Set(ladder.map((i) => i.instrument_name));
   for (const o of open) {
-    if (p1.has(o.instrument_name) || !isMakerOrder(o)) continue;
+    if (p1.has(o.instrument_name) || !owns(o)) continue;
     const lvl = levelOf(o);
     if (!ladderNames.has(o.instrument_name) || lvl == null) {
       if (ladderNames.has(o.instrument_name)) cancels.push({ order: o, why: "not a ladder order" });

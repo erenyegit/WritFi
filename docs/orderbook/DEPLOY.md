@@ -515,6 +515,8 @@ It needs one small persistent volume.
 | `MAKER_INTERVAL_MS` | optional, default `5000` |
 | `MAKER_MAX_ORDERS` | optional, default `100`: the matcher's open-order limit per account. The maker fills it in this order: level 1 bid and ask on the 7 strikes nearest the index for each expiry, then level 2 on those strikes (closest first, across expiries), then the other strikes. See `maker/src/plan.ts`. |
 | `MAKER_ORDER_MARGIN` | optional, default `4`: open orders the maker leaves free under `MAKER_MAX_ORDERS` |
+| `MAKER_ORDER_JOURNAL` | optional, default `orders.jsonl` next to `MAKER_SESSION_FILE`, so on the same volume. The maker writes every order (nonce and client order id `mk.L1.…`, `mk.L2.…`, `mk.P1.…`) here before sending it, and treats an open order as its own only if this file has it. Without the volume a redeploy forgets them: the maker then leaves its earlier orders alone (they end within a day) and quotes in what is left of the budget. |
+| `MAKER_ADOPT_NONCES` | optional, for a changeover only: nonces (comma separated) of orders on the maker account that the operator confirms an earlier maker placed. The maker cancels them and quotes in their place. Every other order on the account that is not in the journal is left alone and counts against `MAKER_MAX_ORDERS`; the maker logs each one once (`left alone, not in the maker's records: nonce …`). Remove the value once those orders are gone. |
 | `MAKER_P1_SERIES` | for P1 only: the series id(s) the maker quotes on fixed, never-refreshed P1 terms (a 1-lot ask near the mark and a funded 3-lot bid below it); set it, then restart the maker |
 
 How the maker behaves on its own:

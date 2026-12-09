@@ -1,18 +1,23 @@
 /**
  * The maker's order budget (maker/src/plan.ts): near level 1 first, then near
- * level 2, then the far series; only the maker's own orders are cancelled;
- * rejected quotes wait a growing delay and keep their place in the budget.
+ * level 2, then the far series; only orders in the maker's durable records
+ * (journal.ts) are cancelled, never by size; rejected quotes wait a growing
+ * delay and keep their place in the budget.
  *
  *   cd maker && pnpm test        (node --test "test/*.test.ts")
  */
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, writeFileSync, appendFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, test } from "node:test";
+
+import { KEEP_MS, OrderJournal, ownership, parseAdoptList } from "../src/journal.ts";
 
 import {
   DRIFT,
   RETRY,
   RetryBook,
-  isMakerOrder,
   ladderBudget,
   nearRanks,
   plan,
@@ -50,9 +55,13 @@ function tickers(list: Instrument[], f: (i: Instrument) => Ticker = () => tick(1
   return new Map(list.map((i) => [i.instrument_name, f(i)]));
 }
 let n = 0;
+/** Nonces the tests treat as recorded in the maker's journal: every order made with tag "auto". */
+const journaled = new Set<string>();
+const owns = (o: OpenOrder) => journaled.has(o.nonce) && !!o.client_order_id?.startsWith("mk.");
 function order(instrument: string, direction: "buy" | "sell", lots: number, price: number, tag: string | null = "auto", extra: Partial<OpenOrder> = {}): OpenOrder {
   const nonce = String(++n);
   const kind = lots === 5 ? "L1" : lots === 10 ? "L2" : "P1";
+  if (tag === "auto") journaled.add(nonce);
   return {
     instrument_name: instrument,
     direction,
@@ -68,7 +77,7 @@ function order(instrument: string, direction: "buy" | "sell", lots: number, pric
 }
 const base = (over: Partial<Parameters<typeof plan>[0]> = {}) => {
   const instruments = listing();
-  return { instruments, tickers: tickers(instruments), open: [], p1: new Set<string>(), budget: 96, retry: new RetryBook(), now: 1_000_000, ...over };
+  return { instruments, tickers: tickers(instruments), open: [], p1: new Set<string>(), budget: 96, retry: new RetryBook(), now: 1_000_000, owns, ...over };
 };
 
 describe("near window", () => {
@@ -114,24 +123,22 @@ describe("budget", () => {
 
   test("far orders are cancelled to make room; orders that are not the maker's are never touched and count against the budget", () => {
     const far = order(name(E1, 60_000, false), "buy", 5, 940);
-    const legacyFar = order(name(E1, 61_000, true), "sell", 10, 1120, null);
+    const untaggedFar = order(name(E1, 61_000, true), "sell", 10, 1120, null);
     const manual = order(name(E1, 50_000, true), "buy", 2, 900, null);
     const viaWallet = order(name(E1, 50_000, true), "buy", 5, 900, null, { signed_by: "account" });
     const foreignTag = order(name(E1, 50_000, true), "buy", 5, 900, "my-bot-1");
-    const open = [far, legacyFar, manual, viaWallet, foreignTag];
-    assert.equal(ladderBudget(open, new Set(), 100, 4), 93);
-    const p = plan(base({ open, budget: ladderBudget(open, new Set(), 100, 4) }));
-    const cancelled = p.cancels.map((c) => c.order);
-    assert.ok(cancelled.includes(far) && cancelled.includes(legacyFar));
-    for (const o of [manual, viaWallet, foreignTag]) assert.ok(!cancelled.includes(o), "not the maker's");
-    assert.equal(p.places.length, 93);
+    const open = [far, untaggedFar, manual, viaWallet, foreignTag];
+    assert.equal(ladderBudget(open, new Set(), 100, 4, owns), 92);
+    const p = plan(base({ open, budget: ladderBudget(open, new Set(), 100, 4, owns) }));
+    assert.deepEqual(p.cancels.map((c) => c.order), [far]);
+    assert.equal(p.places.length, 92);
   });
 
   test("P1 series are left out, and their quotes come off the budget", () => {
     const p1 = new Set([name(E1, 50_000, true)]);
     const p1Orders = [order(name(E1, 50_000, true), "sell", 1, 1000), order(name(E1, 50_000, true), "buy", 3, 900)];
-    assert.equal(ladderBudget(p1Orders, p1, 100, 4), 94);
-    assert.equal(ladderBudget([], new Set([...p1, "x"]), 100, 4), 92);
+    assert.equal(ladderBudget(p1Orders, p1, 100, 4, owns), 94);
+    assert.equal(ladderBudget([], new Set([...p1, "x"]), 100, 4, owns), 92);
     const p = plan(base({ p1, open: p1Orders }));
     assert.ok(!p.places.some((x) => x.instrument.instrument_name === name(E1, 50_000, true)));
     assert.deepEqual(p.cancels, []);
@@ -227,11 +234,101 @@ describe("retries", () => {
 });
 
 describe("ownership", () => {
-  test("tagged mk.* or an untagged session 5/10-lot order is the maker's; anything else is not", () => {
-    assert.equal(isMakerOrder(order("a", "buy", 7, 1, "mk.L1.9")), true);
-    assert.equal(isMakerOrder(order("a", "buy", 5, 1, null)), true);
-    assert.equal(isMakerOrder(order("a", "buy", 3, 1, null)), false);
-    assert.equal(isMakerOrder(order("a", "buy", 5, 1, null, { signed_by: "account" })), false);
-    assert.equal(isMakerOrder(order("a", "buy", 5, 1, "ui-1")), false);
+  test("manual 5- and 10-lot orders on the maker's account, at the maker's own prices, are never cancelled and count against the budget", () => {
+    const k = name(E1, 50_000, true);
+    // Exactly what the old maker would have quoted: same sizes, same prices, session-signed, untagged.
+    const manual = [
+      order(k, "buy", 5, 940, null),
+      order(k, "sell", 5, 1060, null),
+      order(k, "buy", 10, 880, null),
+      order(k, "sell", 10, 1120, null),
+      order(name(E2, 49_000, false), "buy", 5, 940, null, { signed_by: "account" }),
+      order(name(E1, 60_000, true), "sell", 10, 1120, null),
+    ];
+    const budget = ladderBudget(manual, new Set(), 100, 4, owns);
+    assert.equal(budget, 90);
+    const p = plan(base({ open: manual, budget }));
+    assert.deepEqual(p.cancels, [], "no manual order is cancelled");
+    assert.equal(p.places.length, 90, "the maker quotes beside them, within what is left");
+    assert.ok(p.places.some((x) => x.instrument.instrument_name === k && x.side === "bid" && x.level === 1), "its own quote goes next to the manual one");
+  });
+
+  test("an mk. tag the journal did not record is not enough", () => {
+    const fake = order(name(E1, 50_000, true), "buy", 5, 940, "mk.L1.123");
+    const p = plan(base({ open: [fake] }));
+    assert.deepEqual(p.cancels, []);
+    assert.equal(ladderBudget([fake], new Set(), 100, 4, owns), 95);
+  });
+
+  test("an old maker order is the maker's only when the operator lists its nonce", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mk-journal-"));
+    const j = new OrderJournal(join(dir, "orders.jsonl"), "0xAbC");
+    const old = order(name(E1, 50_000, true), "buy", 5, 940, null);
+    const manual = order(name(E1, 50_000, true), "buy", 5, 940, null);
+    const ownsWith = ownership(j, parseAdoptList(` ${old.nonce}, `));
+    assert.equal(ownsWith(old), true);
+    assert.equal(ownsWith(manual), false);
+    const p = plan(base({ open: [old, manual], owns: ownsWith, budget: ladderBudget([old, manual], new Set(), 100, 4, ownsWith) }));
+    assert.deepEqual(p.cancels.map((c) => [c.order, c.why]), [[old, "not a ladder order"]], "replaced by a tagged order");
+    assert.equal(p.places.length, 95);
+    assert.throws(() => parseAdoptList("123,12a"), /"12a" is not an order nonce/);
+    assert.equal(parseAdoptList(undefined).size, 0);
+  });
+});
+
+describe("same account", () => {
+  test("a maker quote that would trade with an order on the account that is not the maker's is left out, with the reason", () => {
+    const k = name(E1, 50_000, true);
+    const manualSell = order(k, "sell", 10, 900, null); // under the maker's bids (940, 880 at mark 1000)
+    const manualBuy = order(name(E1, 50_000, false), "buy", 5, 1100, null); // over the maker's level-1 ask (1060)
+    const p = plan(base({ open: [manualSell, manualBuy], budget: 200 }));
+    const at = (inst: string, side: string) => p.places.filter((x) => x.instrument.instrument_name === inst && x.side === side).map((x) => x.price);
+    assert.deepEqual(at(k, "bid"), [880], "the 940 bid would fill the 900 sell; 880 does not");
+    assert.deepEqual(at(name(E1, 50_000, false), "ask"), [1120], "the 1060 ask would fill the 1100 buy; 1120 does not");
+    assert.ok(p.gaps.includes(`${k} (near) one-sided: bid: bid 940 would trade with order ${manualSell.nonce} (sell @ 900) on the same account`));
+    assert.deepEqual(p.cancels, []);
+  });
+
+  test("the maker's own orders do not block its quotes", () => {
+    const own = order(name(E1, 50_000, true), "sell", 5, 900);
+    const p = plan(base({ open: [own], budget: 200 }));
+    assert.ok(p.places.some((x) => x.instrument.instrument_name === name(E1, 50_000, true) && x.side === "bid" && x.price === 940));
+  });
+});
+
+describe("journal", () => {
+  test("orders recorded before a restart are recognised after it, by nonce and tag", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mk-journal-"));
+    const file = join(dir, "sub", "orders.jsonl");
+    const now = 1_800_000_000_000;
+    const a = new OrderJournal(file, "0xAbC", now);
+    a.record(111n, "mk.L1.111", "BTC-20261211-50000-C", now);
+    a.record(222n, "mk.L2.222", "BTC-20261211-50000-C", now);
+
+    // A new process opens the same file.
+    const b = new OrderJournal(file, "0xabc", now + 60_000);
+    assert.equal(b.size, 2);
+    assert.equal(b.has({ nonce: "111", client_order_id: "mk.L1.111" }), true);
+    assert.equal(b.has({ nonce: "222", client_order_id: "mk.L2.222" }), true);
+    assert.equal(b.has({ nonce: "111", client_order_id: "mk.L2.111" }), false, "a different tag on the same nonce");
+    assert.equal(b.has({ nonce: "111", client_order_id: null }), false);
+    assert.equal(b.has({ nonce: "333", client_order_id: "mk.L1.333" }), false, "a tag alone");
+    assert.equal(new OrderJournal(file, "0xdef", now).size, 0, "another account's file entries do not count");
+  });
+
+  test("old entries and a line cut short by a crash are dropped; later records still read back", () => {
+    const dir = mkdtempSync(join(tmpdir(), "mk-journal-"));
+    const file = join(dir, "orders.jsonl");
+    const now = 1_800_000_000_000;
+    const line = (nonce: string, at: number) => JSON.stringify({ account: "0xabc", nonce, tag: `mk.L1.${nonce}`, instrument: "x", at }) + "\n";
+    writeFileSync(file, line("1", now - KEEP_MS - 1) + line("2", now - 1000));
+    appendFileSync(file, '{"account":"0xabc","nonce":"3","ta');
+    const j = new OrderJournal(file, "0xabc", now);
+    assert.equal(j.size, 1);
+    assert.equal(j.skipped, 1);
+    assert.equal(readFileSync(file, "utf8"), line("2", now - 1000), "compacted on open");
+    j.record(4n, "mk.L1.4", "x", now);
+    const k = new OrderJournal(file, "0xabc", now);
+    assert.deepEqual([k.has({ nonce: "2", client_order_id: "mk.L1.2" }), k.has({ nonce: "4", client_order_id: "mk.L1.4" })], [true, true]);
   });
 });
