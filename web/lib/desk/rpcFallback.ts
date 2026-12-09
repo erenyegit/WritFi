@@ -8,13 +8,15 @@
  * here is GIWA's standard RPC: same chain, a separate endpoint.
  *
  * A fallback can also send a transaction the first endpoint already took and
- * only failed to confirm (sendSigned below).
+ * only failed to confirm (sendSigned below), and a node can answer with a
+ * transaction count that does not have the keeper's last send yet (Nonces).
  *
  * Only viem imports on purpose: the tests run this file directly.
  */
 
 import {
   BaseError,
+  NonceTooLowError,
   fallback,
   http,
   keccak256,
@@ -88,7 +90,7 @@ export function errorLine(err: unknown): string {
 export async function sendSigned(
   wallet: WalletClient<Transport, Chain, Account>,
   reader: Pick<PublicClient, "getTransaction">,
-  tx: { to: Hex; data: Hex },
+  tx: { to: Hex; data: Hex; nonce?: number },
   { lookForMs = 15_000 } = {},
 ): Promise<Hex> {
   const request = await wallet.prepareTransactionRequest({ ...tx, account: wallet.account, chain: wallet.chain });
@@ -112,5 +114,80 @@ async function seen(reader: Pick<PublicClient, "getTransaction">, hash: Hex, ms:
     } catch {}
     if (Date.now() >= until) return false;
     await new Promise((r) => setTimeout(r, Math.min(1_000, Math.max(50, ms / 5))));
+  }
+}
+
+/**
+ * The keeper's nonces, kept in this process between its sends.
+ *
+ * Each send used to take its nonce from the node's pending transaction count.
+ * On 8 December 2026 at 19:40 UTC a keeper run settled one expiry with nonce
+ * 337 and sent the next expiry's settlement straight after. The node it asked
+ * had not counted the first yet and gave 337 again, so the second was refused
+ * as "nonce too low" and waited for the next run, two minutes later. A Friday
+ * fixing sends several batches in a row, each a chance for the same race.
+ *
+ * So the next nonce is the higher of the node's pending count and one past the
+ * last nonce this process used. A node that still answers lower `staleMs` after
+ * that is believed: the transaction it does not count was dropped, and the next
+ * send fills its place instead of waiting behind a gap that never closes.
+ */
+export class Nonces {
+  private next: number | undefined;
+  private usedAt = 0;
+  private readonly staleMs: number;
+
+  constructor(staleMs = 60_000) {
+    this.staleMs = staleMs;
+  }
+
+  /** The nonce to sign the next transaction with, given the node's pending count. */
+  pick(pending: number, nowMs = Date.now()): number {
+    if (this.next === undefined || pending >= this.next) return pending;
+    if (nowMs - this.usedAt > this.staleMs) {
+      this.next = undefined;
+      return pending;
+    }
+    return this.next;
+  }
+
+  /** A node took a transaction with this nonce, or said it is used: the next one goes after it. */
+  used(nonce: number, nowMs = Date.now()) {
+    if (this.next === undefined || nonce + 1 > this.next) this.next = nonce + 1;
+    this.usedAt = nowMs;
+  }
+}
+
+/** The node refused a transaction because its nonce is already used. */
+export function nonceTooLow(err: unknown): boolean {
+  if (err instanceof BaseError && err.walk((e) => e instanceof NonceTooLowError)) return true;
+  const text =
+    err instanceof BaseError ? `${err.shortMessage} ${err.details ?? ""}` : err instanceof Error ? err.message : String(err);
+  return /nonce too low|nonce has already been used|NONCE_EXPIRED/i.test(text);
+}
+
+/**
+ * sendSigned with the nonce from `nonces`. A nonce the node says is used (by a
+ * send this process did not make, or one it counted before the pending count
+ * did) is skipped and the next one tried, `tries` times in all.
+ */
+export async function sendNext(
+  wallet: WalletClient<Transport, Chain, Account>,
+  reader: Pick<PublicClient, "getTransaction" | "getTransactionCount">,
+  nonces: Nonces,
+  tx: { to: Hex; data: Hex },
+  { lookForMs = 15_000, tries = 3 } = {},
+): Promise<Hex> {
+  for (let attempt = 1; ; attempt++) {
+    const pending = await reader.getTransactionCount({ address: wallet.account.address, blockTag: "pending" });
+    const nonce = nonces.pick(pending);
+    try {
+      const hash = await sendSigned(wallet, reader, { ...tx, nonce }, { lookForMs });
+      nonces.used(nonce);
+      return hash;
+    } catch (err) {
+      if (!nonceTooLow(err) || attempt >= tries) throw err;
+      nonces.used(nonce);
+    }
   }
 }
