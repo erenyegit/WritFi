@@ -1321,3 +1321,8 @@ details.more .kv { font-size: 10px; }
 .tour-arrow.left { left:0; border-width:0 0 1px 1px; }.tour-arrow.right { left:100%; border-width:1px 1px 0 0; }.tour-arrow.top { top:0; border-width:1px 0 0 1px; }.tour-arrow.bottom { top:100%; border-width:0 1px 1px 0; }
 .tour-card button:focus-visible,.tour-invite button:focus-visible { outline:2px solid #8bb9fa; outline-offset:4px; }
 @media(prefers-reduced-motion:reduce) { .tour-ring { animation:none; } }
+
+/* Near spot / All strikes: the chain's strike range. */
+.chain-head .strike-range { margin: 0; }
+.chain-head .strike-range button { padding: 4px 11px; font-size: 11px; }
+.chain-note .btn.link { font-size: inherit; padding: 0; color: var(--blue); }
