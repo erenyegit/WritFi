@@ -38,7 +38,7 @@ import {
   type Order,
 } from "../../matcher/shared/orders.ts";
 import { OrderJournal, ownership, parseAdoptList } from "./journal.ts";
-import { RetryBook, ladderBudget, plan, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
+import { RetryBook, ladderBudget, plan, statusReport, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const depFile = process.env.DEPLOYMENT_FILE ?? resolve(here, "../../matcher/.local/deployment.json");
@@ -242,27 +242,49 @@ async function cancelOwn(o: OpenOrder, why: string) {
 
 const retry = new RetryBook();
 let lastGaps = new Set<string>();
-let lastOthers = new Set<string>();
+let lastOthers = new Map<string, OpenOrder>();
+const iso = (ms: number) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : "?");
 
-/** Name the orders on the account that are not the maker's, when that list changes. */
-function reportOthers(open: OpenOrder[]) {
+/**
+ * Name the orders on the account that are not the maker's, once each, and
+ * say how each one ended once it is gone. The matcher does not show an
+ * order's signed expiry, so the report gives the one bound that holds for
+ * every order (the matcher closes all of a series' orders at its cutoff) and,
+ * afterwards, the matcher's own record: status, reason and time.
+ */
+async function reportOthers(open: OpenOrder[], cutoffOf: Map<string, number>) {
   const others = open.filter((o) => !owns(o));
-  const now = new Set(others.map((o) => o.nonce));
+  const now = new Map(others.map((o) => [o.nonce, o] as const));
   const added = others.filter((o) => !lastOthers.has(o.nonce));
+  for (const o of added) {
+    const cutoff = cutoffOf.get(o.instrument_name);
+    console.log(
+      `[maker] left alone, not in the maker's records: nonce ${o.nonce} ${o.instrument_name} ${o.direction} ${o.amount_lots}@${o.limit_price}` +
+        ` signed by ${o.signed_by}, tag ${o.client_order_id ?? "none"}, created ${iso(Number((o as any).creation_timestamp))},` +
+        ` open until ${cutoff ? iso(cutoff * 1000) : "?"} at the latest (series cutoff; the matcher does not show the order's own expiry)`,
+    );
+  }
   if (added.length) {
-    for (const o of added) {
-      const at = Number((o as any).creation_timestamp);
-      console.log(
-        `[maker] left alone, not in the maker's records: nonce ${o.nonce} ${o.instrument_name} ${o.direction} ${o.amount_lots}@${o.limit_price}` +
-          ` signed by ${o.signed_by}, tag ${o.client_order_id ?? "none"}, created ${Number.isFinite(at) ? new Date(at).toISOString() : "?"}`,
-      );
-    }
     console.log(
       `[maker] ${others.length} open order(s) on the account are not the maker's: they are never cancelled here and count against the order budget.` +
         ` To hand an old maker order over, add its nonce to MAKER_ADOPT_NONCES and restart the maker.`,
     );
   }
+  const gone = [...lastOthers.values()].filter((o) => !now.has(o.nonce));
+  if (gone.length) {
+    const recent = ((await priv("private/get_orders", { limit: 1000 }).catch(() => [])) as any[]) ?? [];
+    const byNonce = new Map(recent.map((r) => [String(r.nonce), r]));
+    for (const o of gone) {
+      const r = byNonce.get(o.nonce);
+      console.log(
+        r
+          ? `[maker] left-alone order nonce ${o.nonce} ${o.instrument_name} ended: ${r.order_status}${r.cancel_reason ? ` (${r.cancel_reason})` : ""} at ${iso(Number(r.last_update_timestamp))}, filled ${r.filled_lots} of ${r.amount_lots} lots`
+          : `[maker] left-alone order nonce ${o.nonce} ${o.instrument_name} is no longer open (not among the account's last 1000 orders)`,
+      );
+    }
+  }
   lastOthers = now;
+  return { changed: added.length > 0 || gone.length > 0 };
 }
 
 /** Log the series that are one-sided or empty, only when that list changes. */
@@ -274,6 +296,9 @@ function reportGaps(gaps: string[]) {
   if (gone.length) console.log(`[maker] quote gaps closed: ${gone.map((g) => g.split(" ")[0]).join(", ")}`);
   lastGaps = now;
 }
+
+const STATUS_MS = Number(process.env.MAKER_STATUS_MS || 10 * 60_000);
+let lastStatusAt = 0;
 
 async function quoteAll() {
   epochThisRound = null;
@@ -308,7 +333,7 @@ async function quoteAll() {
       console.log(`[maker] P1 ${inst.instrument_name}: ask 1 @ ${ask}, bid 3 @ ${bid}`);
     }
   }
-  reportOthers(open);
+  const others = await reportOthers(open, new Map(live.map((i) => [i.instrument_name as string, Number(i.cutoff)])));
   if (p1Only) return;
 
   const p = plan({
@@ -321,6 +346,22 @@ async function quoteAll() {
     now: Date.now(),
     owns,
   });
+  // What the previous rounds left on the book: on the first round, every
+  // MAKER_STATUS_MS, and when an order that is not the maker's comes or goes.
+  if (others.changed || Date.now() - lastStatusAt >= STATUS_MS) {
+    lastStatusAt = Date.now();
+    const lines = statusReport({
+      open,
+      owns,
+      p1,
+      near: p.near,
+      expiryOf: new Map(live.map((i) => [i.instrument_name as string, Number(i.expiry)])),
+      gaps: p.gaps,
+      budget: p.budget,
+      maxOrders: MAX_ORDERS,
+    });
+    for (const l of lines) console.log(`[maker] ${l}`);
+  }
   for (const c of p.cancels) await cancelOwn(c.order, c.why);
   let placed = 0;
   for (const x of p.places) {

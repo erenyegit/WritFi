@@ -210,6 +210,9 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
     ];
     for (const m of manual) assert.equal(m.status, "open", `manual order: ${m.status} ${m.reason}`);
     const manualNonces = manual.map((m) => m.nonce.toString()).sort();
+    // One more manual order that ends on its own in 25 s: the maker must say how and when it ended.
+    const shortLived = await s.order(mk, put, { isBuy: true, lots: 10, price: 60, expiry: later(25) });
+    assert.equal(shortLived.status, "open");
 
     const sessionFile = resolve(s.dir, "maker-session.json");
     const startMaker = (extra: Record<string, string> = {}) => {
@@ -228,6 +231,7 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
           // 8 open orders in all, 3 of them manual: 5 left for the ladder.
           MAKER_MAX_ORDERS: "8",
           MAKER_ORDER_MARGIN: "0",
+          MAKER_STATUS_MS: "1000",
           ...extra,
         },
         stdio: ["ignore", "pipe", "pipe"],
@@ -260,6 +264,16 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
       }
       assert.fail(`maker did not settle on ${n} quotes around ${m}: ${JSON.stringify(last.map((o) => [o.instrument_name, o.direction, o.amount_lots, o.limit_price]))}\n${log()}`);
     };
+    /** Wait (feeding the mark) until the maker's log shows `re`. */
+    const waitLog = async (log: () => string, re: RegExp | string, m: number, ms = 10_000) => {
+      const hit = () => (typeof re === "string" ? log().includes(re) : re.test(log()));
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline && !hit()) {
+        await feed(m);
+        await sleep(300);
+      }
+      assert.ok(hit(), `expected ${re} in the maker log:\n${log()}`);
+    };
     const nonces = (os: any[]) => os.map((o) => o.nonce).sort();
     const stillOpen = async (want: string[]) => {
       const now = nonces(await open());
@@ -268,8 +282,24 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
 
     // 1. The maker quotes beside the manual orders and never cancels them, through a requote.
     let mkr = startMaker();
-    await settledAt(100, 5, 40_000, mkr.log);
+    await settledAt(100, 4, 40_000, mkr.log); // 8 less 4 manual orders
     await stillOpen(manualNonces);
+    assert.match(mkr.log(), new RegExp(`left alone, not in the maker's records: nonce ${manual[1].nonce} ${call.name} sell 10@130 signed by session, tag none, created \\S+, open until ${new Date((expiry - 60) * 1000).toISOString()} at the latest \\(series cutoff`));
+    await waitLog(mkr.log, /status: 8 of 8 open orders on the account: 4 ladder \(budget 4\), 0 P1, 4 left alone/, 100);
+    await waitLog(mkr.log, /status: near series quoted on both sides: 2 of 2/, 100);
+    // The short-lived order ends: the matcher's record gives the status, reason and time; its place goes to the ladder.
+    const endRe = new RegExp(`left-alone order nonce ${shortLived.nonce} ${put.name} ended: expired \\(order_expired\\) at (\\S+), filled 0 of 10 lots`);
+    const endBy = Date.now() + 40_000;
+    while (Date.now() < endBy && !endRe.test(mkr.log())) {
+      await feed(100);
+      await sleep(500);
+    }
+    const ended = mkr.log().match(endRe);
+    assert.ok(ended, `the end of the short-lived order is reported:\n${mkr.log()}`);
+    const endedAt = Date.parse(ended[1]);
+    const signedExpiry = Number(shortLived.signed.expiry) * 1000;
+    assert.ok(endedAt >= signedExpiry && endedAt - signedExpiry < 5_000, `ended at ${ended[1]}, signed expiry ${new Date(signedExpiry).toISOString()}`);
+    await settledAt(100, 5, 20_000, mkr.log);
     // A 50 % mark move: every maker quote is replaced. At 150 its call bids
     // (141, 132) would fill the manual 130 sell, so the call is quoted on the
     // ask side only, and the budget goes to the next slot.
@@ -277,6 +307,8 @@ test("R21c maker ownership: manual 5/10-lot orders on its account are never canc
     assert.ok(!atNew.some((o) => o.instrument_name === call.name && o.direction === "buy"), "no maker bid against the manual sell");
     assert.ok(mkr.log().includes(`quote gap ${call.name} (near) one-sided: bid: bid 141 would trade with order ${manual[1].nonce} (sell @ 130) on the same account`), mkr.log());
     await stillOpen(manualNonces);
+    await waitLog(mkr.log, /status: near series quoted on both sides: 1 of 2 \(\S+ 1\/2\)/, 150);
+    await waitLog(mkr.log, `status:   ${call.name} ask only: one-sided: bid: bid 141 would trade with order ${manual[1].nonce}`, 150);
     const filled = ((await s.orders(mk)) as any[]).filter((o) => manualNonces.includes(o.nonce) && o.filled_lots > 0);
     assert.deepEqual(filled, [], "no manual order was traded against");
     assert.ok((await open()).length <= 8, "the manual orders count against the 8");

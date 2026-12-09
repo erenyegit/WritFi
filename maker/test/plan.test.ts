@@ -22,6 +22,7 @@ import {
   nearRanks,
   plan,
   slotKey,
+  statusReport,
   tagFor,
   type Instrument,
   type OpenOrder,
@@ -330,5 +331,37 @@ describe("journal", () => {
     j.record(4n, "mk.L1.4", "x", now);
     const k = new OrderJournal(file, "0xabc", now);
     assert.deepEqual([k.has({ nonce: "2", client_order_id: "mk.L1.2" }), k.has({ nonce: "4", client_order_id: "mk.L1.4" })], [true, true]);
+  });
+});
+
+describe("status", () => {
+  test("counts by owner, near series on both sides per expiry, and the reason for each that is not", () => {
+    const a = name(E1, 50_000, true);
+    const b = name(E1, 50_000, false);
+    const c = name(E2, 50_000, true);
+    const open = [
+      order(a, "buy", 5, 940),
+      order(a, "sell", 5, 1060),
+      order(b, "buy", 5, 940),
+      order(name(E1, 50_000, true), "sell", 10, 2000, null), // left alone
+      order("BTC-P1", "sell", 1, 1000, null),
+    ];
+    const lines = statusReport({
+      open,
+      owns,
+      p1: new Set(["BTC-P1"]),
+      near: [a, b, c],
+      expiryOf: new Map([[a, E1], [b, E1], [c, E2]]),
+      gaps: [`${b} (near) one-sided: ask: insufficient_balance, retry in 30s`, `${c} (near) no quotes: bid: order budget; ask: order budget`, `x (far) no quotes: bid: order budget; ask: order budget`],
+      budget: 90,
+      maxOrders: 100,
+    });
+    assert.deepEqual(lines, [
+      "status: 5 of 100 open orders on the account: 3 ladder (budget 90), 1 P1, 1 left alone",
+      "status: near series quoted on both sides: 1 of 3 (2026-12-11 1/2, 2026-12-18 0/1)",
+      `status:   ${b} bid only: one-sided: ask: insufficient_balance, retry in 30s`,
+      `status:   ${c} no quotes: no quotes: bid: order budget; ask: order budget`,
+      "status: 1 far series not fully quoted (see the quote gap lines)",
+    ]);
   });
 });

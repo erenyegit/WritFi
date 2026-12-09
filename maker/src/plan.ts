@@ -174,6 +174,8 @@ export interface Plan {
   gaps: string[];
   budget: number;
   used: number;
+  /** The ladder series in the near window, by instrument name. */
+  near: string[];
 }
 
 interface Slot {
@@ -327,5 +329,62 @@ export function plan(input: PlanInput): Plan {
     const near = ranks.get(inst.expiry)?.has(inst.strike) ? "near" : "far";
     gaps.push(`${inst.instrument_name} (${near}) ${missing.length === 2 ? "no quotes" : "one-sided"}: ${missing.join("; ")}`);
   }
-  return { cancels, places, gaps, budget: input.budget, used };
+  const near = ladder.filter((i) => ranks.get(i.expiry)?.has(i.strike)).map((i) => i.instrument_name);
+  return { cancels, places, gaps, budget: input.budget, used, near };
+}
+
+export interface StatusInput {
+  open: OpenOrder[];
+  owns: Owns;
+  p1: Set<string>;
+  /** Near series of this round's plan. */
+  near: string[];
+  /** Expiry (unix s) of every live instrument, by name: for the per-expiry count. */
+  expiryOf: Map<string, number>;
+  /** This round's gaps (plan.gaps). */
+  gaps: string[];
+  budget: number;
+  maxOrders: number;
+}
+
+/**
+ * One status report from the open orders read at the start of a round, so
+ * it shows what the previous rounds left on the book: how many orders the
+ * account holds and whose they are, how many near series the maker quotes on
+ * both sides (any level), and why the others are not.
+ */
+export function statusReport(x: StatusInput): string[] {
+  const mine = x.open.filter((o) => x.owns(o));
+  const p1Open = x.open.filter((o) => x.p1.has(o.instrument_name)).length;
+  const others = x.open.filter((o) => !x.owns(o) && !x.p1.has(o.instrument_name)).length;
+  const ladderMine = mine.filter((o) => !x.p1.has(o.instrument_name)).length;
+  const sides = (name: string) => {
+    const os = mine.filter((o) => o.instrument_name === name);
+    return { bid: os.some((o) => o.direction === "buy"), ask: os.some((o) => o.direction === "sell") };
+  };
+  const byExpiry = new Map<number, { two: number; all: number }>();
+  const notTwo: string[] = [];
+  for (const name of x.near) {
+    const e = x.expiryOf.get(name) ?? 0;
+    const c = byExpiry.get(e) ?? { two: 0, all: 0 };
+    c.all++;
+    const sd = sides(name);
+    if (sd.bid && sd.ask) c.two++;
+    else notTwo.push(`${name} ${sd.bid ? "bid only" : sd.ask ? "ask only" : "no quotes"}`);
+    byExpiry.set(e, c);
+  }
+  const two = [...byExpiry.values()].reduce((a, c) => a + c.two, 0);
+  const perExpiry = [...byExpiry.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([e, c]) => `${new Date(e * 1000).toISOString().slice(0, 10)} ${c.two}/${c.all}`)
+    .join(", ");
+  const why = (name: string) => x.gaps.find((g) => g.startsWith(`${name} `))?.replace(/^\S+ \(near\) /, "");
+  const lines = [
+    `status: ${x.open.length} of ${x.maxOrders} open orders on the account: ${ladderMine} ladder (budget ${x.budget}), ${p1Open} P1, ${others} left alone`,
+    `status: near series quoted on both sides: ${two} of ${x.near.length}${perExpiry ? ` (${perExpiry})` : ""}`,
+  ];
+  for (const n of notTwo) lines.push(`status:   ${n}${why(n.split(" ")[0]) ? `: ${why(n.split(" ")[0])}` : ": quoted this round, not on the book yet"}`);
+  const far = x.gaps.filter((g) => g.includes(" (far) ")).length;
+  if (far) lines.push(`status: ${far} far series not fully quoted (see the quote gap lines)`);
+  return lines;
 }
