@@ -95,20 +95,21 @@ the hard ones.
 
 ### One process, and restarts
 
-The slots live in the app's memory. So:
+The slots live in the app's Postgres (`DATABASE_URL`, tables `earn_quote_holds`,
+`earn_quote_landed`, `earn_quote_meta`, made by the app on its first quote). So:
 
-- **Run one app process.** A second instance keeps its own slots, and a wallet
-  could hold usable quotes from both. Keep the Coolify app at one container for
-  the beta.
-- **After a restart, cohort quotes pause for about a minute.** Quotes signed
-  before it stay usable until their deadline, and the new process does not know
-  them. It answers `limits_unavailable` until the chain is past its start plus
-  the longer quote lifetime (60 seconds) and 5 seconds; by then every earlier
-  quote has run out, and any that landed is on chain, where the checks read it.
-  `/api/health` shows that time as `checks.beta.quotesFrom`. A page that got the
-  refusal quotes again when the writer changes the ticket or reloads.
-- **A rolling deploy runs two containers at once.** See Deploying during the
-  beta, below.
+- **More than one app process is safe for the limits.** Every check takes one
+  transaction-level advisory lock, loads the holds, checks and writes its own in
+  one transaction, so two processes never quote the same room or the same
+  wallet's cap twice. Without the database no held quote is made
+  (`limits_unavailable`, HTTP 503).
+- **A restart loses no hold and has no pause.** Only the first start of the
+  store waits: quotes signed before it, by a version that kept its holds in
+  memory, are not in it, so held quotes wait until the store's start plus the
+  longer quote lifetime (60 seconds) and 5 seconds. `/api/health` shows that
+  time as `checks.beta.quotesFrom`. The first deploy with the store must still
+  be stop, then start (below): an old container overlapping it would quote from
+  its own memory.
 - Each process counts its own keeper runs as well (see the keeper below).
 
 ### Deploying during the beta
