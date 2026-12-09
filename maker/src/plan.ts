@@ -37,6 +37,12 @@ export const SPREAD = 0.06;
 /** An open quote is replaced once its price is this share of the mark away from the target. */
 export const DRIFT = 0.05;
 export const RETRY = { baseMs: 15_000, maxMs: 240_000, attempts: 5, parkMs: 15 * 60_000 } as const;
+/**
+ * Rejections a move of the mark can cure, because the price was the problem.
+ * Others (insufficient_balance, rate_limited, session_invalid, …) do not
+ * depend on the mark, so a move does not shorten their wait.
+ */
+export const PRICE_REASONS: ReadonlySet<string> = new Set(["price_band", "bad_price", "mark_unavailable"]);
 
 export type Side = "bid" | "ask";
 export type Level = 1 | 2;
@@ -111,7 +117,7 @@ export interface RetryEntry {
   attempts: number;
   nextAt: number;
   reason: string;
-  /** The mark when it last failed: a move of DRIFT or more clears the entry. */
+  /** The mark when it last failed: for a price reason, a move of DRIFT or more clears the entry. */
   mark: number;
   parked: boolean;
 }
@@ -126,7 +132,9 @@ export class RetryBook {
 
   fail(key: string, reason: string, mark: number, now: number): RetryEntry {
     const prev = this.entries.get(key);
-    const attempts = prev && !prev.parked ? prev.attempts + 1 : 1;
+    // Once parked, a slot stays parked: each later failure waits parkMs again,
+    // rather than starting a new 15 s, 30 s, … series.
+    const attempts = prev ? prev.attempts + 1 : 1;
     const parked = attempts >= this.r.attempts;
     const delay = parked ? this.r.parkMs : Math.min(this.r.maxMs, this.r.baseMs * 2 ** (attempts - 1));
     const e = { attempts, nextAt: now + delay, reason, mark, parked };
@@ -142,14 +150,18 @@ export class RetryBook {
   waiting(key: string, mark: number, now: number): RetryEntry | null {
     const e = this.entries.get(key);
     if (!e) return null;
-    if (Math.abs(mark - e.mark) >= DRIFT * Math.max(e.mark, 1)) {
+    if (PRICE_REASONS.has(e.reason) && Math.abs(mark - e.mark) >= DRIFT * Math.max(e.mark, 1)) {
       this.entries.delete(key);
       return null;
     }
     return now < e.nextAt ? e : null;
   }
 
-  /** Forget slots that are no longer planned (series gone, past cutoff). */
+  /**
+   * Forget slots whose series is no longer quoted (gone, past cutoff, P1). A
+   * slot that only dropped out of the budget this round keeps its entry, so
+   * its count and wait are still there when it comes back.
+   */
   keepOnly(keys: Set<string>) {
     for (const k of this.entries.keys()) if (!keys.has(k)) this.entries.delete(k);
   }
@@ -314,7 +326,9 @@ export function plan(input: PlanInput): Plan {
   // Maker orders left over belong to slots that cannot be quoted now (mark
   // not valid, outside the band): pull them.
   for (const [k, os] of mine) for (const o of os) cancels.push({ order: o, why: blocked.get(k) ?? "no longer quoted" });
-  retry.keepOnly(planned);
+  const known = new Set<string>();
+  for (const inst of ladder) for (const l of LEVELS) for (const side of ["bid", "ask"] as const) known.add(slotKey(inst.instrument_name, side, l.level));
+  retry.keepOnly(known);
 
   // One line per series that is not quoted on both sides at level 1.
   const gaps: string[] = [];
