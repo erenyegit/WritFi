@@ -16,8 +16,9 @@
  * nonce of its own, outside both. Outside makers (MAKER_ENDPOINTS) are asked
  * for the team's quotes only.
  *
- * Fails closed: when the chain cannot be read to check the book, or the process
- * has only just started, no held quote is made and the writer is told to try
+ * The holds live in Postgres (admission.ts, the shared store), so every app
+ * process and restart counts the same ones. Fails closed: when the chain or the
+ * store cannot be read, no held quote is made and the writer is told to try
  * again.
  */
 
@@ -25,9 +26,24 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
 import { coreAbi, PositionState } from "../abi";
+import { getDb } from "../early/db";
 import { sessionAddress } from "../early/session";
 import { AccessRefused, betaLimits, resolveTier, walletCapUsdc } from "./access";
-import { AdmissionRefused, admit, noncesOf, release, StaleView, walletStanding, type View } from "./admission";
+import {
+  AdmissionRefused,
+  admitShared,
+  heldShared,
+  holdsSince,
+  migrateHolds,
+  noncesShared,
+  releaseShared,
+  StaleView,
+  standingShared,
+  Unchecked,
+  type Admission,
+  type HoldsDb,
+  type View,
+} from "./admission";
 import { publicClient } from "./client";
 import { deskConfig } from "./config";
 import {
@@ -43,23 +59,60 @@ import {
 } from "./quote";
 import { requestForQuote, type RfqResult } from "./rfq";
 
-/** The chain could not be read to check the beta's limits, or not yet. */
+/** The chain or the held-quote store could not be read to check the limits, or not yet. */
 export class LimitsUnavailable extends Error {}
 
-/** When this process started, unix seconds. */
-const startedAt = Math.floor(Date.now() / 1000 - process.uptime());
 /** Difference allowed between this server's clock and the chain's. */
 const CLOCK_SLACK_S = 5;
 
+const reason = (err: unknown) => (err instanceof Error ? err.message.split("\n")[0] : String(err));
+
+let holdsReady: Promise<HoldsDb> | undefined;
+
+/** The held-quote store: the app's Postgres (lib/early/db.ts), its tables made once per process. */
+function holdsDb(): Promise<HoldsDb> {
+  holdsReady ??= getDb()
+    .then(async (db) => {
+      await migrateHolds(db);
+      return db;
+    })
+    .catch((err) => {
+      holdsReady = undefined; // try again on the next request
+      throw new LimitsUnavailable(`held-quote store unavailable: ${reason(err)}`);
+    });
+  return holdsReady;
+}
+
+/** Runs `fn` on the store; anything the store itself throws becomes LimitsUnavailable. */
+async function onHolds<T>(fn: (db: HoldsDb) => Promise<T>): Promise<T> {
+  const db = await holdsDb();
+  try {
+    return await fn(db);
+  } catch (err) {
+    if (err instanceof AdmissionRefused || err instanceof StaleView || err instanceof LimitsUnavailable) throw err;
+    throw new LimitsUnavailable(`held-quote store unavailable: ${reason(err)}`);
+  }
+}
+
+let fromCache: number | undefined;
+
 /**
- * Held quotes (the cohort's, and the public's once the site is public) wait
- * until the chain is past this time. Quotes signed before a restart are not in
- * this process's memory, so nothing here would count them; every one of them
- * runs out within one quote lifetime of the restart, the longer of the two
- * lifetimes (see config.ts).
+ * Held quotes (the cohort's, and the public's) wait until the chain is past
+ * this time: the store's start plus the longer quote lifetime (see config.ts).
+ * Quotes signed before the store existed, by a version that kept its holds in
+ * memory, are not in it; by then every one of them has run out. After that a
+ * restart keeps every hold, so it has no wait.
  */
-export const heldQuotesFrom = () =>
-  startedAt + Math.max(deskConfig.quoteTtlSec, deskConfig.testQuoteTtlSec) + CLOCK_SLACK_S;
+export async function heldQuotesFrom(): Promise<number> {
+  if (fromCache === undefined) {
+    const since = await onHolds(holdsSince);
+    fromCache = since + Math.max(deskConfig.quoteTtlSec, deskConfig.testQuoteTtlSec) + CLOCK_SLACK_S;
+  }
+  return fromCache;
+}
+
+/** What quotes held in the store may still take from the maker's book, and how many there are. */
+export const heldNow = () => onHolds((db) => heldShared(db, deskConfig.makerAddress));
 
 /** The signed-in wallet, or null. A deployment without SESSION_SECRET has no sessions. */
 function signedIn(req: NextRequest): string | null {
@@ -79,10 +132,10 @@ const core = { abi: coreAbi, address: deskConfig.coreAddress } as const;
 const VIEW_CACHE_MS = 3_000;
 const viewCache = new Map<string, { at: number; value: Promise<View> }>();
 
-function viewFor(writer: `0x${string}`) {
+function viewFor(writer: `0x${string}`, fresh = false) {
   const key = writer;
   const hit = viewCache.get(key);
-  if (hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
+  if (!fresh && hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
   if (viewCache.size > 5_000) viewCache.clear();
   const value = readView(writer);
   viewCache.set(key, { at: Date.now(), value });
@@ -100,7 +153,7 @@ function viewFor(writer: `0x${string}`) {
  * ones included, so a wallet with many costs more to quote.
  */
 async function readView(writer: `0x${string}`): Promise<View> {
-  const slots = noncesOf(writer);
+  const slots = await onHolds((db) => noncesShared(db, writer));
   try {
     const block = await publicClient.getBlock();
     const blockNumber = block.number;
@@ -140,9 +193,27 @@ async function readView(writer: `0x${string}`): Promise<View> {
       writerOpen: open.length,
       writerOpenNotional: open.reduce((sum, p) => sum + notionalUsdc(p.strike, p.qty), 0n),
       used: new Set(slots.filter((_, i) => used[i]).map((s) => s.nonce)),
+      checked: new Set(slots.map((s) => s.nonce)),
     };
   } catch (err) {
-    throw new LimitsUnavailable(err instanceof Error ? err.message.split("\n")[0] : String(err));
+    throw new LimitsUnavailable(reason(err));
+  }
+}
+
+/**
+ * Runs a check on the writer's read, reading again when the check finds a slot
+ * the read did not ask about (Unchecked): one made, by this process or another,
+ * after the read began.
+ */
+async function withView<T>(writer: `0x${string}`, first: View, check: (view: View) => Promise<T>): Promise<T> {
+  let view = first;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await check(view);
+    } catch (err) {
+      if (!(err instanceof Unchecked) || attempt >= 2) throw err;
+      view = await viewFor(writer, true);
+    }
   }
 }
 
@@ -168,44 +239,43 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
     throw view.reason instanceof LimitsUnavailable ? view.reason : new LimitsUnavailable(String(view.reason));
   }
   if (priced.status === "rejected") throw priced.reason;
-  const from = heldQuotesFrom();
+  const from = await heldQuotesFrom();
   if (view.value.at < from) {
     throw new LimitsUnavailable(
-      `just started: the chain is at ${view.value.at}, held quotes from ${from}, once quotes signed before the restart have run out`,
+      `the held-quote store has just started: the chain is at ${view.value.at}, held quotes from ${from}, once quotes signed before it have run out`,
     );
   }
 
   const { terms, makerNeed } = priced.value;
   const limits = betaLimits();
   const cap = walletCapUsdc();
-  const admitted = admit(
-    {
+  const ask = {
       writer,
       maker: terms.maker,
       ticket: `${terms.isPut}|${terms.strike}|${terms.qty}|${terms.expiry}`,
       btc: makerNeed.btc,
       usdc: makerNeed.usdc,
       deadline: Number(terms.quoteDeadline),
-      notional: notionalUsdc(terms.strike, terms.qty),
-    },
-    view.value,
-    // The floors keep room for the team and for assignment, for every held quote;
-    // the wallet limit is the cohort's only. The public has none, by decision.
-    // The wallet cap is everyone's.
-    {
-      floorUsdc: limits.floorUsdc,
-      floorBtc: limits.floorBtc,
-      maxOpen: walletLimit ? limits.maxOpen : undefined,
-      walletCapUsdc: cap,
-    },
-    Date.now(),
-    randomNonce,
+    notional: notionalUsdc(terms.strike, terms.qty),
+  };
+  // The floors keep room for the team and for assignment, for every held quote;
+  // the wallet limit is the cohort's only. The public has none, by decision.
+  // The wallet cap is everyone's.
+  const checks = {
+    floorUsdc: limits.floorUsdc,
+    floorBtc: limits.floorBtc,
+    maxOpen: walletLimit ? limits.maxOpen : undefined,
+    walletCapUsdc: cap,
+  };
+  const admitted: Admission = await withView(writer, view.value, (v) =>
+    onHolds((db) => admitShared(db, ask, v, checks, Date.now(), randomNonce)),
   );
   try {
     const signed = await signQuote(priced.value, admitted.nonce);
     return { ...signed, wallet: { capUsdc: usdcNumber(cap), roomUsdc: usdcNumber(admitted.walletRoomUsdc ?? 0n) } };
   } catch (err) {
-    release(admitted.id);
+    // Not signed, so it can never land: let its room go. If this fails, the hold runs out at its deadline.
+    await onHolds((db) => releaseShared(db, admitted.id)).catch((e) => console.error("[gate] release:", reason(e)));
     throw err;
   }
 }
@@ -283,9 +353,10 @@ export async function walletRoom(req: NextRequest, writer: `0x${string}`) {
     tier = null;
   }
   if (tier === "team") return { capped: false as const };
-  const view = await viewFor(w);
   const maxOpen = tier === "cohort" ? betaLimits().maxOpen : undefined;
-  const s = walletStanding(w, view, walletCapUsdc(), Date.now(), maxOpen, deskConfig.makerAddress);
+  const s = await withView(w, await viewFor(w), (view) =>
+    onHolds((db) => standingShared(db, w, view, walletCapUsdc(), Date.now(), maxOpen, deskConfig.makerAddress)),
+  );
   return {
     capped: true as const,
     capUsdc: usdcNumber(s.capUsdc),

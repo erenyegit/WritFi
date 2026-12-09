@@ -7,9 +7,8 @@ import { readBook } from "@/lib/desk/book";
 import { publicClient } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
 import { betaGated, betaLimits, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
-import { heldNeed, outstanding } from "@/lib/desk/admission";
 import { capacity, siteState, type Capacity, type Side } from "@/lib/desk/capacity";
-import { heldQuotesFrom } from "@/lib/desk/gate";
+import { heldNow, heldQuotesFrom } from "@/lib/desk/gate";
 import { findDue, keeperLastRun } from "@/lib/desk/keeper";
 import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
 import { getSpot, pythSpotError } from "@/lib/desk/price";
@@ -66,7 +65,7 @@ export async function GET(req: NextRequest) {
   const keeperKey = resolveKeeperKey();
   const keeper = keeperKey ? privateKeyToAccount(keeperKey).address : null;
 
-  const [spot, book, block, due, keeperBalance, quoter, surface] = await Promise.all([
+  const [spot, book, block, due, keeperBalance, quoter, surface, holds, quotesFrom] = await Promise.all([
     settle(getSpot()),
     settle(readBook()),
     settle(publicClient.getBlockNumber()),
@@ -74,6 +73,8 @@ export async function GET(req: NextRequest) {
     keeper ? settle(publicClient.getBalance({ address: keeper })) : Promise.resolve(null),
     settle(Promise.resolve().then(() => quoterAddress())),
     getVolSurface(),
+    settle(heldNow()),
+    settle(heldQuotesFrom()),
   ]);
 
   const maker = book.ok ? book.value.maker : null;
@@ -82,9 +83,11 @@ export async function GET(req: NextRequest) {
   // against the maker's room above the floors and the quotes held right now.
   // Unknown, not empty, when the book or the price cannot be read.
   const floors = betaLimits();
-  const held = heldNeed(deskConfig.makerAddress);
+  // Only read when the store answered: without it the capacity is unknown.
+  const held = holds.ok ? holds.value.need : { usdc: 0n, btc: 0n };
   const cap: Capacity = (() => {
     if (!book.ok) return capacity({ unknown: `maker book unreadable: ${book.error}` });
+    if (!holds.ok) return capacity({ unknown: `held quotes unreadable: ${holds.error}` });
     if (!spot.ok) return capacity({ unknown: `no price: ${spot.error}` });
     try {
       const usd = spot.value.usd;
@@ -190,10 +193,10 @@ export async function GET(req: NextRequest) {
       cohort: cohortId(),
       open: cohortOpen(),
       members: cohortWriters().size,
-      // Cohort quotes in this process: wallets' live nonce slots and the quotes signed on them.
-      held: outstanding(),
-      // After a restart, held quotes (the cohort's, and the public's) wait until earlier quotes have run out.
-      quotesFrom: new Date(heldQuotesFrom() * 1000).toISOString(),
+      // Held quotes in the shared store, every process's: wallets' live nonce slots and the quotes signed on them.
+      held: holds.ok ? holds.value.outstanding : { error: holds.error },
+      // Held quotes wait until this time once, when the store first starts; restarts after that keep every hold.
+      quotesFrom: quotesFrom.ok ? new Date(quotesFrom.value * 1000).toISOString() : null,
     },
   };
 

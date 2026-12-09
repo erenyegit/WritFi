@@ -34,10 +34,15 @@
  * land, and if it did land, the read shows it. The check and the hold run in one
  * synchronous step, so two requests in one process never pass on the same room.
  *
- * What this is not: a contract guarantee, or shared between processes. It lives
- * in this server's memory. gate.ts holds cohort quotes back after a restart
- * until every quote signed before it has run out; docs/BETA-RUNBOOK.md says why
- * the beta runs one process.
+ * Where the holds live: in Postgres (the shared store at the end of this
+ * file), so every app process and every restart sees the same ones. Each check
+ * loads them and writes its hold in one transaction, under one advisory lock
+ * that every check takes, so two requests, in one process or in two, never
+ * pass on the same room. The checks themselves are the functions above it,
+ * run on the loaded holds (a Book). When the store cannot be read, nothing is
+ * held and so nothing is quoted. A quote stays usable until its deadline
+ * whatever happens to the server, and its hold stays as long, restarts
+ * included. This is still not a contract guarantee.
  *
  * No imports on purpose: the tests run this file directly.
  */
@@ -73,6 +78,13 @@ export interface View {
   writerOpenNotional: bigint;
   /** Which of the writer's slot nonces (see noncesOf) are used. */
   used: ReadonlySet<bigint>;
+  /**
+   * The writer's slot nonces this read asked about. A live slot of the writer's
+   * that is not among them was made after the read began, so the read cannot
+   * say whether its position is in it: the check refuses to guess (Unchecked)
+   * and the caller reads again. Without it every slot counts as asked about.
+   */
+  checked?: ReadonlySet<bigint>;
 }
 
 export interface Limits {
@@ -130,6 +142,9 @@ export class AdmissionRefused extends Error {
 /** The chain read is too old to check against; a fresh one is needed. */
 export class StaleView extends Error {}
 
+/** The writer has a live slot the read did not ask about (View.checked); read again. */
+export class Unchecked extends StaleView {}
+
 /** A read older than this is not checked against. */
 export const MAX_VIEW_AGE_S = 30;
 /**
@@ -145,7 +160,7 @@ interface Entry extends Need {
   notional: bigint;
 }
 
-interface Slot {
+export interface Slot {
   writer: string;
   maker: string;
   nonce: bigint;
@@ -159,10 +174,22 @@ interface Held extends Need {
   notional: bigint;
 }
 
-const slots: Slot[] = [];
-let lastId = 0;
+/**
+ * The holds a check runs on: the shared store's, loaded for one transaction
+ * (see the end of this file), or this module's own, for the tests.
+ */
+export interface Book {
+  slots: Slot[];
+  lastId: number;
+}
 
-function forget(nowS: number) {
+export const newBook = (): Book => ({ slots: [], lastId: 0 });
+
+/** This module's own holds, in memory: what the functions use when given no book. */
+const memory = newBook();
+
+function forget(nowS: number, book: Book) {
+  const { slots } = book;
   for (let i = slots.length - 1; i >= 0; i--) {
     const s = slots[i];
     s.entries = s.entries.filter((e) => e.deadline + FORGET_AFTER_S >= nowS);
@@ -212,10 +239,10 @@ function walletCapped(capUsdc: bigint, roomUsdc: bigint, freesAt: number | undef
 }
 
 /** The writer's slot nonces, for the next chain read to say which are used. */
-export function noncesOf(writer: string, nowMs = Date.now()): { maker: string; nonce: bigint }[] {
-  forget(Math.floor(nowMs / 1000));
+export function noncesOf(writer: string, nowMs = Date.now(), book = memory): { maker: string; nonce: bigint }[] {
+  forget(Math.floor(nowMs / 1000), book);
   const w = writer.toLowerCase();
-  return slots.filter((s) => s.writer === w).map((s) => ({ maker: s.maker, nonce: s.nonce }));
+  return book.slots.filter((s) => s.writer === w).map((s) => ({ maker: s.maker, nonce: s.nonce }));
 }
 
 /**
@@ -223,20 +250,26 @@ export function noncesOf(writer: string, nowMs = Date.now()): { maker: string; n
  * every maker), and what all of them hold against `maker`'s book. A slot whose
  * nonce this read shows used is left out: its position is in the read.
  */
-function liveAt(writer: string, maker: string, view: View) {
+function liveAt(writer: string, maker: string, view: View, book: Book) {
   let heldBtc = 0n;
   let heldUsdc = 0n;
   const mine: { slot: Slot; need: Held }[] = [];
-  for (const s of slots) {
+  for (const s of book.slots) {
     if (s.writer === writer && view.used.has(s.nonce)) {
       // Landed: its position is in this read, and its funds are out of the maker's free book.
       if (s.usedAt === undefined || view.at < s.usedAt) s.usedAt = view.at;
       continue;
     }
-    // Landed by an earlier read, and this read is of a later block: already in the book.
-    if (s.usedAt !== undefined && view.at > s.usedAt) continue;
+    // Landed by an earlier read, and this read is of the same block or a later
+    // one: already in the read and the book. (A read that asked about the nonce
+    // and found it unused is of an earlier block, so it never gets here.)
+    if (s.usedAt !== undefined && view.at >= s.usedAt) continue;
     const need = liveNeed(s, view.at);
     if (!need) continue;
+    if (s.writer === writer && view.checked && !view.checked.has(s.nonce)) {
+      // Made after this read began: whether its position is in the read, the read cannot say.
+      throw new Unchecked("a slot of the writer's was made after the chain read began");
+    }
     if (s.writer === writer) mine.push({ slot: s, need });
     if (s.maker === maker) {
       heldBtc += need.btc;
@@ -268,10 +301,10 @@ function latestSlot<T extends { slot: Slot }>(ours: T[]): T | undefined {
   return ours.reduce<T | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
 }
 
-function checkView(view: View, nowMs: number) {
+function checkView(view: View, nowMs: number, book: Book) {
   const nowS = Math.floor(nowMs / 1000);
   if (view.at < nowS - MAX_VIEW_AGE_S) throw new StaleView(`the chain read is ${nowS - view.at}s old`);
-  forget(nowS);
+  forget(nowS, book);
 }
 
 /**
@@ -280,11 +313,18 @@ function checkView(view: View, nowMs: number) {
  * AdmissionRefused with a reason the writer can act on, or StaleView when the
  * read is too old to check against.
  */
-export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNonce: () => bigint): Admission {
-  checkView(view, nowMs);
+export function admit(
+  ask: Ask,
+  view: View,
+  limits: Limits,
+  nowMs: number,
+  newNonce: () => bigint,
+  book = memory,
+): Admission {
+  checkView(view, nowMs, book);
   const writer = ask.writer.toLowerCase();
   const maker = ask.maker.toLowerCase();
-  const { heldBtc, heldUsdc, mine } = liveAt(writer, maker, view);
+  const { heldBtc, heldUsdc, mine } = liveAt(writer, maker, view, book);
 
   // Which nonce: the one this question was quoted on; else a slot of its own
   // while the wallet has room for one (always, without a wallet limit); else,
@@ -335,9 +375,9 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   let slot = pick?.slot;
   if (!slot) {
     slot = { writer, maker, nonce: newNonce(), entries: [] };
-    slots.push(slot);
+    book.slots.push(slot);
   }
-  const id = ++lastId;
+  const id = ++book.lastId;
   slot.entries.push({
     id,
     ticket: ask.ticket,
@@ -357,9 +397,17 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
  * the first chain time one of the counted slots runs out and the room grows.
  * Pass the maker's address to count only its slots, as admit does.
  */
-export function walletStanding(writer: string, view: View, capUsdc: bigint, nowMs: number, maxOpen?: number, maker = "") {
-  checkView(view, nowMs);
-  const { mine } = liveAt(writer.toLowerCase(), maker.toLowerCase(), view);
+export function walletStanding(
+  writer: string,
+  view: View,
+  capUsdc: bigint,
+  nowMs: number,
+  maxOpen?: number,
+  maker = "",
+  book = memory,
+) {
+  checkView(view, nowMs, book);
+  const { mine } = liveAt(writer.toLowerCase(), maker.toLowerCase(), view, book);
   let heldUsdc = 0n;
   for (const m of mine) heldUsdc += m.need.notional;
   const shared =
@@ -378,7 +426,8 @@ export function walletStanding(writer: string, view: View, capUsdc: bigint, nowM
 }
 
 /** Drops one quote that could not be signed after all; the others on its slot stay held. */
-export function release(id: number) {
+export function release(id: number, book = memory) {
+  const { slots } = book;
   for (let i = 0; i < slots.length; i++) {
     const s = slots[i];
     const at = s.entries.findIndex((e) => e.id === id);
@@ -390,12 +439,12 @@ export function release(id: number) {
 }
 
 /** For the health check: slots not seen landed and quotes not past their deadline, by this server's clock. */
-export function outstanding(nowMs = Date.now()) {
+export function outstanding(nowMs = Date.now(), book = memory) {
   const nowS = Math.floor(nowMs / 1000);
-  forget(nowS);
+  forget(nowS, book);
   let live = 0;
   let quotes = 0;
-  for (const s of slots) {
+  for (const s of book.slots) {
     const n = s.entries.filter((e) => e.deadline >= nowS).length;
     quotes += n;
     if (n && s.usedAt === undefined) live += 1;
@@ -410,13 +459,13 @@ export function outstanding(nowMs = Date.now()) {
  * not been seen yet is counted twice, once here and once in the book, so the
  * room this leaves is never more than the real one.
  */
-export function heldNeed(maker: string, nowMs = Date.now()): Need {
+export function heldNeed(maker: string, nowMs = Date.now(), book = memory): Need {
   const nowS = Math.floor(nowMs / 1000);
-  forget(nowS);
+  forget(nowS, book);
   const m = maker.toLowerCase();
   let btc = 0n;
   let usdc = 0n;
-  for (const s of slots) {
+  for (const s of book.slots) {
     if (s.maker !== m || s.usedAt !== undefined) continue;
     const need = liveNeed(s, nowS);
     if (!need) continue;
@@ -428,6 +477,239 @@ export function heldNeed(maker: string, nowMs = Date.now()): Need {
 
 /** Tests only. */
 export function _resetHolds() {
-  slots.length = 0;
-  lastId = 0;
+  memory.slots.length = 0;
+  memory.lastId = 0;
+}
+
+// ---------------------------------------------------------------------------
+// The shared store: the holds in Postgres, for every process and restart.
+// ---------------------------------------------------------------------------
+
+export type HoldsQuery = <T extends Record<string, unknown> = Record<string, unknown>>(
+  text: string,
+  params?: unknown[],
+) => Promise<T[]>;
+
+/** A Postgres connection, as lib/early/db.ts gives one (PGlite in development). */
+export interface HoldsDb {
+  query: HoldsQuery;
+  /** Runs `fn` in one transaction: everything it writes commits, or none of it. */
+  tx<T>(fn: (query: HoldsQuery) => Promise<T>): Promise<T>;
+}
+
+/**
+ * Every check that holds a quote takes this transaction-level advisory lock
+ * first ("writ" in ASCII, then 1), so checks run one at a time across every
+ * process on the database. Transaction-level, so it also holds through a
+ * transaction pooler, and it is let go at commit or rollback, a crash included.
+ */
+export const HOLDS_LOCK = "2003986804001";
+
+/**
+ * The tables, made by migrateHolds. One row per held quote (its slot is writer,
+ * maker and nonce, see Slot); a slot seen landed, with the timestamp of the
+ * earliest block a read showed it used at (Slot.usedAt); and when this store
+ * started holding quotes (holdsFrom).
+ */
+export const HOLDS_SCHEMA = [
+  `create table if not exists earn_quote_holds (
+    id          bigserial primary key,
+    writer      text not null,
+    maker       text not null,
+    nonce       numeric(78, 0) not null,
+    ticket      text not null,
+    deadline    bigint not null,
+    btc         numeric(78, 0) not null,
+    usdc        numeric(78, 0) not null,
+    notional    numeric(78, 0) not null,
+    created_at  timestamptz not null default now()
+  )`,
+  `create index if not exists earn_quote_holds_writer on earn_quote_holds (writer, deadline)`,
+  `create index if not exists earn_quote_holds_deadline on earn_quote_holds (deadline)`,
+  `create table if not exists earn_quote_landed (
+    writer   text not null,
+    maker    text not null,
+    nonce    numeric(78, 0) not null,
+    used_at  bigint not null,
+    primary key (writer, maker, nonce)
+  )`,
+  `create table if not exists earn_quote_meta (
+    key  text primary key,
+    at   bigint not null
+  )`,
+];
+
+/**
+ * Makes the tables, under the lock so two processes starting at once do not
+ * race on them, and notes when this store first held a quote (holdsFrom).
+ */
+export async function migrateHolds(db: HoldsDb, nowMs = Date.now()) {
+  await db.tx(async (q) => {
+    await q(`select pg_advisory_xact_lock(${HOLDS_LOCK})`);
+    for (const s of HOLDS_SCHEMA) await q(s);
+    await q(`insert into earn_quote_meta (key, at) values ('holds_since', $1) on conflict (key) do nothing`, [
+      Math.floor(nowMs / 1000),
+    ]);
+  });
+}
+
+/**
+ * When this store started holding quotes, unix seconds. Quotes signed before
+ * it, by a version that kept its holds in memory, are not in it, so held
+ * quotes wait until those have run out: `since` plus the longest quote
+ * lifetime. After that, a restart loses nothing and has no wait.
+ */
+export async function holdsSince(db: HoldsDb): Promise<number> {
+  const [row] = await db.query<{ at: string }>(`select at::text as at from earn_quote_meta where key = 'holds_since'`);
+  if (!row) throw new Error("the held-quote store has no start time (migrateHolds)");
+  return Number(row.at);
+}
+
+/** Holds a check may still need: none of them past its deadline by more than FORGET_AFTER_S. */
+async function loadBook(q: HoldsQuery, nowS: number, writer?: string): Promise<Book> {
+  const rows = await q<{
+    id: string;
+    writer: string;
+    maker: string;
+    nonce: string;
+    ticket: string;
+    deadline: string;
+    btc: string;
+    usdc: string;
+    notional: string;
+    used_at: string | null;
+  }>(
+    `select h.id::text as id, h.writer, h.maker, h.nonce::text as nonce, h.ticket, h.deadline::text as deadline,
+            h.btc::text as btc, h.usdc::text as usdc, h.notional::text as notional, l.used_at::text as used_at
+       from earn_quote_holds h
+       left join earn_quote_landed l on l.writer = h.writer and l.maker = h.maker and l.nonce = h.nonce
+      where h.deadline >= $1 ${writer ? "and h.writer = $2" : ""}
+      order by h.id`,
+    writer ? [nowS - FORGET_AFTER_S, writer] : [nowS - FORGET_AFTER_S],
+  );
+  const book = newBook();
+  const byKey = new Map<string, Slot>();
+  for (const r of rows) {
+    const key = `${r.writer}|${r.maker}|${r.nonce}`;
+    let slot = byKey.get(key);
+    if (!slot) {
+      slot = { writer: r.writer, maker: r.maker, nonce: BigInt(r.nonce), entries: [] };
+      if (r.used_at !== null) slot.usedAt = Number(r.used_at);
+      byKey.set(key, slot);
+      book.slots.push(slot);
+    }
+    const id = Number(r.id);
+    slot.entries.push({
+      id,
+      ticket: r.ticket,
+      deadline: Number(r.deadline),
+      btc: BigInt(r.btc),
+      usdc: BigInt(r.usdc),
+      notional: BigInt(r.notional),
+    });
+    if (id > book.lastId) book.lastId = id;
+  }
+  return book;
+}
+
+/** Saves what a read showed landed, earliest read first, for every process's later checks. */
+async function saveLanded(q: HoldsQuery, book: Book, before: Map<Slot, number | undefined>) {
+  for (const s of book.slots) {
+    if (s.usedAt === undefined || before.get(s) === s.usedAt) continue;
+    await q(
+      `insert into earn_quote_landed (writer, maker, nonce, used_at) values ($1, $2, $3, $4)
+       on conflict (writer, maker, nonce) do update set used_at = least(earn_quote_landed.used_at, excluded.used_at)`,
+      [s.writer, s.maker, s.nonce.toString(), s.usedAt],
+    );
+  }
+}
+
+/**
+ * admit, against the shared store: under the lock, it forgets what no check
+ * needs any more, loads every hold, checks the quote as admit does, and writes
+ * its hold, all in one transaction. Throws what admit throws; a store that
+ * cannot be read or written throws its own error, and nothing is held.
+ */
+export async function admitShared(
+  db: HoldsDb,
+  ask: Ask,
+  view: View,
+  limits: Limits,
+  nowMs: number,
+  newNonce: () => bigint,
+): Promise<Admission> {
+  const result = await db.tx(async (q) => {
+    await q(`select pg_advisory_xact_lock(${HOLDS_LOCK})`);
+    const nowS = Math.floor(nowMs / 1000);
+    await q(`delete from earn_quote_holds where deadline < $1`, [nowS - FORGET_AFTER_S]);
+    await q(
+      `delete from earn_quote_landed l where not exists
+         (select 1 from earn_quote_holds h where h.writer = l.writer and h.maker = l.maker and h.nonce = l.nonce)`,
+    );
+    const book = await loadBook(q, nowS);
+    const before = new Map(book.slots.map((s) => [s, s.usedAt] as const));
+    let admitted: Admission;
+    try {
+      admitted = admit(ask, view, limits, nowMs, newNonce, book);
+    } catch (err) {
+      // A refusal holds nothing, but what its read showed landed is kept for later checks.
+      if (!(err instanceof AdmissionRefused || err instanceof StaleView)) throw err;
+      await saveLanded(q, book, before);
+      return { refused: err };
+    }
+    await saveLanded(q, book, before);
+    const slot = book.slots.find((s) => s.entries.some((e) => e.id === admitted.id));
+    if (!slot) throw new Error("the admitted quote has no slot");
+    const [row] = await q<{ id: string }>(
+      `insert into earn_quote_holds (writer, maker, nonce, ticket, deadline, btc, usdc, notional)
+       values ($1, $2, $3, $4, $5, $6, $7, $8) returning id::text as id`,
+      [
+        slot.writer,
+        slot.maker,
+        slot.nonce.toString(),
+        ask.ticket,
+        ask.deadline,
+        ask.btc.toString(),
+        ask.usdc.toString(),
+        (ask.notional ?? 0n).toString(),
+      ],
+    );
+    return { admitted: { ...admitted, id: Number(row.id) } };
+  });
+  if ("refused" in result) throw result.refused;
+  return result.admitted;
+}
+
+/** noncesOf, from the shared store: every slot nonce of the writer's a check may still count. */
+export async function noncesShared(db: HoldsDb, writer: string, nowMs = Date.now()) {
+  const rows = await db.query<{ maker: string; nonce: string }>(
+    `select distinct maker, nonce::text as nonce from earn_quote_holds where writer = $1 and deadline >= $2`,
+    [writer.toLowerCase(), Math.floor(nowMs / 1000) - FORGET_AFTER_S],
+  );
+  return rows.map((r) => ({ maker: r.maker, nonce: BigInt(r.nonce) }));
+}
+
+/** walletStanding, from the shared store. Reads only: nothing is held or saved. */
+export async function standingShared(
+  db: HoldsDb,
+  writer: string,
+  view: View,
+  capUsdc: bigint,
+  nowMs: number,
+  maxOpen?: number,
+  maker = "",
+) {
+  const book = await loadBook(db.query, Math.floor(nowMs / 1000), writer.toLowerCase());
+  return walletStanding(writer, view, capUsdc, nowMs, maxOpen, maker, book);
+}
+
+/** release, in the shared store: drops one quote that could not be signed after all. */
+export async function releaseShared(db: HoldsDb, id: number) {
+  await db.query(`delete from earn_quote_holds where id = $1`, [id]);
+}
+
+/** heldNeed and outstanding, from the shared store, for the health check. */
+export async function heldShared(db: HoldsDb, maker: string, nowMs = Date.now()) {
+  const book = await loadBook(db.query, Math.floor(nowMs / 1000));
+  return { need: heldNeed(maker, nowMs, book), outstanding: outstanding(nowMs, book) };
 }
