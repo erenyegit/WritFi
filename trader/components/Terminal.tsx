@@ -62,7 +62,7 @@ import {
   unknownNote as unknownNoteFor,
   type PositionPhase,
 } from "../lib/positions";
-import { isLive, liveExpiries, nextExpiry, pickSeries } from "../lib/series";
+import { isLive, linkedSeries, liveExpiries, nearStrikes, nextExpiry, pickSeries } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
 import {
   AccountChangedError,
@@ -241,6 +241,9 @@ function useMedia(query: string): boolean {
 }
 
 let nonceCounter = 0;
+/** How long the automatic pick waits for a two-sided series near the index before it settles. */
+const AUTO_PICK_MS = 30_000;
+
 const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000);
 
 export default function Terminal() {
@@ -251,6 +254,10 @@ export default function Terminal() {
   const [selected, setSelected] = useState<string | null>(null);
   /** The expiry whose series is still picked automatically (on load and after a roll); null once settled or after the user picks. */
   const [autoFor, setAutoFor] = useState<number | null>(null);
+  /** When the automatic pick started; it gives up looking for a two-sided series after AUTO_PICK_MS. */
+  const autoSince = useRef(0);
+  /** The chain shows every strike of the expiry, not only those near the BTC index. */
+  const [allStrikes, setAllStrikes] = useState(false);
   /** Seconds; ticks so that cut-offs move the view without a reload of the instrument list. */
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [bookFor, setBookFor] = useState<string | null>(null);
@@ -340,11 +347,29 @@ export default function Terminal() {
   const expiries = useMemo(() => liveExpiries(instruments, now), [instruments, now]);
   const inst = instruments.find((i) => i.instrument_name === selected) ?? null;
 
+  /** The contract named in the page link (`?instrument=BTC-…`), read once the list has loaded; null once handled. */
+  const linked = useRef<string | null | undefined>(undefined);
+
   // Keep the view on a live expiry: the nearest one on load, and the next live
   // one when the shown expiry passes its cut-off or the selected series stops
   // trading (finalized, cancelled, hidden). The series is then picked again there.
+  // A live contract named in the page link is opened on load instead, like a
+  // pick of the user's, so the automatic pick never replaces it.
   useEffect(() => {
     if (!expiries.length) return;
+    if (linked.current === undefined) linked.current = new URLSearchParams(window.location.search).get("instrument");
+    if (linked.current) {
+      const name = linked.current;
+      linked.current = null;
+      const l = linkedSeries(instruments, name, now);
+      if (l && !selected) {
+        setAutoFor(null);
+        setExpiry(l.expiry);
+        setSelected(l.instrument_name);
+        return;
+      }
+      if (!l) toast(`${name} is not trading now; showing the series nearest the BTC index.`);
+    }
     const selDead = !!selected && !(inst && isLive(inst, now));
     if (expiry != null && expiries.includes(expiry) && !selDead) return;
     const to = expiry != null && expiries.includes(expiry) ? expiry : nextExpiry(expiries, selDead && inst ? inst.expiry : (expiry ?? 0));
@@ -353,6 +378,7 @@ export default function Terminal() {
       setSelected(null);
       setAutoFor(to);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [expiries, expiry, selected, inst, now]);
 
   const chainRows = useMemo(() => {
@@ -387,12 +413,17 @@ export default function Terminal() {
 
   // The automatic pick (see pickSeries) settles on the first two-sided series;
   // until one is quoted, the closest strike stands in so the book still shows.
+  // Without a two-sided series near the index it stops after AUTO_PICK_MS on
+  // the closest strike, so a price move never switches the series later on.
+  useEffect(() => {
+    autoSince.current = Date.now();
+  }, [autoFor]);
   useEffect(() => {
     if (autoFor == null) return;
     const pick = pickSeries(instruments, tickers, autoFor, now);
     if (!pick) return;
     setSelected(pick.name);
-    if (pick.twoSided) setAutoFor(null);
+    if (pick.twoSided || Date.now() - autoSince.current > AUTO_PICK_MS) setAutoFor(null);
   }, [autoFor, instruments, tickers, now]);
 
   /** A series the user picked: it replaces any automatic pick. */
@@ -1583,10 +1614,19 @@ export default function Terminal() {
   // expiry), not the first one ever seen, which goes stale after a roll.
   const anyTicker = tk ?? chainRows.map((r) => tickers[r.call?.instrument_name ?? ""] ?? tickers[r.put?.instrument_name ?? ""]).find(Boolean);
   const spotPx = anyTicker?.index_price ?? null;
-  // Where the BTC index falls between the strikes of the shown expiry.
-  const spotRow = spotPx == null || !chainRows.length ? -1 : (() => {
-    const i = chainRows.findIndex((r) => r.strike > spotPx);
-    return i < 0 ? chainRows.length : i;
+  // The strikes shown: near the index unless "All strikes" is on, and always
+  // those the user acts on in this expiry (the selected contract, open orders,
+  // positions), so a price move hides nothing of theirs.
+  const keepStrikes = instruments
+    .filter((i) => i.expiry === expiry && (i.instrument_name === selected || openOrders.some((o) => o.instrument_name === i.instrument_name) || positions.some((p) => p.instrument_name === i.instrument_name && p.amount_lots !== 0)))
+    .map((i) => i.strike);
+  const nearSet = nearStrikes(chainRows.map((r) => r.strike), spotPx, keepStrikes);
+  const shownRows = allStrikes ? chainRows : chainRows.filter((r) => nearSet.has(r.strike));
+  const hiddenStrikes = chainRows.length - chainRows.filter((r) => nearSet.has(r.strike)).length;
+  // Where the BTC index falls between the strikes shown.
+  const spotRow = spotPx == null || !shownRows.length ? -1 : (() => {
+    const i = shownRows.findIndex((r) => r.strike > spotPx);
+    return i < 0 ? shownRows.length : i;
   })();
   const sourceName = (s: string | null | undefined) =>
     s === "pyth" ? "Pyth BTC/USD" : s === "coinbase_spot" ? "Coinbase spot (local test feed)" : s ?? "—";
@@ -2064,6 +2104,16 @@ export default function Terminal() {
         <div className="market">
         <section className="panel chain-panel">
           <div className="chain-head"><h2>Option chain</h2><button className="btn link chain-details" onClick={()=>setShowGreeks(!showGreeks)} aria-expanded={showGreeks} data-testid="chain-details">{showGreeks ? "Hide IV / delta" : "IV / delta"}</button>
+            {(hiddenStrikes > 0 || allStrikes) && (
+              <div className="tabs pills strike-range" role="group" aria-label="Strikes shown">
+                <button className={!allStrikes ? "on" : ""} aria-pressed={!allStrikes} onClick={() => setAllStrikes(false)} data-testid="strikes-near" title="The strikes nearest the BTC index, and any you hold or have orders in">
+                  Near spot
+                </button>
+                <button className={allStrikes ? "on" : ""} aria-pressed={allStrikes} onClick={() => setAllStrikes(true)} data-testid="strikes-all" title="Every listed strike of this expiry">
+                  All strikes ({chainRows.length})
+                </button>
+              </div>
+            )}
             <div className="chain-expiry">
 
               <div className="tabs pills">
@@ -2103,7 +2153,7 @@ export default function Terminal() {
                 </tr>
               </thead>
               <tbody>
-                {chainRows.flatMap((r, idx) => {
+                {shownRows.flatMap((r, idx) => {
                   const c = r.call ? tickers[r.call.instrument_name] : undefined;
                   const pu = r.put ? tickers[r.put.instrument_name] : undefined;
                   const selCall = !!r.call && selected === r.call.instrument_name;
@@ -2154,7 +2204,7 @@ export default function Terminal() {
                       </tr>
                     ) : null;
                   const tail =
-                    spotPx != null && idx === chainRows.length - 1 && spotRow === chainRows.length ? (
+                    spotPx != null && idx === shownRows.length - 1 && spotRow === shownRows.length ? (
                       <tr key="spot" className="spot-row" data-testid="chain-spot">
                         <td colSpan={sideCols * 2 + 1}>
                           <span className="num">BTC now ${usd(spotPx, 0)}</span>
@@ -2167,7 +2217,13 @@ export default function Terminal() {
             </table>
             {expiry && (
               <div className="chain-note">
-                Quotes in tUSDC per BTC <span>Expiry {fmtTime(expiry)}</span>
+                Quotes in tUSDC per BTC
+                {!allStrikes && hiddenStrikes > 0 && (
+                  <button className="btn link" onClick={() => setAllStrikes(true)} data-testid="strikes-hidden">
+                    {hiddenStrikes} more {hiddenStrikes === 1 ? "strike" : "strikes"} away from spot
+                  </button>
+                )}
+                <span>Expiry {fmtTime(expiry)}</span>
               </div>
             )}
           </div>
