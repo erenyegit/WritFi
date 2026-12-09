@@ -388,3 +388,30 @@ export function statusReport(x: StatusInput): string[] {
   if (far) lines.push(`status: ${far} far series not fully quoted (see the quote gap lines)`);
   return lines;
 }
+
+/**
+ * A gap line without the numbers that move with the mark every round (prices,
+ * band floors, retry seconds). Order nonces (13 digits or more) stay, so a gap
+ * blocked by a different order counts as a change.
+ */
+export const gapKey = (g: string): string => {
+  const i = g.indexOf(" ");
+  return i < 0 ? g : g.slice(0, i) + g.slice(i).replace(/(?<!\d)\d{1,12}(?:\.\d+)?(?!\d)/g, "#");
+};
+
+/**
+ * Which gap lines to log this round: a series whose gap is new or has a new
+ * cause, and the series whose gap closed. A gap whose prices move with the
+ * mark but whose cause stays the same is logged once.
+ */
+export class GapLog {
+  private last = new Map<string, string>();
+  update(gaps: string[]): { added: string[]; closed: string[] } {
+    const now = new Map<string, { key: string; line: string }>();
+    for (const g of gaps) now.set(g.split(" ")[0], { key: gapKey(g), line: g });
+    const added = [...now].filter(([name, v]) => this.last.get(name) !== v.key).map(([, v]) => v.line);
+    const closed = [...this.last.keys()].filter((name) => !now.has(name));
+    this.last = new Map([...now].map(([name, v]) => [name, v.key]));
+    return { added, closed };
+  }
+}

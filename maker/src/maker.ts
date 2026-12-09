@@ -38,7 +38,7 @@ import {
   type Order,
 } from "../../matcher/shared/orders.ts";
 import { OrderJournal, ownership, parseAdoptList } from "./journal.ts";
-import { RetryBook, ladderBudget, plan, statusReport, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
+import { GapLog, RetryBook, ladderBudget, plan, statusReport, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const depFile = process.env.DEPLOYMENT_FILE ?? resolve(here, "../../matcher/.local/deployment.json");
@@ -241,7 +241,7 @@ async function cancelOwn(o: OpenOrder, why: string) {
 }
 
 const retry = new RetryBook();
-let lastGaps = new Set<string>();
+const gapLog = new GapLog();
 let lastOthers = new Map<string, OpenOrder>();
 const iso = (ms: number) => (Number.isFinite(ms) && ms > 0 ? new Date(ms).toISOString() : "?");
 
@@ -289,12 +289,9 @@ async function reportOthers(open: OpenOrder[], cutoffOf: Map<string, number>) {
 
 /** Log the series that are one-sided or empty, only when that list changes. */
 function reportGaps(gaps: string[]) {
-  const now = new Set(gaps.map((g) => g.replace(/ in \d+s/, "")));
-  const added = [...now].filter((g) => !lastGaps.has(g));
-  const gone = [...lastGaps].filter((g) => !now.has(g));
+  const { added, closed } = gapLog.update(gaps);
   for (const g of added) console.log(`[maker] quote gap ${g}`);
-  if (gone.length) console.log(`[maker] quote gaps closed: ${gone.map((g) => g.split(" ")[0]).join(", ")}`);
-  lastGaps = now;
+  if (closed.length) console.log(`[maker] quote gaps closed: ${closed.join(", ")}`);
 }
 
 const STATUS_MS = Number(process.env.MAKER_STATUS_MS || 10 * 60_000);
