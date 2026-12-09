@@ -18,7 +18,7 @@ import { giwaSepolia } from "../chain";
 import { rpcFetchOptions } from "./client";
 import { deskConfig, resolveKeeperKey } from "./config";
 import { fetchSettlementUpdate } from "./hermes";
-import { errorLine, rpcTransport, rpcUrls, sendSigned } from "./rpcFallback";
+import { errorLine, Nonces, rpcTransport, rpcUrls, sendNext } from "./rpcFallback";
 
 /** Pyth publishes the expiry tick within a second or two; allow a little more. */
 const GRACE_SEC = 60;
@@ -28,6 +28,8 @@ const BATCH = 40;
 
 /** The keeper's endpoints: RPC_URL, then a fallback for when it refuses (rpcFallback.ts). */
 const rpcEndpoints = rpcUrls(deskConfig.rpcUrl, process.env.RPC_FALLBACK_URL);
+/** The keeper key's nonces across this process's sends (rpcFallback.ts Nonces). */
+const keeperNonces = new Nonces();
 const keeperClient = createPublicClient({
   chain: giwaSepolia,
   transport: rpcTransport(rpcEndpoints, { timeout: 8_000, fetchOptions: rpcFetchOptions }),
@@ -185,8 +187,10 @@ async function settleDue({ dryRun }: { dryRun: boolean }): Promise<KeeperReport>
           functionName: "settleMany",
           args: [ids, oracleData],
         });
-        // Signed once: a lost answer and a resend through the fallback stay one transaction.
-        const tx = await sendSigned(wallet, keeperClient, {
+        // Signed once: a lost answer and a resend through the fallback stay one
+        // transaction. Its nonce follows the last one this process sent, even
+        // when the node has not counted that one yet.
+        const tx = await sendNext(wallet, keeperClient, keeperNonces, {
           to: deskConfig.coreAddress,
           data: encodeFunctionData({ abi: coreAbi, functionName: "settleMany", args: [ids, oracleData] }),
         });
