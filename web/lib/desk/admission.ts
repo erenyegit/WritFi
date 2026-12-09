@@ -20,6 +20,13 @@
  * take: the collateral the maker reserves (BTC for a put, the USDC notional for
  * a call) and the USDC premium it pays out at once.
  *
+ * The wallet cap (walletCapUsdc) is a third check, on the writer's side: the
+ * notional (strike x size) of the wallet's open positions plus the largest
+ * notional of each of its live slots stays at or under the cap. The same slots
+ * count as for the capacity, so a refresh is counted once, and a slot whose
+ * position has landed is counted as that open position, not again as a quote.
+ * The cap has no exception, the smallest ticket included.
+ *
  * Every check is made against one chain read: a block, its timestamp, and
  * everything read at that block. A quote counts until that block is past its
  * deadline, because until then it may still land and the read may not show it
@@ -50,6 +57,8 @@ export interface Ask extends Need {
   ticket: string;
   /** The quote's deadline, unix seconds: it can land in any block up to then. */
   deadline: number;
+  /** The position's notional, USDC (1e6): strike x size, what the wallet cap counts. */
+  notional: bigint;
 }
 
 /** One chain read, everything at the same block. */
@@ -60,6 +69,8 @@ export interface View {
   makerBtcFree: bigint;
   /** The writer's open positions. */
   writerOpen: number;
+  /** The notional (strike x size) of the writer's open positions, USDC (1e6). */
+  writerOpenNotional: bigint;
   /** Which of the writer's slot nonces (see noncesOf) are used. */
   used: ReadonlySet<bigint>;
 }
@@ -74,6 +85,11 @@ export interface Limits {
    * question stays on its slot, and a new question gets a slot of its own.
    */
   maxOpen?: number;
+  /**
+   * The most notional, USDC (1e6), one wallet may have in open positions plus
+   * live slots. Without it no wallet cap is checked.
+   */
+  walletCapUsdc?: bigint;
 }
 
 export interface Admission {
@@ -81,15 +97,33 @@ export interface Admission {
   id: number;
   /** The nonce to sign it with. */
   nonce: bigint;
+  /**
+   * With a wallet cap: the most notional, USDC (1e6), this question could have
+   * been quoted under it, at this read. Its own slot is not counted against it.
+   */
+  walletRoomUsdc?: bigint;
 }
 
-export type Refusal = "capacity" | "wallet_limit";
+export type Refusal = "capacity" | "wallet_limit" | "wallet_cap";
+
+export interface WalletCapRefusal {
+  capUsdc: bigint;
+  roomUsdc: bigint;
+  freesAt?: number;
+}
 
 export class AdmissionRefused extends Error {
   readonly reason: Refusal;
-  constructor(message: string, reason: Refusal) {
+  /**
+   * For "wallet_cap": the cap, the most notional this question could take under
+   * it (USDC 1e6), and, when quotes of the wallet's still hold part of it, the
+   * chain time (unix seconds) the first of them runs out and the room grows.
+   */
+  readonly walletCap?: WalletCapRefusal;
+  constructor(message: string, reason: Refusal, walletCap?: WalletCapRefusal) {
     super(message);
     this.reason = reason;
+    this.walletCap = walletCap;
   }
 }
 
@@ -108,6 +142,7 @@ interface Entry extends Need {
   id: number;
   ticket: string;
   deadline: number;
+  notional: bigint;
 }
 
 interface Slot {
@@ -117,6 +152,11 @@ interface Slot {
   entries: Entry[];
   /** Timestamp of the earliest read that showed this nonce used. */
   usedAt?: number;
+}
+
+/** What a live slot holds: of the maker's book, and of its writer's cap. */
+interface Held extends Need {
+  notional: bigint;
 }
 
 const slots: Slot[] = [];
@@ -131,17 +171,19 @@ function forget(nowS: number) {
 }
 
 /** The most any one of the slot's quotes that can still land at this read would take; null if none can. */
-function liveNeed(s: Slot, at: number): Need | null {
+function liveNeed(s: Slot, at: number): Held | null {
   let live = false;
   let btc = 0n;
   let usdc = 0n;
+  let notional = 0n;
   for (const e of s.entries) {
     if (e.deadline < at) continue;
     live = true;
     if (e.btc > btc) btc = e.btc;
     if (e.usdc > usdc) usdc = e.usdc;
+    if (e.notional > notional) notional = e.notional;
   }
-  return live ? { btc, usdc } : null;
+  return live ? { btc, usdc, notional } : null;
 }
 
 const max = (a: bigint, b: bigint) => (a > b ? a : b);
@@ -155,6 +197,20 @@ function walletLimit(maxOpen: number) {
   );
 }
 
+const usd0 = (usdc: bigint) => `$${(usdc / 1_000_000n).toLocaleString("en-US")}`;
+
+function walletCapped(capUsdc: bigint, roomUsdc: bigint, freesAt: number | undefined, at: number) {
+  const room = roomUsdc > 0n ? roomUsdc : 0n;
+  const limit = `A wallet can have up to ${usd0(capUsdc)} of positions open at a time (strike × size).`;
+  const message =
+    freesAt !== undefined
+      ? `${limit} Quotes this wallet asked for moments ago still hold part of it for up to ${Math.max(1, freesAt - at)}s: try again then, or choose a smaller size.`
+      : room === 0n
+        ? `${limit} This one has no room left. Once a position has passed its fixing, settle it in Portfolio to make room.`
+        : `${limit} This one has about ${usd0(room)} left: choose a smaller size.`;
+  return new AdmissionRefused(message, "wallet_cap", freesAt === undefined ? { capUsdc, roomUsdc: room } : { capUsdc, roomUsdc: room, freesAt });
+}
+
 /** The writer's slot nonces, for the next chain read to say which are used. */
 export function noncesOf(writer: string, nowMs = Date.now()): { maker: string; nonce: bigint }[] {
   forget(Math.floor(nowMs / 1000));
@@ -163,21 +219,14 @@ export function noncesOf(writer: string, nowMs = Date.now()): { maker: string; n
 }
 
 /**
- * Checks one quote against the read and everything held, picks the nonce to
- * sign it with, and holds it. Synchronous from start to finish. Throws
- * AdmissionRefused with a reason the writer can act on, or StaleView when the
- * read is too old to check against.
+ * The slots that still hold something at this read: the writer's own (`mine`,
+ * every maker), and what all of them hold against `maker`'s book. A slot whose
+ * nonce this read shows used is left out: its position is in the read.
  */
-export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNonce: () => bigint): Admission {
-  const nowS = Math.floor(nowMs / 1000);
-  if (view.at < nowS - MAX_VIEW_AGE_S) throw new StaleView(`the chain read is ${nowS - view.at}s old`);
-  forget(nowS);
-  const writer = ask.writer.toLowerCase();
-  const maker = ask.maker.toLowerCase();
-
+function liveAt(writer: string, maker: string, view: View) {
   let heldBtc = 0n;
   let heldUsdc = 0n;
-  const mine: { slot: Slot; need: Need }[] = [];
+  const mine: { slot: Slot; need: Held }[] = [];
   for (const s of slots) {
     if (s.writer === writer && view.used.has(s.nonce)) {
       // Landed: its position is in this read, and its funds are out of the maker's free book.
@@ -194,13 +243,55 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
       heldUsdc += need.usdc;
     }
   }
+  return { heldBtc, heldUsdc, mine };
+}
+
+/**
+ * What the wallet's live slots other than `except` hold of its cap, and the
+ * first chain time one of them can no longer land, when the room grows.
+ */
+function heldBesides(mine: { slot: Slot; need: Held }[], except: { slot: Slot } | undefined, at: number) {
+  let others = 0n;
+  let freesAt: number | undefined;
+  for (const m of mine) {
+    if (m === except || m.need.notional === 0n) continue;
+    others += m.need.notional;
+    const last = Math.max(...m.slot.entries.filter((e) => e.deadline >= at).map((e) => e.deadline)) + 1;
+    if (freesAt === undefined || last < freesAt) freesAt = last;
+  }
+  return { others, freesAt };
+}
+
+/** At the cohort's limit a new question shares the wallet's latest slot (see admit). */
+function latestSlot<T extends { slot: Slot }>(ours: T[]): T | undefined {
+  const latest = (m: T) => Math.max(...m.slot.entries.map((e) => e.deadline));
+  return ours.reduce<T | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
+}
+
+function checkView(view: View, nowMs: number) {
+  const nowS = Math.floor(nowMs / 1000);
+  if (view.at < nowS - MAX_VIEW_AGE_S) throw new StaleView(`the chain read is ${nowS - view.at}s old`);
+  forget(nowS);
+}
+
+/**
+ * Checks one quote against the read and everything held, picks the nonce to
+ * sign it with, and holds it. Synchronous from start to finish. Throws
+ * AdmissionRefused with a reason the writer can act on, or StaleView when the
+ * read is too old to check against.
+ */
+export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNonce: () => bigint): Admission {
+  checkView(view, nowMs);
+  const writer = ask.writer.toLowerCase();
+  const maker = ask.maker.toLowerCase();
+  const { heldBtc, heldUsdc, mine } = liveAt(writer, maker, view);
 
   // Which nonce: the one this question was quoted on; else a slot of its own
   // while the wallet has room for one (always, without a wallet limit); else,
   // at the limit, the latest slot.
   const ours = mine.filter((m) => m.slot.maker === maker);
   const same = ours.find((m) => m.slot.entries.some((e) => e.ticket === ask.ticket && e.deadline >= view.at));
-  let pick: { slot: Slot; need: Need } | undefined;
+  let pick: { slot: Slot; need: Held } | undefined;
   if (limits.maxOpen === undefined) {
     pick = same;
   } else {
@@ -208,13 +299,26 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
     if (count < limits.maxOpen) {
       pick = same;
     } else if (count === limits.maxOpen) {
-      const latest = (m: { slot: Slot }) => Math.max(...m.slot.entries.map((e) => e.deadline));
-      pick =
-        same ?? ours.reduce<(typeof ours)[number] | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
+      pick = same ?? latestSlot(ours);
       if (!pick) throw walletLimit(limits.maxOpen);
     } else {
       throw walletLimit(limits.maxOpen);
     }
+  }
+
+  // The wallet cap: open notional plus every other live slot of the wallet's.
+  // The picked slot's quotes and this one exclude each other (one nonce), so
+  // that slot holds the larger of the two, and this quote fits when it fits
+  // the room the others leave.
+  let walletRoomUsdc: bigint | undefined;
+  if (limits.walletCapUsdc !== undefined) {
+    if (typeof view.writerOpenNotional !== "bigint" || typeof ask.notional !== "bigint") {
+      throw new StaleView("the wallet cap needs the open notional and the quote's notional");
+    }
+    const { others, freesAt } = heldBesides(mine, pick, view.at);
+    walletRoomUsdc = limits.walletCapUsdc - view.writerOpenNotional - others;
+    if (ask.notional > walletRoomUsdc) throw walletCapped(limits.walletCapUsdc, walletRoomUsdc, freesAt, view.at);
+    if (walletRoomUsdc < 0n) walletRoomUsdc = 0n;
   }
 
   // The slot holds the larger of what it held and what this quote needs.
@@ -234,8 +338,43 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
     slots.push(slot);
   }
   const id = ++lastId;
-  slot.entries.push({ id, ticket: ask.ticket, btc: ask.btc, usdc: ask.usdc, deadline: ask.deadline });
-  return { id, nonce: slot.nonce };
+  slot.entries.push({
+    id,
+    ticket: ask.ticket,
+    btc: ask.btc,
+    usdc: ask.usdc,
+    notional: ask.notional ?? 0n,
+    deadline: ask.deadline,
+  });
+  return walletRoomUsdc === undefined ? { id, nonce: slot.nonce } : { id, nonce: slot.nonce, walletRoomUsdc };
+}
+
+/**
+ * Where a wallet stands against the cap at this read, USDC (1e6): its open
+ * notional, what its live slots hold, and the room a new question would find,
+ * exactly as admit counts it: every live slot, except the one a new question
+ * would share at the cohort's limit (`maxOpen`). Never below zero. `freesAt`:
+ * the first chain time one of the counted slots runs out and the room grows.
+ * Pass the maker's address to count only its slots, as admit does.
+ */
+export function walletStanding(writer: string, view: View, capUsdc: bigint, nowMs: number, maxOpen?: number, maker = "") {
+  checkView(view, nowMs);
+  const { mine } = liveAt(writer.toLowerCase(), maker.toLowerCase(), view);
+  let heldUsdc = 0n;
+  for (const m of mine) heldUsdc += m.need.notional;
+  const shared =
+    maxOpen !== undefined && view.writerOpen + mine.length === maxOpen
+      ? latestSlot(maker ? mine.filter((m) => m.slot.maker === maker.toLowerCase()) : mine)
+      : undefined;
+  const { others, freesAt } = heldBesides(mine, shared, view.at);
+  const room = capUsdc - view.writerOpenNotional - others;
+  return {
+    capUsdc,
+    openUsdc: view.writerOpenNotional,
+    heldUsdc,
+    roomUsdc: room > 0n ? room : 0n,
+    ...(freesAt !== undefined ? { freesAt } : {}),
+  };
 }
 
 /** Drops one quote that could not be signed after all; the others on its slot stay held. */

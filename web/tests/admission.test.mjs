@@ -13,6 +13,7 @@ import {
   noncesOf,
   outstanding,
   release,
+  walletStanding,
 } from "../lib/desk/admission.ts";
 
 const USDC = (n) => BigInt(Math.round(n * 1e6));
@@ -25,12 +26,12 @@ let lastNonce = 0n;
 const nonce = () => ++lastNonce;
 
 // The maker has 1000 USDC and 1 BTC free; the floors leave 750 USDC and 0.95 BTC.
-const view = (over = {}) => ({ at: T, makerUsdcFree: USDC(1000), makerBtcFree: BTC(1), writerOpen: 0, used: new Set(), ...over });
+const view = (over = {}) => ({ at: T, makerUsdcFree: USDC(1000), makerBtcFree: BTC(1), writerOpen: 0, writerOpenNotional: 0n, used: new Set(), ...over });
 const limits = (over = {}) => ({ floorUsdc: USDC(250), floorBtc: BTC(0.05), maxOpen: 1, ...over });
 // What the maker gives up if the quote lands: a put its size in BTC and the
 // premium in USDC, a call its notional and the premium, both in USDC.
-const put = (writer, ticket, size, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: BTC(size), usdc: USDC(premium), deadline });
-const call = (writer, ticket, notional, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: 0n, usdc: USDC(notional + premium), deadline });
+const put = (writer, ticket, size, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: BTC(size), usdc: USDC(premium), deadline, notional: 0n });
+const call = (writer, ticket, notional, premium, deadline = T + 20) => ({ writer, maker: MAKER, ticket, btc: 0n, usdc: USDC(notional + premium), deadline, notional: USDC(notional) });
 const go = (ask, v = view(), l = limits(), now = NOW) => admit(ask, v, l, now, nonce);
 const refused = (reason) => (err) => err instanceof AdmissionRefused && err.reason === reason;
 
@@ -224,4 +225,155 @@ test("heldNeed sums the live quotes held against one maker, leaving out landed s
   assert.deepEqual(heldNeed(MAKER, now), { btc: 0n, usdc: USDC(501) });
   // Past every deadline nothing is held.
   assert.deepEqual(heldNeed(MAKER, now + 30_000), { btc: 0n, usdc: 0n });
+});
+
+// ------------------------------------------------------------------ wallet cap
+// The maker has plenty of room here, so only the wallet cap can refuse.
+const rich = (over = {}) => view({ makerUsdcFree: USDC(1_000_000), makerBtcFree: BTC(100), ...over });
+const capped = (over = {}) => limits({ maxOpen: undefined, walletCapUsdc: USDC(2000), ...over });
+// A put of `notional` USDC (strike x size): the maker gives up a little BTC and the premium.
+const putN = (writer, ticket, notional, deadline = T + 20) => ({ ...put(writer, ticket, 0.01, 1, deadline), notional: USDC(notional) });
+const capRefused = (room) => (err) =>
+  err instanceof AdmissionRefused && err.reason === "wallet_cap" && err.walletCap?.roomUsdc === USDC(room) && err.walletCap?.capUsdc === USDC(2000);
+
+test("wallet cap: open notional plus a new question over the cap is refused, with the room left", () => {
+  const w = W("1");
+  assert.throws(() => go(putN(w, "A", 600), rich({ writerOpenNotional: USDC(1500) }), capped()), capRefused(500));
+  const ok = go(putN(w, "B", 500), rich({ writerOpenNotional: USDC(1500) }), capped());
+  assert.equal(ok.walletRoomUsdc, USDC(500));
+});
+
+test("wallet cap: the smallest ticket has no exception", () => {
+  const w = W("2");
+  assert.throws(() => go(putN(w, "min", 1), rich({ writerOpenNotional: USDC(2000) }), capped()), capRefused(0));
+  // Already above a lowered cap: the room reads zero, not negative.
+  assert.throws(() => go(putN(w, "min", 1), rich({ writerOpenNotional: USDC(2500) }), capped()), capRefused(0));
+});
+
+test("wallet cap: two requests on the same read cannot both take the same room", () => {
+  // The public: two tickets of one wallet, each a slot of its own.
+  const w = W("3");
+  const v = rich();
+  go(putN(w, "A", 1200), v, capped());
+  assert.throws(() => go(putN(w, "B", 1200), v, capped()), capRefused(800));
+  go(putN(w, "C", 800), v, capped());
+  assert.throws(() => go(putN(w, "D", 1), v, capped()), capRefused(0));
+});
+
+test("wallet cap: many requests in a row never hold more than the cap", () => {
+  const w = W("4");
+  const v = rich();
+  let taken = 0n;
+  for (let i = 0; i < 50; i++) {
+    try {
+      go(putN(w, `t${i}`, 150), v, capped());
+      taken += USDC(150);
+    } catch (err) {
+      assert.ok(err instanceof AdmissionRefused && err.reason === "wallet_cap");
+    }
+  }
+  assert.equal(taken, USDC(1950), "13 of 150 fit under 2000");
+  assert.equal(walletStanding(w, v, USDC(2000), NOW).heldUsdc, USDC(1950));
+});
+
+test("wallet cap: a refresh of the same question is counted once", () => {
+  const w = W("5");
+  for (let i = 0; i < 5; i++) {
+    const a = go(putN(w, "same", 1800, T + 20 + i), rich({ at: T + i }), capped(), NOW + i * 1000);
+    assert.equal(a.walletRoomUsdc, USDC(2000), "its own slot is not counted against it");
+  }
+  assert.throws(() => go(putN(w, "other", 300, T + 30), rich({ at: T + 5 }), capped(), NOW + 5000), capRefused(200));
+});
+
+test("wallet cap: at the cohort's limit a new question shares the slot, so the two are not added", () => {
+  const w = W("6");
+  const l = capped({ maxOpen: 1 });
+  const a = go(putN(w, "A", 1500), rich(), l);
+  const b = go(putN(w, "B", 1900), rich(), l);
+  assert.equal(b.nonce, a.nonce);
+  assert.equal(b.walletRoomUsdc, USDC(2000));
+});
+
+test("wallet cap: a landed quote counts as its open position, not again as a quote", () => {
+  const w = W("7");
+  const a = go(putN(w, "A", 1500), rich(), capped());
+  // The next read shows the nonce used and the position open.
+  const landed = rich({ at: T + 1, used: new Set([a.nonce]), writerOpen: 1, writerOpenNotional: USDC(1500) });
+  assert.throws(() => go(putN(w, "B", 600, T + 21), landed, capped(), NOW + 1000), capRefused(500));
+  go(putN(w, "B", 500, T + 21), landed, capped(), NOW + 1000);
+  // A later read no longer lists the nonce (or the cache missed it): still not counted twice.
+  const later = rich({ at: T + 2, writerOpen: 1, writerOpenNotional: USDC(1500) });
+  assert.equal(walletStanding(w, later, USDC(2000), NOW + 2000).heldUsdc, USDC(500));
+  assert.equal(walletStanding(w, later, USDC(2000), NOW + 2000).roomUsdc, 0n);
+});
+
+test("wallet cap: a quote past its deadline frees its room", () => {
+  const w = W("8");
+  go(putN(w, "A", 2000, T + 20), rich(), capped());
+  assert.throws(() => go(putN(w, "B", 100, T + 40), rich({ at: T + 5 }), capped(), NOW + 5000), capRefused(0));
+  go(putN(w, "B", 100, T + 60), rich({ at: T + 21 }), capped(), NOW + 21_000);
+});
+
+test("wallet cap: other wallets do not share one wallet's room", () => {
+  go(putN(W("9"), "A", 2000), rich(), capped());
+  go(putN(W("8"), "A", 2000), rich(), capped());
+});
+
+test("wallet cap: the cap is read from the limits, not fixed", () => {
+  const w = W("a");
+  assert.throws(() => go(putN(w, "A", 1001), rich(), capped({ walletCapUsdc: USDC(1000) })), (e) => e.reason === "wallet_cap");
+  go(putN(w, "A", 1000), rich(), capped({ walletCapUsdc: USDC(1000) }));
+});
+
+test("wallet cap: without the open notional the check fails closed", () => {
+  const w = W("b");
+  assert.throws(() => go(putN(w, "A", 1), rich({ writerOpenNotional: undefined }), capped()), StaleView);
+});
+
+test("wallet cap: the capacity is still checked after the cap passes", () => {
+  const w = W("c");
+  assert.throws(() => go(call(w, "C", 900, 1), view(), capped()), refused("capacity"));
+});
+
+test("wallet cap: a refusal held up by the wallet's own earlier quotes says when they run out", () => {
+  const w = W("d");
+  go(putN(w, "A", 1500, T + 20), rich(), capped());
+  go(putN(w, "B", 300, T + 25), rich(), capped());
+  let err;
+  try {
+    go(putN(w, "C", 400, T + 30), rich({ at: T + 2 }), capped(), NOW + 2000);
+  } catch (e) {
+    err = e;
+  }
+  assert.ok(err instanceof AdmissionRefused && err.reason === "wallet_cap");
+  assert.equal(err.walletCap.roomUsdc, USDC(200));
+  assert.equal(err.walletCap.freesAt, T + 21, "A, the first to run out, frees its room one second past its deadline");
+  assert.match(err.message, /for up to 19s/);
+  // Only open positions in the way: no time to wait for.
+  try {
+    go(putN(W("e"), "A", 100), rich({ writerOpenNotional: USDC(2000) }), capped());
+  } catch (e) {
+    assert.equal(e.walletCap.freesAt, undefined);
+  }
+});
+
+test("wallet cap: walletStanding gives the room a new question finds, held quotes included", () => {
+  const w = W("f");
+  go(putN(w, "A", 1200, T + 20), rich(), capped());
+  const s1 = walletStanding(w, rich(), USDC(2000), NOW);
+  assert.equal(s1.roomUsdc, USDC(800));
+  assert.equal(s1.heldUsdc, USDC(1200));
+  assert.equal(s1.freesAt, T + 21);
+  // The same answer admit gives a new question.
+  assert.throws(() => go(putN(w, "B", 801), rich(), capped()), capRefused(800));
+  // At the cohort's limit a new question shares the latest slot: nothing held counts against it.
+  const c = W("g");
+  go(putN(c, "A", 1200), rich(), capped({ maxOpen: 1 }));
+  const s2 = walletStanding(c, rich(), USDC(2000), NOW, 1);
+  assert.equal(s2.roomUsdc, USDC(2000));
+  assert.equal(s2.freesAt, undefined);
+  go(putN(c, "B", 2000), rich(), capped({ maxOpen: 1 }));
+  // Past every deadline the room is the cap less the open notional.
+  const s3 = walletStanding(w, rich({ at: T + 21, writerOpenNotional: USDC(300) }), USDC(2000), NOW + 21_000);
+  assert.equal(s3.roomUsdc, USDC(1700));
 });
