@@ -19,6 +19,7 @@ import {
   RETRY,
   GapLog,
   RetryBook,
+  collateralLine,
   ladderBudget,
   nearRanks,
   plan,
@@ -386,4 +387,21 @@ test("gap lines are logged again only when their cause changes, not when prices 
   assert.deepEqual(log.update([budget, a(0, 3462)[1]]).added, [budget]);
   // Closed only when the series has no gap at all.
   assert.deepEqual(log.update([]), { added: [], closed: ["BTC-20261211-50000-P", "BTC-20261218-48000-C"] });
+});
+
+describe("collateral status line", () => {
+  test("labels each figure by what the matcher counts in it", () => {
+    assert.equal(
+      collateralLine({ ok: true, value: { currency: "tUSDC", balance: "5000.000000", locked: "1200.000000", reserve: "3700.500000", free: "99.500000", pending_credit: "0.000000" } }),
+      "status: collateral (tUSDC, as the matcher counts it): balance 5000.000000 deposited in clearing; locked 1200.000000 by open short positions; reserve 3700.500000 held for open orders and pending fills; free 99.500000 left for new orders",
+    );
+    assert.match(collateralLine({ ok: true, value: { balance: "10.000000", locked: "0.000000", reserve: "12.000000", free: "-2.000000" } }), /free -2\.000000 left/);
+  });
+
+  test("a failed or malformed read shows no figures", () => {
+    assert.equal(collateralLine({ ok: false, error: "fetch failed" }), "status: collateral: not read this time (fetch failed); no figures shown");
+    for (const value of [null, {}, { balance: "1.0", locked: "0", reserve: "0" }, { balance: "x", locked: "0", reserve: "0", free: "0" }, { balance: 1, locked: "0", reserve: "0", free: "0" }])
+      assert.equal(collateralLine({ ok: true, value }), "status: collateral: not read this time (unexpected answer from private/get_balance); no figures shown");
+    assert.ok(collateralLine({ ok: false, error: "e".repeat(500) }).length < 200);
+  });
 });

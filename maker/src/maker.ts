@@ -38,7 +38,7 @@ import {
   type Order,
 } from "../../matcher/shared/orders.ts";
 import { OrderJournal, ownership, parseAdoptList } from "./journal.ts";
-import { GapLog, RetryBook, ladderBudget, plan, statusReport, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
+import { GapLog, RetryBook, collateralLine, ladderBudget, plan, statusReport, tagFor, type OpenOrder, type Ticker } from "./plan.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const depFile = process.env.DEPLOYMENT_FILE ?? resolve(here, "../../matcher/.local/deployment.json");
@@ -357,6 +357,12 @@ async function quoteAll() {
       budget: p.budget,
       maxOrders: MAX_ORDERS,
     });
+    // Read only here, with the status lines: no extra polling.
+    const collateral = await priv("private/get_balance").then(
+      (value) => ({ ok: true as const, value }),
+      (err) => ({ ok: false as const, error: (err as Error).message }),
+    );
+    lines.push(collateralLine(collateral));
     for (const l of lines) console.log(`[maker] ${l}`);
   }
   for (const c of p.cancels) await cancelOwn(c.order, c.why);
