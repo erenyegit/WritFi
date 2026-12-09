@@ -227,11 +227,82 @@ describe("retries", () => {
     assert.equal(retry.fail(key, "price_band", 1000, 0).attempts, 1);
   });
 
-  test("slots no longer planned are forgotten", () => {
+  test("slots of a series no longer listed are forgotten", () => {
     const retry = new RetryBook();
     retry.fail(slotKey("BTC-20261204-50000-C", "bid", 1), "x", 1000, 0);
     plan(base({ retry }));
     assert.equal(retry.entries.size, 0);
+  });
+
+  test("a balance rejection keeps its wait when the mark moves; a price rejection does not", () => {
+    const retry = new RetryBook();
+    const key = slotKey(name(E1, 50_000, true), "ask", 1);
+    retry.fail(key, "insufficient_balance", 1000, 0);
+    assert.ok(retry.waiting(key, 1100, 1), "10 % move: still waiting");
+    assert.ok(retry.waiting(key, 900, 1), "10 % the other way: still waiting");
+    assert.equal(retry.waiting(key, 1000, 15_000), null, "free again after its 15 s");
+    retry.fail(key, "price_band", 1000, 0);
+    assert.equal(retry.waiting(key, 1100, 1), null);
+  });
+
+  test("once parked, a slot is tried every 15 min, not with a new 15 s, 30 s, … series", () => {
+    const retry = new RetryBook();
+    const key = slotKey(name(E1, 50_000, true), "ask", 1);
+    let now = 0;
+    const delays: number[] = [];
+    for (let i = 0; i < RETRY.attempts + 3; i++) {
+      const e = retry.fail(key, "insufficient_balance", 1000, now);
+      delays.push(e.nextAt - now);
+      now = e.nextAt;
+    }
+    assert.deepEqual(delays, [15_000, 30_000, 60_000, 120_000, RETRY.parkMs, RETRY.parkMs, RETRY.parkMs, RETRY.parkMs]);
+  });
+
+  test("a slot that drops out of the budget and comes back keeps its count and its wait", () => {
+    const retry = new RetryBook();
+    const key = plan(base({ budget: 1 })).places[0].key;
+    const t0 = 1_000_000;
+    retry.fail(key, "insufficient_balance", 1000, t0 - 15_000);
+    retry.fail(key, "insufficient_balance", 1000, t0);
+    plan(base({ retry, now: t0 + 1_000, budget: 0 }));
+    assert.equal(retry.entries.get(key)?.attempts, 2, "kept while out of the budget");
+    const back = plan(base({ retry, now: t0 + 10_000, budget: 1 }));
+    assert.equal(back.places.length, 0, "back in the budget, but its 30 s wait is not over");
+    assert.ok(back.gaps.some((g) => g.includes("insufficient_balance, retry in 20s")));
+    assert.equal(plan(base({ retry, now: t0 + 30_000, budget: 1 })).places[0]?.key, key);
+    assert.equal(retry.fail(key, "insufficient_balance", 1000, t0 + 30_000).attempts, 3);
+  });
+
+  test("a waiting or parked slot keeps its place: no other slot is tried in it", () => {
+    const retry = new RetryBook();
+    const key = plan(base({ budget: 1 })).places[0].key;
+    retry.fail(key, "insufficient_balance", 1000, 1_000_000);
+    const p = plan(base({ retry, now: 1_000_001, budget: 1 }));
+    assert.equal(p.places.length, 0);
+    assert.equal(retry.entries.size, 1, "no second slot gets a retry entry of its own");
+    for (let i = 1; i < RETRY.attempts; i++) retry.fail(key, "insufficient_balance", 1000, 1_000_000);
+    assert.equal(retry.entries.get(key)?.parked, true);
+    assert.equal(plan(base({ retry, now: 1_000_001, budget: 1 })).places.length, 0);
+    assert.equal(retry.entries.size, 1);
+  });
+
+  test("37 min of balance rejections with the mark moving 6 % every round and the slot leaving the budget: 7 attempts", () => {
+    // What the preview showed before this fix: 48 attempts on one slot in 37 min.
+    const retry = new RetryBook();
+    const key = plan(base({ budget: 1 })).places[0].key;
+    let attempts = 0;
+    for (let round = 0; round * 5 <= 37 * 60; round++) {
+      const now = 1_000_000 + round * 5_000;
+      const mark = round % 2 ? 1060 : 1000;
+      const instruments = listing();
+      const p = plan(base({ retry, now, budget: round % 3 === 2 ? 0 : 1, tickers: tickers(instruments, () => tick(mark)) }));
+      for (const x of p.places) {
+        assert.equal(x.key, key, "only the one slot is ever tried");
+        attempts++;
+        retry.fail(x.key, "insufficient_balance", x.mark, now);
+      }
+    }
+    assert.equal(attempts, 7);
   });
 });
 
