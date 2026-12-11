@@ -83,7 +83,9 @@ file out; runtime values come from the platform.
   held in this process. With `EARN_PUT_RESERVE_USDC` set, calls must also
   leave that much USDC above the floor for put premiums: the call side is
   measured against `callRoomUsdc` (the room less the reserve), puts against the
-  whole room. A put needs its size in BTC and its premium in USDC; a
+  whole room. The team's quotes are not held and skip the floors, but its calls
+  must leave the floor plus the reserve too (after every held quote); its puts
+  are unchanged. A put needs its size in BTC and its premium in USDC; a
   covered call needs its notional plus its premium in USDC, priced as quotes
   are priced; the market's open-interest cap counts too, and nothing opens
   while the market is paused or the maker inactive. Each side is `open`

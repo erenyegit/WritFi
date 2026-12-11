@@ -13,6 +13,8 @@ import {
   noncesOf,
   outstanding,
   release,
+  reserveFor,
+  teamReserveRefusal,
   walletStanding,
 } from "../lib/desk/admission.ts";
 
@@ -432,4 +434,34 @@ test("a missing or inconsistent side cannot skip the reserve", () => {
   assert.throws(() => go(sided(call(W("a"), "c", 590, 10), true), v, reserve()), refused("capacity"));
   // A real put with the same USDC need passes: the reserve is for it.
   go(sided(put(W("b"), "p", 0.0003, 600), true), v, reserve());
+});
+
+test("the team's unheld calls leave the floor plus the reserve; its puts and a zero reserve are as before", () => {
+  const l = { floorUsdc: USDC(250), putReserveUsdc: USDC(1_200) };
+  const free = USDC(2_000);
+  const teamCall = (usdc) => ({ isPut: false, btc: 0n, usdc: USDC(usdc) });
+  // 2,000 free: a call may take 550 (leaves 1,450), not 550.000001.
+  assert.equal(teamReserveRefusal(teamCall(550), free, 0n, l), null);
+  assert.match(teamReserveRefusal({ ...teamCall(550), usdc: USDC(550) + 1n }, free, 0n, l), /put premiums/);
+  // Held quotes of both sides count: a held 300 leaves the call 250.
+  assert.equal(teamReserveRefusal(teamCall(250), free, USDC(300), l), null);
+  assert.notEqual(teamReserveRefusal(teamCall(251), free, USDC(300), l), null);
+  // A missing or inconsistent side is a call.
+  assert.notEqual(teamReserveRefusal({ btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  assert.notEqual(teamReserveRefusal({ isPut: "true", btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  assert.notEqual(teamReserveRefusal({ isPut: true, btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  // The team keeps its privileges: a put is never refused here, even below the floor,
+  assert.equal(teamReserveRefusal({ isPut: true, btc: BTC(0.01), usdc: USDC(1_990) }, free, 0n, l), null);
+  // and with no reserve a call may use the floor as before.
+  assert.equal(teamReserveRefusal(teamCall(1_990), free, 0n, { floorUsdc: USDC(250) }), null);
+  assert.equal(teamReserveRefusal(teamCall(1_990), free, 0n, { ...l, putReserveUsdc: 0n }), null);
+});
+
+test("reserveFor spares only a real put", () => {
+  const r = USDC(1_200);
+  assert.equal(reserveFor({ isPut: true, btc: 1n }, r), 0n);
+  for (const a of [{ isPut: false, btc: 0n }, { btc: 0n }, { isPut: true, btc: 0n }, { isPut: "true", btc: 1n }, { isPut: 1, btc: 1n }]) {
+    assert.equal(reserveFor(a, r), r);
+  }
+  assert.equal(reserveFor({ isPut: false, btc: 0n }, undefined), 0n);
 });

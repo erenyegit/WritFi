@@ -343,11 +343,8 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   const before = pick?.need ?? { btc: 0n, usdc: 0n };
   const btcHeld = heldBtc - before.btc + max(before.btc, ask.btc);
   const usdcHeld = heldUsdc - before.usdc + max(before.usdc, ask.usdc);
-  // Held quotes of both sides are in usdcHeld. Everything but a put must also
-  // leave the put reserve: a side that is missing, or says put without the BTC
-  // a put reserves, cannot skip it.
-  const sparedReserve = ask.isPut === true && ask.btc > 0n;
-  const usdcFloor = limits.floorUsdc + (sparedReserve ? 0n : (limits.putReserveUsdc ?? 0n));
+  // Held quotes of both sides are in usdcHeld; everything but a put must also leave the put reserve.
+  const usdcFloor = limits.floorUsdc + reserveFor(ask, limits.putReserveUsdc);
   if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < usdcFloor) {
     throw new AdmissionRefused(
       "The desk is at its capacity for this side right now. Try again in a few minutes, or try the other side.",
@@ -433,6 +430,37 @@ export function outstanding(nowMs = Date.now()) {
  * not been seen yet is counted twice, once here and once in the book, so the
  * room this leaves is never more than the real one.
  */
+/**
+ * The put reserve a quote must leave, on top of any floor: none for a put, the
+ * whole reserve for anything else. Only a real put (isPut true, with the BTC a
+ * put reserves) is spared: a side that is missing, not a boolean, or says put
+ * without a BTC need is held to the call's rule.
+ */
+export function reserveFor(ask: { isPut?: unknown; btc: bigint }, putReserveUsdc: bigint | undefined): bigint {
+  return ask.isPut === true && ask.btc > 0n ? 0n : (putReserveUsdc ?? 0n);
+}
+
+/**
+ * Why the team's quote, which is not held and skips the floors, may not be
+ * signed: a call (anything but a real put, as reserveFor) whose need would take
+ * the maker's free USDC, after every held quote of both sides, below the floor
+ * plus the put reserve. The reserve sits above the floor, so a call that dipped
+ * into the floor would leave puts less than the whole reserve. With no reserve
+ * (0) nothing is refused: the team's other privileges, the floors for its puts
+ * and BTC, no wallet cap or limit, no hold, stay as they were. Null when it may.
+ */
+export function teamReserveRefusal(
+  ask: { isPut?: unknown; btc: bigint; usdc: bigint },
+  usdcFree: bigint,
+  heldUsdc: bigint,
+  limits: { floorUsdc: bigint; putReserveUsdc?: bigint },
+): string | null {
+  const reserve = reserveFor(ask, limits.putReserveUsdc);
+  if (reserve === 0n) return null;
+  if (usdcFree - heldUsdc - ask.usdc >= limits.floorUsdc + reserve) return null;
+  return "The maker is keeping its remaining USDC for put premiums right now. Try a smaller call, or a put.";
+}
+
 export function heldNeed(maker: string, nowMs = Date.now()): Need {
   const nowS = Math.floor(nowMs / 1000);
   forget(nowS);

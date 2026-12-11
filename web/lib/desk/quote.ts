@@ -7,6 +7,7 @@ import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
 import { priceOption, YEAR_SEC } from "./pricing";
 import { betaGated, betaLimits, type Tier } from "./access";
+import { heldNeed, teamReserveRefusal } from "./admission";
 import { isPublicTestExpiry, isTestExpiry, publicShortTests, TEST_STRIKE_BAND, testMaxQty } from "./testMode";
 
 /** A request the maker will not quote, with the reason in plain words. */
@@ -247,9 +248,23 @@ export async function signQuote(priced: PricedQuote, nonce: bigint) {
   };
 }
 
-/** Price and sign a quote that stands on its own, with a fresh nonce. */
+/**
+ * Price and sign a quote that stands on its own, with a fresh nonce: the team's,
+ * on /api/quote and as this desk's bid in the RFQ (held quotes go through
+ * gate.ts). It is not held and skips the floors, but a call still leaves the
+ * put reserve, after every held quote (admission.ts teamReserveRefusal).
+ */
 export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: Book, tier: Tier = "public") {
-  return signQuote(await priceQuote(req, spot, book, tier), randomNonce());
+  const b = book ?? (await readBook());
+  const priced = await priceQuote(req, spot, b, tier);
+  const refusal = teamReserveRefusal(
+    { isPut: priced.terms.isPut, ...priced.makerNeed },
+    b.maker.usdcFree,
+    heldNeed(priced.terms.maker).usdc,
+    betaLimits(),
+  );
+  if (refusal) throw new QuoteError(refusal);
+  return signQuote(priced, randomNonce());
 }
 
 export type SignedQuote = Awaited<ReturnType<typeof signQuote>>;

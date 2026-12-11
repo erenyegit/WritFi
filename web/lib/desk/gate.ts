@@ -216,7 +216,8 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
  * The answer to a quote request on either route: refused; for the cohort and
  * the public, a quote held against this desk's maker's capacity (the cohort's
  * within its wallet limit too); for the team, this desk's quote, or on the RFQ
- * the best of every maker's.
+ * the best of every maker's. The team's are not held and skip the floors, but
+ * its calls leave the put reserve too (quote.ts buildSignedQuote).
  */
 export async function quoteFor(
   req: NextRequest,
