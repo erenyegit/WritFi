@@ -84,6 +84,36 @@ export function betaLimits() {
 }
 
 /**
+ * The limits a held quote of this tier is checked against (admission.ts admit).
+ * - cohort: the floors, the put reserve, the wallet limit and the wallet cap.
+ * - public: the same without the wallet limit.
+ * - team: only its calls are held, and only while a put reserve is set
+ *   (teamCallHeld). They join the shared capacity and leave the USDC floor plus
+ *   the reserve, so several live team calls cannot add up into the reserve. The
+ *   team's other privileges stay: no BTC floor, no wallet limit or cap.
+ */
+export function holdLimits(tier: Tier) {
+  const l = betaLimits();
+  if (tier === "team") {
+    return { floorUsdc: l.floorUsdc, floorBtc: 0n, putReserveUsdc: l.putReserveUsdc };
+  }
+  return {
+    floorUsdc: l.floorUsdc,
+    floorBtc: l.floorBtc,
+    putReserveUsdc: l.putReserveUsdc,
+    maxOpen: tier === "cohort" ? l.maxOpen : undefined,
+    walletCapUsdc: walletCapUsdc(),
+  };
+}
+
+/**
+ * Whether a team quote is held against the shared capacity: a call (anything
+ * but isPut === true) while EARN_PUT_RESERVE_USDC is set. Team puts, and every
+ * team quote without a reserve, are signed unheld as before.
+ */
+export const teamCallHeld = (isPut: unknown) => isPut !== true && betaLimits().putReserveUsdc > 0n;
+
+/**
  * The most notional (strike x size), in USDC 1e6, one wallet may have in open
  * Earn positions plus quotes still able to land: EARN_WALLET_CAP_USDC, 2,000 by
  * default. It applies to every held quote, the cohort's and the public's; the

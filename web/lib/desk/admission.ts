@@ -24,7 +24,10 @@
  * call ties up its whole notional in USDC, a put only its premium, so calls
  * would take the room put premiums need. A call quote must leave the USDC floor
  * plus the reserve free, after every held quote (both sides) and its own need;
- * a put quote only the floor. Puts can use the reserve, calls cannot.
+ * a put quote only the floor. Puts can use the reserve, calls cannot. The
+ * team's calls are held here too while a reserve is set (access.ts
+ * teamCallHeld), so live team and public quotes add up in one pool; the team's
+ * puts are not held.
  *
  * The wallet cap (walletCapUsdc) is a third check, on the writer's side: the
  * notional (strike x size) of the wallet's open positions plus the largest
@@ -424,13 +427,6 @@ export function outstanding(nowMs = Date.now()) {
 }
 
 /**
- * For the health check: what the quotes held against one maker may still take
- * from its free book, by this server's clock. Slots seen landed are left out:
- * their positions are already in the book. A held quote that has landed but
- * not been seen yet is counted twice, once here and once in the book, so the
- * room this leaves is never more than the real one.
- */
-/**
  * The put reserve a quote must leave, on top of any floor: none for a put, the
  * whole reserve for anything else. Only a real put (isPut true, with the BTC a
  * put reserves) is spared: a side that is missing, not a boolean, or says put
@@ -461,6 +457,13 @@ export function teamReserveRefusal(
   return "The maker is keeping its remaining USDC for put premiums right now. Try a smaller call, or a put.";
 }
 
+/**
+ * For the health check: what the quotes held against one maker may still take
+ * from its free book, by this server's clock. Slots seen landed are left out:
+ * their positions are already in the book. A held quote that has landed but
+ * not been seen yet is counted twice, once here and once in the book, so the
+ * room this leaves is never more than the real one.
+ */
 export function heldNeed(maker: string, nowMs = Date.now()): Need {
   const nowS = Math.floor(nowMs / 1000);
   forget(nowS);
