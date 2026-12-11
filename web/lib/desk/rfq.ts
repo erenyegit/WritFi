@@ -20,7 +20,6 @@ import {
   assertListed,
   buildSignedQuote,
   notionalUsdc,
-  QuoteError,
   quoteDomain,
   quoteTypes,
   type QuoteRequest,
