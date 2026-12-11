@@ -46,7 +46,7 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
   // the indexer run meanwhile, and nothing new is sent until it is done.
   void submitter.recover().catch((err) => console.error("[recover]", err));
   await Keeper.ensureSchema(db);
-  const keeper = cfg.keeperKey && cfg.proofSource !== "none" ? new Keeper(cfg, engine, chain, db, cfg.keeperKey) : null;
+  const keeper = cfg.keeperKey && cfg.proofSource !== "none" ? new Keeper(cfg, engine, chain, db, cfg.keeperKey, indexer) : null;
   // Sponsored grants and revokes. Unfinished requests are queued again before the
   // API listens, so they keep their place ahead of anything new on their sender.
   const relayer = new Relayer(cfg, engine, chain, db, { fault: cfg.local ? (process.env.MATCHER_FAULT ?? "") : "" });

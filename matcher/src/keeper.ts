@@ -7,6 +7,7 @@ import { giwa, isRevertError, isTransportError, safeError, type Chain } from "./
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
+import type { Indexer } from "./indexer.ts";
 
 const FEED_ID = "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43";
 const FALLBACK_AFTER = 300;
@@ -25,7 +26,9 @@ export interface Proof {
  *   T <= now < D   fetch the first tick at T and call recordNormal (finalizes)
  *   F <= now < D   fetch the first tick at F and call recordFallback (stored only)
  *   now >= D       finalizeAfterDeadline (fallback if recorded, else cancel)
- *   finalized      settleAccounts in pages of 100 holders until none is left
+ *   finalized      settleAccounts in pages of 100 holders until none is left;
+ *                  holders come from on-chain Trade events (series_holders), so a
+ *                  series is not called done until the indexer has read past it
  * Every call is idempotent on chain (a repeat reverts harmlessly and is
  * simulated first, so it is not sent). Accepted proofs are archived with feed
  * id, anchor, publish time and hash. The keeper restarts from chain state.
@@ -45,17 +48,33 @@ export class Keeper {
   private retryAt = new Map<string, number>();
   /** Series whose every holder has been processed (re-checked after a restart). */
   private done = new Set<number>();
+  /** Per finalized series, holders already found settled or flat: not read again. */
+  private checked = new Map<number, Set<string>>();
+  /** Per finalized series, a block at or after its finalization (the head when first seen so). */
+  private finalSeenAt = new Map<number, bigint>();
+  /**
+   * Whether the chain-derived holder list is complete up to a block (see
+   * Indexer.holdersCover). Without an indexer (tests) it is taken as complete.
+   */
+  private holdersCover: (block: bigint) => boolean;
+  /**
+   * Finalized series not yet done: holders found still unsettled, and whether the
+   * holder list is complete. While it is not, `pending` is only what is known so
+   * far, never a confirmed remaining count (0 there does not mean all settled).
+   */
+  private progress = new Map<number, { pending: number; holdersComplete: boolean }>();
 
   private cfg: Config;
   private engine: Engine;
   private chain: Chain;
   private db: Db;
 
-  constructor(cfg: Config, engine: Engine, chain: Chain, db: Db, key: Hex) {
+  constructor(cfg: Config, engine: Engine, chain: Chain, db: Db, key: Hex, indexer?: Pick<Indexer, "holdersCover">) {
     this.cfg = cfg;
     this.engine = engine;
     this.chain = chain;
     this.db = db;
+    this.holdersCover = indexer ? (b) => indexer.holdersCover(b) : () => true;
     this.account = privateKeyToAccount(key);
     this.wallet = createWalletClient({ account: this.account, chain: { ...giwa, rpcUrls: { default: { http: [cfg.rpcUrl] } } } as any, transport: http(cfg.rpcUrl) });
   }
@@ -104,10 +123,15 @@ export class Keeper {
         // or a finalized one whose accounts are all settled.
         if (s.state === 0 && now < s.expiry - 30) continue;
         if (s.state !== 0 && this.done.has(s.id)) continue;
-        const fresh = await this.chain.getSeries(s.id);
-        this.engine.series.set(s.id, fresh);
+        // A finalized or cancelled series never changes again: it is not read again
+        // while it waits (it may wait for the holder backfill, every tick).
+        const fresh = s.state !== 0 ? s : await this.chain.getSeries(s.id);
+        if (fresh !== s) this.engine.series.set(s.id, fresh);
         if (fresh.state === 0) await this.drive(fresh, now);
-        else if (!this.holdSettle && !this.done.has(fresh.id)) await this.settle(fresh.id);
+        else {
+          if (!this.finalSeenAt.has(fresh.id)) this.finalSeenAt.set(fresh.id, block.number!);
+          if (!this.holdSettle && !this.done.has(fresh.id)) await this.settle(fresh.id);
+        }
       }
     } catch (err) {
       this.lastError = safeError(err);
@@ -185,9 +209,15 @@ export class Keeper {
     throw new Error("no proof source configured");
   }
 
-  /** Accounts that may hold a position in the series: every side of every confirmed fill. */
-  holders(seriesId: number): Address[] {
-    const set = new Set<string>();
+  /**
+   * Accounts that may hold a position in the series: both sides of every on-chain
+   * Trade the indexer recorded (series_holders), plus both sides of every fill in
+   * the log that has not reverted (a matched one may land before the indexer sees
+   * it). The chain list does not depend on the log, so fills lost from it (as in the
+   * 2026-12-06 data loss) still get settled. Lowercase, each account once.
+   */
+  async holders(seriesId: number): Promise<Address[]> {
+    const set = new Set<string>(await this.db.holdersOf(seriesId));
     for (const f of this.engine.fills.values()) {
       if (f.seriesId !== seriesId || f.status === "reverted") continue; // matched ones may have landed
       const t = this.engine.orders.get(f.takerId);
@@ -201,24 +231,42 @@ export class Keeper {
   }
 
   private async settle(seriesId: number) {
+    let checked = this.checked.get(seriesId);
+    if (!checked) this.checked.set(seriesId, (checked = new Set()));
     const pending: Address[] = [];
-    for (const a of this.holders(seriesId)) {
+    // Only holders not yet found settled or flat are read: while the holder list is
+    // still being completed this runs every tick, and the RPC is shared.
+    for (const a of await this.holders(seriesId)) {
+      if (checked.has(a)) continue;
       const [pos, done] = await Promise.all([
         this.chain.client.readContract({ address: this.cfg.clearing, abi: clearingAbi, functionName: "position", args: [BigInt(seriesId), a] }),
         this.chain.client.readContract({ address: this.cfg.clearing, abi: clearingAbi, functionName: "accountSettled", args: [BigInt(seriesId), a] }),
       ]);
       if ((pos as bigint) !== 0n && !done) pending.push(a);
+      else checked.add(a);
     }
+    const seenAt = this.finalSeenAt.get(seriesId);
+    const holdersComplete = seenAt !== undefined && this.holdersCover(seenAt);
+    this.progress.set(seriesId, { pending: pending.length, holdersComplete });
     if (pending.length === 0) {
-      // Not done while a fill of this series is unresolved: it may add holders.
-      if (![...this.engine.fills.values()].some((f) => f.seriesId === seriesId && f.status === "matched")) this.done.add(seriesId);
+      // Not done while a fill of this series is unresolved (it may add holders), or
+      // while the chain holder list may still be missing someone.
+      const unresolved = [...this.engine.fills.values()].some((f) => f.seriesId === seriesId && f.status === "matched");
+      if (!unresolved && holdersComplete) {
+        this.done.add(seriesId);
+        this.checked.delete(seriesId);
+        this.progress.delete(seriesId);
+      }
       return;
     }
     for (let i = 0; i < pending.length; i += PAGE) {
       const page = pending.slice(i, i + PAGE);
       const hash = await this.send("settleAccounts", [BigInt(seriesId), page]);
       if (!hash) return;
-      for (const a of page) await this.engine.refreshAccount(a);
+      for (const a of page) {
+        checked.add(a);
+        await this.engine.refreshAccount(a);
+      }
     }
   }
 
@@ -241,7 +289,16 @@ export class Keeper {
   }
 
   status() {
-    return { address: this.address, proof_source: this.cfg.proofSource, hold_settle: this.holdSettle, last_error: this.lastError, attempts: Object.fromEntries(this.attempts) };
+    return {
+      address: this.address,
+      proof_source: this.cfg.proofSource,
+      hold_settle: this.holdSettle,
+      last_error: this.lastError,
+      attempts: Object.fromEntries(this.attempts),
+      // Per finalized series still being settled. holders_complete false: the
+      // pending number is a lower bound (the holder list is still being read).
+      settling: Object.fromEntries([...this.progress].map(([id, p]) => [id, { pending_known: p.pending, holders_complete: p.holdersComplete }])),
+    };
   }
 }
 
