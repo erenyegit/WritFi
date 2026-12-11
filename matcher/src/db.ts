@@ -11,6 +11,9 @@ import { PGlite } from "@electric-sql/pglite";
  *                   EIP-712 digest), written before the API call returns
  *   relay_txs       signed raw relayer transactions, written before they are broadcast
  *   meta            cursors and small settings
+ *   series_holders  every (series, account) seen on either side of an on-chain Trade,
+ *                   the keeper's source of who to settle; rebuilt from the chain, not
+ *                   from the log, so a lost or partial log cannot hide a holder
  */
 export class Db {
   readonly pg: PGlite;
@@ -83,6 +86,11 @@ export class Db {
       );
       create index if not exists relay_txs_relay on relay_txs (relay_id, created_at);
       create index if not exists relay_txs_settled on relay_txs (settled_at);
+      create table if not exists series_holders (
+        series_id integer not null,
+        account text not null,
+        primary key (series_id, account)
+      );
     `);
     await pg.query("insert into meta (key, value) values ('trader_login_tracking_since', to_jsonb(now())) on conflict (key) do nothing");
     return new Db(pg);
@@ -225,6 +233,27 @@ export class Db {
       [kind],
     );
     return r.rows[0] ? BigInt(r.rows[0].spent_wei) : null;
+  }
+
+  /** Record traders of a series; a pair already recorded is left as it is. */
+  async addHolders(rows: { seriesId: number; account: string }[]) {
+    const uniq = new Map<string, { seriesId: number; account: string }>();
+    for (const r of rows) {
+      const account = r.account.toLowerCase();
+      uniq.set(`${r.seriesId}:${account}`, { seriesId: r.seriesId, account });
+    }
+    if (uniq.size === 0) return;
+    const values: unknown[] = [];
+    const tuples = [...uniq.values()].map((r, i) => {
+      values.push(r.seriesId, r.account);
+      return `($${2 * i + 1}, $${2 * i + 2})`;
+    });
+    await this.pg.query(`insert into series_holders (series_id, account) values ${tuples.join(", ")} on conflict do nothing`, values);
+  }
+
+  async holdersOf(seriesId: number): Promise<string[]> {
+    const r = await this.pg.query<{ account: string }>("select account from series_holders where series_id = $1 order by account", [seriesId]);
+    return r.rows.map((x) => x.account);
   }
 
   async getMeta<T>(key: string): Promise<T | null> {

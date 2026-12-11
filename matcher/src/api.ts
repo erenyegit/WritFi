@@ -599,6 +599,9 @@ export class Api {
       indexer_cursor: this.indexer.cursor.toString(),
       indexer_head: this.indexer.head.toString(),
       indexer_backoff_ms: this.indexer.backoffMs,
+      holders_backfill: this.indexer.backfill
+        ? { cursor: this.indexer.backfill.cursor.toString(), target: this.indexer.backfill.target.toString() }
+        : "done",
       orders: this.engine.orders.size,
       fills: this.engine.fills.size,
     };

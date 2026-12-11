@@ -10,6 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { tokenAbi } from "../shared/abi.ts";
 import { USDC } from "../shared/orders.ts";
 import { MATCHER_ROOT } from "../src/config.ts";
+import { Db } from "../src/db.ts";
 import { Stack, sleep } from "./harness.ts";
 
 async function until<T>(fn: () => Promise<T>, ok: (v: T) => boolean, ms = 30_000): Promise<T> {
@@ -183,5 +184,53 @@ describe("S9, S17, S10 on a live clock", () => {
     const o = await until(() => s.orderStatus(m, resting.nonce), (x: any) => x.order_status === "expired", 5_000);
     assert.equal(o.order_status, "expired");
     assert.equal(o.cancel_reason, "cutoff");
+  });
+});
+
+describe("keeper settles holders whose fills are missing from the log", () => {
+  let s: Stack;
+  before(async () => {
+    s = await Stack.start("lost-log", { env: { PROOF_SOURCE: "mock" } });
+  });
+  after(async () => s?.stop());
+
+  test("the log and holders table are lost after the trade (as on 2026-12-06): the backfill finds both sides and the keeper settles them", async () => {
+    const T = (await chainNow(s)) + 3600;
+    const ser = await s.list(T, 60_000, true);
+    const w = await s.trader(2_000n);
+    const l = await s.trader(100n);
+    await s.feed([{ name: ser.name, mark: 100 }], 61_000);
+    await s.order(w, ser, { isBuy: false, lots: 1, price: 100 });
+    await s.order(l, ser, { isBuy: true, lots: 1, price: 100, tif: "ioc" });
+    await s.settled();
+    assert.equal(await s.position(l, ser.id), 1n);
+    const tradeBlock = await s.pub.getBlockNumber();
+    await until(() => s.rpc("dev/status"), (st: any) => BigInt(st.indexer_cursor) >= tradeBlock);
+
+    // Stop the matcher and lose its off-chain record of the trade: no orders or fills
+    // in the log, no holder rows, while the indexer cursor stays past the trade.
+    s.matcher.kill("SIGKILL");
+    await new Promise((r) => s.matcher.once("exit", r));
+    const db = await Db.open(resolve(s.dir, "db"));
+    const cursor = await db.getMeta<string>("indexer_cursor");
+    assert.ok(cursor && BigInt(cursor) >= tradeBlock);
+    await db.pg.exec("delete from log; delete from submissions; delete from series_holders;");
+    await db.setMeta("holders_backfill", { cursor: "0", target: cursor });
+    await db.close();
+
+    await s.startMatcher(s.matcherEnv);
+    await s.feed([], 61_000);
+    await s.anvilRpc("evm_increaseTime", [3605]);
+    await s.anvilRpc("evm_mine");
+    const fin = await until(() => inst(s, ser.name), (x) => x?.state === "finalized", 30_000);
+    assert.equal(fin?.state, "finalized");
+    // Payoff 10 per lot at index 61,000: the long gets 10, the short's 1,200 is released less 10.
+    const bl = await until(() => s.chainBalance(l), (b) => b.balance === 109_000_000n, 30_000);
+    assert.equal(bl.balance, 109_000_000n);
+    const bw = await until(() => s.chainBalance(w), (b) => b.locked === 0n, 30_000);
+    assert.equal(bw.locked, 0n);
+    const st = await s.rpc("dev/status");
+    assert.equal(st.holders_backfill, "done");
+    assert.equal(st.fills, 0, "the log really had no fill for it");
   });
 });

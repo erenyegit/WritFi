@@ -8,6 +8,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
+import { encodeAbiParameters, encodeEventTopics, type Hex } from "viem";
+
+import { clearingAbi } from "../shared/abi.ts";
+import { Db } from "../src/db.ts";
 import { DEFAULT_PACE, Indexer, nextDelay } from "../src/indexer.ts";
 
 const limited = () =>
@@ -66,6 +70,7 @@ test("I1 the wait depends on what the tick found", () => {
   assert.equal(nextDelay("failed", pace, 0), 500);
   assert.equal(nextDelay("busy", pace, 0), 500);
   assert.equal(nextDelay("behind", pace, 0), 2_000);
+  assert.equal(nextDelay("backfill", pace, 0), 2_000);
   assert.deepEqual(
     [1, 2, 3, 4, 5, 6].map((n) => nextDelay("limited", pace, n)),
     [5_000, 10_000, 20_000, 40_000, 60_000, 60_000],
@@ -153,5 +158,138 @@ test(
     const after = ranges.length;
     await new Promise((r) => setTimeout(r, 60));
     assert.equal(ranges.length, after, "no reads after stop");
+  }),
+);
+
+// ---------------------------------------------------------------- holders from Trade events
+
+/** A Trade log as the RPC returns it (topics + data), for the live read path. */
+function tradeLog(seriesId: number, maker: string, taker: string, blockNumber: bigint) {
+  const topics = encodeEventTopics({ abi: clearingAbi, eventName: "Trade", args: { seriesId: BigInt(seriesId), maker: maker as Hex, taker: taker as Hex } });
+  const data = encodeAbiParameters(
+    [{ type: "uint256" }, { type: "uint256" }, { type: "bool" }, { type: "uint64" }, { type: "uint64" }],
+    [1n, 2n, true, 1n, 100n],
+  );
+  return { topics, data, blockNumber, args: { seriesId: BigInt(seriesId), maker, taker } };
+}
+
+/**
+ * A chain with Trade logs at fixed blocks. getLogs answers both the live read (no
+ * `event`) and the backfill read (`event` = Trade); `failOnBackfill` refuses the
+ * n-th backfill read for load. Every range is recorded with its kind.
+ */
+function tradeChain(head: bigint, trades: { block: bigint; seriesId: number; maker: string; taker: string }[]) {
+  const reads: { kind: "live" | "backfill"; from: bigint; to: bigint }[] = [];
+  const state = { head, failOnBackfill: -1 };
+  let backfills = 0;
+  const chain = {
+    clearing: "0x0000000000000000000000000000000000000001",
+    client: {
+      async getBlockNumber() {
+        return state.head;
+      },
+      async getLogs({ fromBlock, toBlock, event }: { fromBlock: bigint; toBlock: bigint; event?: unknown }) {
+        const kind = event ? "backfill" : "live";
+        if (kind === "backfill" && backfills++ === state.failOnBackfill) throw limited();
+        reads.push({ kind, from: fromBlock, to: toBlock });
+        return trades.filter((t) => t.block >= fromBlock && t.block <= toBlock).map((t) => tradeLog(t.seriesId, t.maker, t.taker, t.block));
+      },
+    },
+  };
+  return { chain, reads, state };
+}
+
+const fakeEngine = () => ({ noted: [] as string[], noteTrade(id: number, ...a: string[]) { this.noted.push(`${id}:${a.join(",")}`); }, async refreshAccount() {}, async enforceReserve() {} });
+
+const M = "0x00000000000000000000000000000000000000aa";
+const X = "0x00000000000000000000000000000000000000bb";
+const Y = "0x00000000000000000000000000000000000000cc";
+const Z = "0x00000000000000000000000000000000000000dd";
+
+test(
+  "I6 a fresh database needs no backfill: live Trade events fill series_holders, each pair once",
+  quiet(async () => {
+    const db = await Db.open(null);
+    const { chain, reads } = tradeChain(3_000n, [
+      { block: 10n, seriesId: 7, maker: M, taker: X },
+      { block: 2_500n, seriesId: 7, maker: M, taker: X }, // same pair again, in the next range
+      { block: 2_600n, seriesId: 8, maker: M, taker: Y },
+    ]);
+    const ix = new Indexer(fakeEngine() as any, chain as any, db, 1n, { ...DEFAULT_PACE, rangeBlocks: 2_000n });
+    await ix.init();
+    assert.equal(ix.backfill, null, "nothing to backfill on a fresh database");
+    assert.equal(await db.getMeta("holders_backfill"), "done");
+    assert.equal(ix.holdersCover(1n), false, "the live cursor has not passed the block yet");
+    assert.equal(await ix.tick(), "behind");
+    assert.equal(await ix.tick(), "at_head");
+    assert.deepEqual(await db.holdersOf(7), [M.toLowerCase(), X.toLowerCase()]);
+    assert.deepEqual(await db.holdersOf(8), [M.toLowerCase(), Y.toLowerCase()]);
+    assert.ok(reads.every((r) => r.kind === "live"));
+    assert.equal(ix.holdersCover(3_000n), true);
+    assert.equal(ix.holdersCover(3_001n), false);
+    await db.close();
+  }),
+);
+
+test(
+  "I7 an existing database backfills old blocks after live reads; a refused range is read again after a restart, no holder skipped",
+  quiet(async () => {
+    const db = await Db.open(null);
+    await db.setMeta("indexer_cursor", "5000"); // read up to 5,000 before series_holders existed
+    const trades = [
+      { block: 1_500n, seriesId: 3, maker: M, taker: X },
+      { block: 2_000n, seriesId: 3, maker: M, taker: Y }, // last block of the first range
+      { block: 2_001n, seriesId: 3, maker: M, taker: Z }, // first block of the refused range
+      { block: 4_500n, seriesId: 3, maker: M, taker: X }, // duplicate pair
+      { block: 5_200n, seriesId: 4, maker: M, taker: Y }, // after the old cursor: the live read finds it
+    ];
+    const { chain, reads, state } = tradeChain(5_200n, trades);
+    const pace = { ...DEFAULT_PACE, rangeBlocks: 2_000n };
+    const ix = new Indexer(fakeEngine() as any, chain as any, db, 1n, pace);
+    await ix.init();
+    assert.deepEqual(ix.backfill, { cursor: 0n, target: 5_000n });
+    state.failOnBackfill = 1; // the second backfill read is refused
+    assert.equal(await ix.tick(), "at_head", "the live range comes first");
+    assert.equal(await ix.tick(), "backfill");
+    assert.equal(await ix.tick(), "limited");
+    assert.deepEqual(await db.getMeta("holders_backfill"), { cursor: "2000", target: "5000" }, "saved after the stored range only");
+    assert.equal(ix.holdersCover(5_200n), false, "not complete while the backfill runs");
+
+    // Restart on the same database: it resumes at 2,001.
+    const ix2 = new Indexer(fakeEngine() as any, chain as any, db, 1n, pace);
+    await ix2.init();
+    assert.deepEqual(ix2.backfill, { cursor: 2_000n, target: 5_000n });
+    assert.equal(await ix2.tick(), "backfill");
+    assert.equal(await ix2.tick(), "at_head", "the last range finishes the backfill");
+    assert.equal(ix2.backfill, null);
+    assert.equal(await db.getMeta("holders_backfill"), "done");
+    assert.deepEqual(
+      reads.map((r) => `${r.kind} ${r.from}-${r.to}`),
+      ["live 5001-5200", "backfill 1-2000", "backfill 2001-4000", "backfill 4001-5000"],
+    );
+    assert.deepEqual(await db.holdersOf(3), [M, X, Y, Z].map((a) => a.toLowerCase()), "every holder once");
+    assert.deepEqual(await db.holdersOf(4), [M, Y].map((a) => a.toLowerCase()));
+    assert.equal(ix2.holdersCover(5_200n), true);
+    await db.close();
+  }),
+);
+
+test(
+  "I8 the backfill waits while the live cursor is behind",
+  quiet(async () => {
+    const db = await Db.open(null);
+    await db.setMeta("indexer_cursor", "100");
+    const { chain, reads, state } = tradeChain(100n, []);
+    const ix = new Indexer(fakeEngine() as any, chain as any, db, 1n, { ...DEFAULT_PACE, rangeBlocks: 50n });
+    await ix.init();
+    state.head = 300n;
+    assert.equal(await ix.tick(), "behind");
+    assert.equal(await ix.tick(), "behind");
+    assert.equal(await ix.tick(), "behind");
+    assert.equal(await ix.tick(), "at_head");
+    assert.ok(reads.every((r) => r.kind === "live"), "no backfill read while behind");
+    assert.equal(await ix.tick(), "backfill");
+    assert.equal(reads.at(-1)!.kind, "backfill");
+    await db.close();
   }),
 );
