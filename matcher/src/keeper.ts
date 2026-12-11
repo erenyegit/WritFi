@@ -57,6 +57,12 @@ export class Keeper {
    * Indexer.holdersCover). Without an indexer (tests) it is taken as complete.
    */
   private holdersCover: (block: bigint) => boolean;
+  /**
+   * Finalized series not yet done: holders found still unsettled, and whether the
+   * holder list is complete. While it is not, `pending` is only what is known so
+   * far, never a confirmed remaining count (0 there does not mean all settled).
+   */
+  private progress = new Map<number, { pending: number; holdersComplete: boolean }>();
 
   private cfg: Config;
   private engine: Engine;
@@ -117,8 +123,10 @@ export class Keeper {
         // or a finalized one whose accounts are all settled.
         if (s.state === 0 && now < s.expiry - 30) continue;
         if (s.state !== 0 && this.done.has(s.id)) continue;
-        const fresh = await this.chain.getSeries(s.id);
-        this.engine.series.set(s.id, fresh);
+        // A finalized or cancelled series never changes again: it is not read again
+        // while it waits (it may wait for the holder backfill, every tick).
+        const fresh = s.state !== 0 ? s : await this.chain.getSeries(s.id);
+        if (fresh !== s) this.engine.series.set(s.id, fresh);
         if (fresh.state === 0) await this.drive(fresh, now);
         else {
           if (!this.finalSeenAt.has(fresh.id)) this.finalSeenAt.set(fresh.id, block.number!);
@@ -237,14 +245,17 @@ export class Keeper {
       if ((pos as bigint) !== 0n && !done) pending.push(a);
       else checked.add(a);
     }
+    const seenAt = this.finalSeenAt.get(seriesId);
+    const holdersComplete = seenAt !== undefined && this.holdersCover(seenAt);
+    this.progress.set(seriesId, { pending: pending.length, holdersComplete });
     if (pending.length === 0) {
       // Not done while a fill of this series is unresolved (it may add holders), or
       // while the chain holder list may still be missing someone.
       const unresolved = [...this.engine.fills.values()].some((f) => f.seriesId === seriesId && f.status === "matched");
-      const seenAt = this.finalSeenAt.get(seriesId);
-      if (!unresolved && seenAt !== undefined && this.holdersCover(seenAt)) {
+      if (!unresolved && holdersComplete) {
         this.done.add(seriesId);
         this.checked.delete(seriesId);
+        this.progress.delete(seriesId);
       }
       return;
     }
@@ -278,7 +289,16 @@ export class Keeper {
   }
 
   status() {
-    return { address: this.address, proof_source: this.cfg.proofSource, hold_settle: this.holdSettle, last_error: this.lastError, attempts: Object.fromEntries(this.attempts) };
+    return {
+      address: this.address,
+      proof_source: this.cfg.proofSource,
+      hold_settle: this.holdSettle,
+      last_error: this.lastError,
+      attempts: Object.fromEntries(this.attempts),
+      // Per finalized series still being settled. holders_complete false: the
+      // pending number is a lower bound (the holder list is still being read).
+      settling: Object.fromEntries([...this.progress].map(([id, p]) => [id, { pending_known: p.pending, holders_complete: p.holdersComplete }])),
+    };
   }
 }
 

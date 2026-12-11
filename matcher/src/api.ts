@@ -501,6 +501,9 @@ export class Api {
       free: usd(f.free),
       pending_credit: usd(pendingCredit),
       pending_release: usd(pendingRelease),
+      // False while the holder backfill runs or the indexer is behind: the pending
+      // amounts may still miss a series this account traded (not a confirmed 0).
+      pending_complete: this.indexer.holdersComplete,
     };
   }
 
@@ -599,6 +602,7 @@ export class Api {
       indexer_cursor: this.indexer.cursor.toString(),
       indexer_head: this.indexer.head.toString(),
       indexer_backoff_ms: this.indexer.backoffMs,
+      holders_complete: this.indexer.holdersComplete,
       holders_backfill: this.indexer.backfill
         ? { cursor: this.indexer.backfill.cursor.toString(), target: this.indexer.backfill.target.toString() }
         : "done",

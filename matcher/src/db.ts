@@ -251,6 +251,11 @@ export class Db {
     await this.pg.query(`insert into series_holders (series_id, account) values ${tuples.join(", ")} on conflict do nothing`, values);
   }
 
+  async allHolders(): Promise<{ seriesId: number; account: string }[]> {
+    const r = await this.pg.query<{ series_id: number; account: string }>("select series_id, account from series_holders");
+    return r.rows.map((x) => ({ seriesId: Number(x.series_id), account: x.account }));
+  }
+
   async holdersOf(seriesId: number): Promise<string[]> {
     const r = await this.pg.query<{ account: string }>("select account from series_holders where series_id = $1 order by account", [seriesId]);
     return r.rows.map((x) => x.account);

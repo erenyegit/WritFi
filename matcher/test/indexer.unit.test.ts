@@ -50,6 +50,9 @@ function fakeDb() {
     async setMeta(k: string, v: unknown) {
       meta.set(k, v);
     },
+    async allHolders() {
+      return [];
+    },
   };
 }
 
@@ -290,6 +293,65 @@ test(
     assert.ok(reads.every((r) => r.kind === "live"), "no backfill read while behind");
     assert.equal(await ix.tick(), "backfill");
     assert.equal(reads.at(-1)!.kind, "backfill");
+    await db.close();
+  }),
+);
+
+test(
+  "I9 a restart loads who traded which series back into the engine, so balances read those series",
+  quiet(async () => {
+    const db = await Db.open(null);
+    await db.setMeta("indexer_cursor", "10");
+    await db.setMeta("holders_backfill", "done");
+    await db.addHolders([{ seriesId: 5, account: X }, { seriesId: 6, account: X }, { seriesId: 5, account: M }]);
+    const eng = fakeEngine();
+    const ix = new Indexer(eng as any, tradeChain(10n, []).chain as any, db, 1n);
+    await ix.init();
+    assert.deepEqual(eng.noted.sort(), [`5:${M}`, `5:${X}`, `6:${X}`].sort());
+    await db.close();
+  }),
+);
+
+test(
+  "I10 holders_complete is false while the backfill runs or the cursor is behind; an account already read is refreshed when the backfill finds its series, and a refused refresh is retried",
+  quiet(async () => {
+    const db = await Db.open(null);
+    await db.setMeta("indexer_cursor", "4000");
+    const { chain, state } = tradeChain(4_000n, [{ block: 100n, seriesId: 9, maker: M, taker: X }]);
+    let refuse = 1;
+    const refreshed: string[] = [];
+    const eng = {
+      ...fakeEngine(),
+      accounts: new Map([[X, {}]]), // X was read since the start, without series 9
+      tradedSeries: new Map<string, Set<number>>(),
+      noteTrade(id: number, ...a: string[]) {
+        for (const k of a) {
+          const key = k.toLowerCase();
+          if (!this.tradedSeries.has(key)) this.tradedSeries.set(key, new Set());
+          this.tradedSeries.get(key)!.add(id);
+        }
+      },
+      async refreshAccount(a: string) {
+        if (refuse-- > 0) throw limited();
+        refreshed.push(a);
+      },
+    };
+    const ix = new Indexer(eng as any, chain as any, db, 1n, { ...DEFAULT_PACE, rangeBlocks: 2_000n });
+    await ix.init();
+    assert.equal(ix.holdersComplete, false, "no head read yet");
+    assert.equal(await ix.tick(), "limited", "the backfill range is stored, the refresh is refused");
+    assert.deepEqual(await db.getMeta("holders_backfill"), { cursor: "2000", target: "4000" });
+    assert.deepEqual(await db.holdersOf(9), [M, X]);
+    assert.equal(ix.holdersComplete, false, "backfill not done");
+    assert.equal(await ix.tick(), "at_head", "the queued refresh is retried first, then the last range finishes the backfill");
+    assert.deepEqual(refreshed, [X], "only the account already read, once");
+    assert.equal(ix.holdersComplete, true, "backfill done and the cursor at the head");
+    state.head = 4_100n;
+    assert.equal(await ix.tick(), "at_head");
+    assert.equal(ix.holdersComplete, true);
+    state.head = 9_000n;
+    ix.head = 9_000n; // a head read that found the cursor behind
+    assert.equal(ix.holdersComplete, false, "behind the head is not complete");
     await db.close();
   }),
 );

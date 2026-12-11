@@ -231,6 +231,9 @@ describe("keeper settles holders whose fills are missing from the log", () => {
     assert.equal(bw.locked, 0n);
     const st = await s.rpc("dev/status");
     assert.equal(st.holders_backfill, "done");
+    assert.equal(st.holders_complete, true);
+    const ks = await until(() => s.rpc("dev/status"), (x: any) => Object.keys(x.keeper.settling).length === 0, 15_000);
+    assert.deepEqual(ks.keeper.settling, {}, "every finalized series done: nothing left, and the list was complete");
     assert.equal(st.fills, 0, "the log really had no fill for it");
   });
 });

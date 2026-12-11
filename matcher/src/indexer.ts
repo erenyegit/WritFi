@@ -83,6 +83,8 @@ export class Indexer {
   /** Holder backfill: last block read and the block it ends at; null once done. */
   backfill: { cursor: bigint; target: bigint } | null = null;
   private lastBackfillLogAt = 0;
+  /** Accounts whose cached balance missed a series the backfill found. */
+  private toRefresh = new Set<string>();
 
   private engine: Engine;
   private chain: Chain;
@@ -110,6 +112,15 @@ export class Indexer {
       await this.db.setMeta("holders_backfill", bf);
     }
     this.backfill = bf === "done" ? null : { cursor: BigInt(bf.cursor), target: BigInt(bf.target) };
+    // The engine's in-memory list of who traded which series was lost on every
+    // restart (only Trade events after the saved cursor refilled it); load it back,
+    // so an account's balance reads the series it holds.
+    for (const h of await this.db.allHolders()) this.engine.noteTrade(h.seriesId, h.account);
+  }
+
+  /** Whether every Trade up to the head is in `series_holders` (backfill done, cursor at the head). */
+  get holdersComplete(): boolean {
+    return this.backfill === null && this.head > 0n && this.cursor >= this.head;
   }
 
   /**
@@ -193,13 +204,23 @@ export class Indexer {
     const to = bf.target - bf.cursor > this.pace.rangeBlocks ? bf.cursor + this.pace.rangeBlocks : bf.target;
     const logs = await this.chain.client.getLogs({ address: this.chain.clearing, event: TRADE_EVENT, fromBlock: bf.cursor + 1n, toBlock: to } as any);
     const rows: { seriesId: number; account: string }[] = [];
+    const stale = new Set<string>();
     for (const log of logs as any[]) {
       const a = log.args ?? (decodeEventLog({ abi: clearingAbi, data: log.data, topics: log.topics }) as any).args;
       const seriesId = Number(a.seriesId);
+      for (const acct of [a.maker, a.taker] as string[]) {
+        const k = acct.toLowerCase();
+        // An account already read without this series has a balance that misses it.
+        if (this.engine.accounts?.has(k) && !this.engine.tradedSeries?.get(k)?.has(seriesId)) stale.add(k);
+      }
       this.engine.noteTrade(seriesId, a.maker, a.taker);
       rows.push({ seriesId, account: a.maker }, { seriesId, account: a.taker });
     }
     if (rows.length) await this.db.addHolders(rows);
+    // Only accounts already read are refreshed (few: those in use since the start);
+    // others read the full list when first asked. Queued, not done here: a replayed
+    // range would no longer see them as stale, so the queue survives a refused read.
+    for (const k of stale) this.toRefresh.add(k);
     if (to >= bf.target) {
       await this.db.setMeta("holders_backfill", "done");
       this.backfill = null;
@@ -208,10 +229,20 @@ export class Indexer {
       await this.db.setMeta("holders_backfill", { cursor: to.toString(), target: bf.target.toString() });
       this.backfill = { cursor: to, target: bf.target };
     }
+    await this.refreshQueued();
+  }
+
+  /** Refreshes queued accounts; one that fails stays queued for the next tick. */
+  private async refreshQueued() {
+    for (const k of [...this.toRefresh]) {
+      await this.engine.refreshAccount(k as Address);
+      this.toRefresh.delete(k);
+    }
   }
 
   /** Reads and applies the next range; throws what the RPC threw. */
   private async read(): Promise<TickResult> {
+    if (this.toRefresh.size) await this.refreshQueued();
     const head = await this.chain.client.getBlockNumber();
     this.head = head;
     if (head <= this.cursor) {
