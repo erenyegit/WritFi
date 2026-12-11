@@ -2348,6 +2348,11 @@ export default function Terminal() {
             <button className="btn link account-detail-toggle" onClick={()=>setShowAccountDetails(!showAccountDetails)} aria-expanded={showAccountDetails} data-testid="position-details">{showAccountDetails ? "Less detail" : "More detail"}</button>
           </div>
           <div className="scroll">
+            {tab === "positions" && account && balance?.pending_complete === false && (
+              <div className="dim" data-testid="positions-incomplete" style={{ padding: "8px 12px" }}>
+                The matcher is still reading past trades: a position on a settled series may be missing here for a few minutes.
+              </div>
+            )}
             {tab === "positions" && (
               <table className={`positions-table ${showAccountDetails ? "expanded" : ""} ${!account ? "no-account" : ""}`}>
                 <thead>
@@ -2560,8 +2565,17 @@ export default function Terminal() {
                 </div>
                 <div className="kv">
                   <span>Processing (settled series not yet credited)</span>
-                  <span className="num">{usd(Number(balance.pending_credit) + Number(balance.pending_release))}</span>
+                  <span className="num" data-testid="bal-processing">
+                    {usd(Number(balance.pending_credit) + Number(balance.pending_release))}
+                    {balance.pending_complete === false ? " · incomplete" : ""}
+                  </span>
                 </div>
+                {balance.pending_complete === false && (
+                  <div className="dim" data-testid="bal-incomplete" style={{ marginBottom: 6 }}>
+                    The matcher is still reading past trades, so a settled series may be missing from this figure. It is not a
+                    confirmed 0; check again in a few minutes.
+                  </div>
+                )}
                 <div className="kv">
                   <span>Clearing balance</span>
                   <span className="num">{usd(Number(balance.balance))}</span>
