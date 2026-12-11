@@ -159,3 +159,24 @@ test("a cell whose premium reaches the notional, or rounds to zero, is handled a
   assert.ok(tiny.call.smallest.qty > BTC(0.0002));
   assert.ok(tiny.call.smallest.usdc - notionalOf(USD(50_000), tiny.call.smallest.qty) > 0n);
 });
+
+test("the put reserve narrows only the call side's USDC room", () => {
+  // 2,000 USDC free, floor 250, reserve 1,200: puts see 1,750, calls 550.
+  const c = capacity({ ...base, usdcFree: USDC(2_000), btcFree: BTC(5), putReserveUsdc: USDC(1_200) });
+  assert.equal(c.roomUsdc, USDC(1_750));
+  assert.equal(c.callRoomUsdc, USDC(550));
+  const none = capacity({ ...base, usdcFree: USDC(2_000), btcFree: BTC(5) });
+  assert.equal(none.callRoomUsdc, none.roomUsdc);
+  // The call side takes less than without the reserve; the put side the same.
+  assert.ok(c.call.maxQtyEveryCell < none.call.maxQtyEveryCell);
+  assert.equal(c.put.maxQtyEveryCell, none.put.maxQtyEveryCell);
+});
+
+test("held quotes count once: the call room is free less floor, held and reserve", () => {
+  const c = capacity({ ...base, usdcFree: USDC(1_500), btcFree: BTC(5), heldUsdc: USDC(40), putReserveUsdc: USDC(1_200) });
+  assert.equal(c.roomUsdc, USDC(1_210));
+  assert.equal(c.callRoomUsdc, USDC(10)); // below the smallest call ticket (13.5 + premium)
+  assert.equal(c.call.state, "closed");
+  assert.equal(c.put.state, "open");
+  assert.equal(siteState(true, c), "limited");
+});

@@ -80,7 +80,10 @@ file out; runtime values come from the platform.
 - Capacity: `/api/health` also says what new positions can still open, in
   `checks.capacity` and a one-word `state`. The room is the maker's free
   balance less the floors (`BETA_FLOOR_USDC`, `BETA_FLOOR_BTC`) and the quotes
-  held in this process. A put needs its size in BTC and its premium in USDC; a
+  held in this process. With `EARN_PUT_RESERVE_USDC` set, calls must also
+  leave that much USDC above the floor for put premiums: the call side is
+  measured against `callRoomUsdc` (the room less the reserve), puts against the
+  whole room. A put needs its size in BTC and its premium in USDC; a
   covered call needs its notional plus its premium in USDC, priced as quotes
   are priced; the market's open-interest cap counts too, and nothing opens
   while the market is paused or the maker inactive. Each side is `open`

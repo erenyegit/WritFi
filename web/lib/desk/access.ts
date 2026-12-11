@@ -74,6 +74,12 @@ export function betaLimits() {
     /** The maker's free balances that beta quotes never dip into: room for the team and for assignment. */
     floorUsdc: BigInt(Math.round(num(process.env.BETA_FLOOR_USDC, 250, 0, 1e9) * 1e6)),
     floorBtc: BigInt(Math.round(num(process.env.BETA_FLOOR_BTC, 0.05, 0, 1e4) * 1e8)),
+    /**
+     * Free USDC above the floor kept for put premiums: a call quote must leave
+     * the floor plus this, a put only the floor. EARN_PUT_RESERVE_USDC, 0 by
+     * default (no reserve: both sides share the room above the floor).
+     */
+    putReserveUsdc: BigInt(Math.round(num(process.env.EARN_PUT_RESERVE_USDC, 0, 0, 1e9) * 1e6)),
   };
 }
 

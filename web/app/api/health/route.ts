@@ -108,6 +108,7 @@ export async function GET(req: NextRequest) {
         btcFree: book.value.maker.btcFree,
         floorUsdc: floors.floorUsdc,
         floorBtc: floors.floorBtc,
+        putReserveUsdc: floors.putReserveUsdc,
         heldUsdc: held.usdc,
         heldBtc: held.btc,
         minNotional: lim.minPositionNotional,
@@ -163,6 +164,9 @@ export async function GET(req: NextRequest) {
           roomUsdc: usdcText(cap.roomUsdc),
           roomBtc: btcText(cap.roomBtc),
           floors: { usdc: usdcText(floors.floorUsdc), btc: btcText(floors.floorBtc) },
+          // USDC above the floor kept for put premiums; calls use only callRoomUsdc.
+          putReserveUsdc: usdcText(floors.putReserveUsdc),
+          callRoomUsdc: usdcText(cap.callRoomUsdc),
           held: { usdc: usdcText(held.usdc), btc: btcText(held.btc) },
           put: sideJson(cap.put),
           call: sideJson(cap.call),

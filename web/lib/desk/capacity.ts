@@ -15,7 +15,8 @@
  *     in BTC and its premium in USDC; a covered call's notional plus its
  *     premium in USDC;
  *   - which must leave the free balances, less every quote still held, at or
- *     above the floors (admission.ts).
+ *     above the floors (admission.ts); a call must also leave the put reserve,
+ *     so the call side's USDC room is the room less the reserve.
  * New positions are refused outright while the market is paused or the maker
  * inactive.
  *
@@ -45,6 +46,8 @@ export interface CapacityInput {
   btcFree: bigint;
   floorUsdc: bigint;
   floorBtc: bigint;
+  /** USDC above the floor kept for put premiums: calls must leave it (admission.ts putReserveUsdc). */
+  putReserveUsdc?: bigint;
   /** What quotes held in this process may still take (admission.ts heldNeed). */
   heldUsdc: bigint;
   heldBtc: bigint;
@@ -82,6 +85,8 @@ export interface Capacity {
   state: "known" | "unknown";
   /** Free minus floor minus held; negative means the held quotes already reach below the floor. */
   roomUsdc: bigint;
+  /** What a call may use: roomUsdc less the put reserve; negative when the reserve is not there. */
+  callRoomUsdc: bigint;
   roomBtc: bigint;
   put: Side;
   call: Side;
@@ -199,18 +204,19 @@ const unknownSide: Side = { state: "unknown", cellsOpen: 0, cells: 0, unquotable
 /** The capacity, or "unknown" with the reason when an input is missing. */
 export function capacity(input: CapacityInput | { unknown: string }): Capacity {
   if ("unknown" in input) {
-    return { state: "unknown", roomUsdc: 0n, roomBtc: 0n, put: unknownSide, call: unknownSide, reason: input.unknown };
+    return { state: "unknown", roomUsdc: 0n, callRoomUsdc: 0n, roomBtc: 0n, put: unknownSide, call: unknownSide, reason: input.unknown };
   }
   const roomUsdc = input.usdcFree - input.floorUsdc - input.heldUsdc;
   const roomBtc = input.btcFree - input.floorBtc - input.heldBtc;
+  const callRoomUsdc = roomUsdc - (input.putReserveUsdc ?? 0n);
   const put = side(true, input.puts, input, roomBtc, roomUsdc);
-  const call = side(false, input.calls, input, roomBtc, roomUsdc);
+  const call = side(false, input.calls, input, roomBtc, callRoomUsdc);
   const notes = [
     input.halted,
     put.state === "unknown" && "no quotable put cell",
     call.state === "unknown" && "no quotable call cell",
   ].filter(Boolean);
-  return { state: "known", roomUsdc, roomBtc, put, call, ...(notes.length ? { reason: notes.join("; ") } : {}) };
+  return { state: "known", roomUsdc, callRoomUsdc, roomBtc, put, call, ...(notes.length ? { reason: notes.join("; ") } : {}) };
 }
 
 /**

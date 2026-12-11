@@ -187,14 +187,16 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
       usdc: makerNeed.usdc,
       deadline: Number(terms.quoteDeadline),
       notional: notionalUsdc(terms.strike, terms.qty),
+      isPut: terms.isPut,
     },
     view.value,
     // The floors keep room for the team and for assignment, for every held quote;
     // the wallet limit is the cohort's only. The public has none, by decision.
-    // The wallet cap is everyone's.
+    // The wallet cap is everyone's. Calls also leave the put reserve (EARN_PUT_RESERVE_USDC).
     {
       floorUsdc: limits.floorUsdc,
       floorBtc: limits.floorBtc,
+      putReserveUsdc: limits.putReserveUsdc,
       maxOpen: walletLimit ? limits.maxOpen : undefined,
       walletCapUsdc: cap,
     },

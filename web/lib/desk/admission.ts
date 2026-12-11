@@ -20,6 +20,12 @@
  * take: the collateral the maker reserves (BTC for a put, the USDC notional for
  * a call) and the USDC premium it pays out at once.
  *
+ * The put reserve (putReserveUsdc) splits the USDC room between the sides. A
+ * call ties up its whole notional in USDC, a put only its premium, so calls
+ * would take the room put premiums need. A call quote must leave the USDC floor
+ * plus the reserve free, after every held quote (both sides) and its own need;
+ * a put quote only the floor. Puts can use the reserve, calls cannot.
+ *
  * The wallet cap (walletCapUsdc) is a third check, on the writer's side: the
  * notional (strike x size) of the wallet's open positions plus the largest
  * notional of each of its live slots stays at or under the cap. The same slots
@@ -59,6 +65,12 @@ export interface Ask extends Need {
   deadline: number;
   /** The position's notional, USDC (1e6): strike x size, what the wallet cap counts. */
   notional: bigint;
+  /**
+   * The side. Only a put (true, with a BTC need) is spared the put reserve:
+   * anything else, a call or a side missing or at odds with the need, must
+   * leave it too.
+   */
+  isPut: boolean;
 }
 
 /** One chain read, everything at the same block. */
@@ -79,6 +91,12 @@ export interface Limits {
   /** Never quote the maker below these. */
   floorUsdc: bigint;
   floorBtc: bigint;
+  /**
+   * USDC (1e6) above floorUsdc that only puts may use: a call quote must leave
+   * floorUsdc + putReserveUsdc of the maker's free USDC, after everything held.
+   * Without it (or 0) both sides share the room above the floor.
+   */
+  putReserveUsdc?: bigint;
   /**
    * Open positions plus live slots one wallet may have: the cohort's limit.
    * Without it (the public) only the capacity is checked: a refresh of the same
@@ -325,7 +343,12 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   const before = pick?.need ?? { btc: 0n, usdc: 0n };
   const btcHeld = heldBtc - before.btc + max(before.btc, ask.btc);
   const usdcHeld = heldUsdc - before.usdc + max(before.usdc, ask.usdc);
-  if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < limits.floorUsdc) {
+  // Held quotes of both sides are in usdcHeld. Everything but a put must also
+  // leave the put reserve: a side that is missing, or says put without the BTC
+  // a put reserves, cannot skip it.
+  const sparedReserve = ask.isPut === true && ask.btc > 0n;
+  const usdcFloor = limits.floorUsdc + (sparedReserve ? 0n : (limits.putReserveUsdc ?? 0n));
+  if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < usdcFloor) {
     throw new AdmissionRefused(
       "The desk is at its capacity for this side right now. Try again in a few minutes, or try the other side.",
       "capacity",
