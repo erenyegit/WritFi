@@ -48,6 +48,11 @@ export interface Book {
 /** Every open ticket refreshes its quote every few seconds; one read serves them. */
 const CACHE_MS = 4_000;
 const cache = new Map<string, Book>();
+/**
+ * The read under way, if any. Without it every quote that arrived while the
+ * cached book was out of date sent a read of its own: 50 at once sent 50.
+ */
+const reading = new Map<string, Promise<Book>>();
 
 const at = { abi: coreAbi, address: deskConfig.coreAddress } as const;
 const clock = {
@@ -56,9 +61,17 @@ const clock = {
 } as const;
 
 export async function readBook(maker: `0x${string}` = deskConfig.makerAddress): Promise<Book> {
-  const hit = cache.get(maker.toLowerCase());
+  const key = maker.toLowerCase();
+  const hit = cache.get(key);
   if (hit && Date.now() - hit.readAt < CACHE_MS) return hit;
+  const under = reading.get(key);
+  if (under) return under;
+  const read = readFresh(maker).finally(() => reading.delete(key));
+  reading.set(key, read);
+  return read;
+}
 
+async function readFresh(maker: `0x${string}`): Promise<Book> {
   const [m, minTenor, maxTenor, minPos, maxPos, maxTotal, open, paused, blockTime] = await publicClient.multicall({
     allowFailure: false,
     contracts: [
