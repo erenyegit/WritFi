@@ -82,7 +82,8 @@ export async function GET(req: NextRequest) {
   // against the maker's room above the floors and the quotes held right now.
   // Unknown, not empty, when the book or the price cannot be read.
   const floors = betaLimits();
-  const held = heldNeed(deskConfig.makerAddress);
+  // Judged at the book's block, so a quote that landed after it still counts (admission.ts heldNeed).
+  const held = heldNeed(deskConfig.makerAddress, Date.now(), book.ok ? book.value.blockTime : undefined);
   const cap: Capacity = (() => {
     if (!book.ok) return capacity({ unknown: `maker book unreadable: ${book.error}` });
     if (!spot.ok) return capacity({ unknown: `no price: ${spot.error}` });

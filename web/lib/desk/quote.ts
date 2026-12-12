@@ -260,7 +260,8 @@ export async function buildSignedQuote(req: QuoteRequest, spot: number, book?: B
   const refusal = teamReserveRefusal(
     { isPut: priced.terms.isPut, ...priced.makerNeed },
     b.maker.usdcFree,
-    heldNeed(priced.terms.maker).usdc,
+    // Held quotes judged at the book's block, not now (admission.ts heldNeed).
+    heldNeed(priced.terms.maker, Date.now(), b.blockTime).usdc,
     betaLimits(),
   );
   if (refusal) throw new QuoteError(refusal);

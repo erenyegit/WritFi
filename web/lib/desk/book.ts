@@ -4,7 +4,10 @@
  * the contract then refused, after the writer had already paid gas.
  */
 
+import { parseAbi } from "viem";
+
 import { coreAbi } from "../abi";
+import { giwaSepolia } from "../chain";
 import { publicClient } from "./client";
 import { deskConfig } from "./config";
 
@@ -34,6 +37,12 @@ export interface Book {
   limits: MarketLimits;
   /** Unix ms. */
   readAt: number;
+  /**
+   * Chain time (unix s) of the block the book was read at, from the same
+   * multicall: held quotes are judged against the book at this block
+   * (admission.ts heldNeed).
+   */
+  blockTime: number;
 }
 
 /** Every open ticket refreshes its quote every few seconds; one read serves them. */
@@ -41,12 +50,16 @@ const CACHE_MS = 4_000;
 const cache = new Map<string, Book>();
 
 const at = { abi: coreAbi, address: deskConfig.coreAddress } as const;
+const clock = {
+  abi: parseAbi(["function getCurrentBlockTimestamp() view returns (uint256)"]),
+  address: giwaSepolia.contracts.multicall3.address,
+} as const;
 
 export async function readBook(maker: `0x${string}` = deskConfig.makerAddress): Promise<Book> {
   const hit = cache.get(maker.toLowerCase());
   if (hit && Date.now() - hit.readAt < CACHE_MS) return hit;
 
-  const [m, minTenor, maxTenor, minPos, maxPos, maxTotal, open, paused] = await publicClient.multicall({
+  const [m, minTenor, maxTenor, minPos, maxPos, maxTotal, open, paused, blockTime] = await publicClient.multicall({
     allowFailure: false,
     contracts: [
       { ...at, functionName: "makers", args: [maker] },
@@ -57,6 +70,7 @@ export async function readBook(maker: `0x${string}` = deskConfig.makerAddress): 
       { ...at, functionName: "maxTotalNotional" },
       { ...at, functionName: "totalOpenNotional" },
       { ...at, functionName: "paused" },
+      { ...clock, functionName: "getCurrentBlockTimestamp" },
     ],
   });
 
@@ -80,6 +94,7 @@ export async function readBook(maker: `0x${string}` = deskConfig.makerAddress): 
       paused,
     },
     readAt: Date.now(),
+    blockTime: Number(blockTime),
   };
   cache.set(maker.toLowerCase(), book);
   return book;
