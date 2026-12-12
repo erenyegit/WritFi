@@ -12,7 +12,7 @@ import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import { decodeFunctionData, encodeFunctionResult, multicall3Abi, toHex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeFunctionResult, multicall3Abi, toHex } from "viem";
 
 const app = new URL("../lib/", import.meta.url).href;
 registerHooks({
@@ -44,6 +44,8 @@ const count = { block: 0, call: 0 };
 let mode = "answer";
 
 function inner(data) {
+  // Multicall3's own clock, should the book read ask for its block time.
+  if (data.startsWith("0x0f28c97d")) return encodeAbiParameters([{ type: "uint256" }], [BigInt(T)]);
   const { functionName, args } = decodeFunctionData({ abi: coreAbi, data });
   const r = (result) => encodeFunctionResult({ abi: coreAbi, functionName, result });
   switch (functionName) {

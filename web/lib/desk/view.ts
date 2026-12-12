@@ -11,10 +11,12 @@
  * HEAD_MS, and the ids, the maker and the nonces are one multicall: two
  * requests per read, and one block read per HEAD_MS for every writer.
  *
- * Reads at an older block stay consistent: every value in a read is at the
- * same block, and a quote whose nonce was used after it is still counted as
- * held, not yet as a position, so it is counted once (admission.ts liveAt).
- * The gate's own cache (VIEW_CACHE_MS) already serves reads this old.
+ * A read can be up to HEAD_MS + VIEW_CACHE_MS old. What is checked about
+ * that, and only that: every value in one read is at one block, and admit
+ * judges held quotes at that block (admission.ts liveAt), so a quote whose
+ * nonce was used after it is counted as held and not yet as a position, i.e.
+ * once. Other effects of an older read (positions settled since, the room a
+ * wallet is shown) are not claimed here.
  */
 
 import type { ContractFunctionParameters } from "viem";
@@ -48,8 +50,9 @@ export function headBlock(nowMs = Date.now()) {
 }
 
 /**
- * Two tickets on one page ask at the same moment, and one read serves both. A
- * cached read is only older, which leaves more counted as held, never less.
+ * Two tickets on one page ask at the same moment, and one read serves both.
+ * A cached read is older; for held quotes that is covered as above (liveAt
+ * judges them at the read's block), not in general.
  */
 const VIEW_CACHE_MS = 3_000;
 const viewCache = new Map<string, { at: number; value: Promise<View> }>();
