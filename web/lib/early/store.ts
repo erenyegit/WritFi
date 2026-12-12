@@ -17,7 +17,7 @@ import {
   entryOf,
   setContest,
 } from "./contest";
-import { getDb, type Query } from "./db";
+import { getDb, type Db, type Query } from "./db";
 import { EarlyError } from "./errors";
 import { postIdFromSetting } from "./postLink";
 import {
@@ -34,10 +34,23 @@ import {
   type QuestId,
 } from "./quests";
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
+import { xTokenKey } from "./session";
 import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
-import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
+import {
+  exchangeCode,
+  likedBy,
+  readAccountId,
+  readProfile,
+  refreshXTokens,
+  revokeToken,
+  safeMessage,
+  xConnectReady,
+  XTokenRejected,
+  type LikeRead,
+  type XProfile,
+} from "./xoauth";
 import {
   postCheckReady,
   postedAt,
@@ -48,6 +61,7 @@ import {
   repostedBy,
   type ReplyFound,
 } from "./xpost";
+import { dropXTokens, keepXTokens, xAccessFor } from "./xtokens";
 
 /** The testnet step is listed but stays closed until the desk's maker is funded. */
 export const testnetQuestOpen = () => process.env.EARLY_TESTNET_QUEST === "on";
@@ -476,54 +490,94 @@ async function confirmRepost(address: string) {
   await db.tx((q) => award(q, address, "repost_x", `@${me.x_handle}`));
 }
 
-/** How a like check came out; the page shows it from ?x=. */
-export type LikeOutcome = "liked" | "notliked" | "likeother" | "likenox" | "likelimit" | "likefailed";
+/**
+ * "needx": the wallet has no kept X sign-in to read with (or X no longer takes
+ * it). Never shown on the page: the connect route sends the person to Sign in
+ * with X instead, and the check runs when X sends them back.
+ */
+export type NeedsSignIn = "needx";
 
-/** A like read from X, or why there is none: the day's checks are spent, or X did not answer. */
-type LikeCheck = LikeRead | "limit" | "failed";
+/** How a like check came out; the page shows it from ?x=. */
+export type LikeOutcome = "liked" | "notliked" | "likeother" | "likenox" | "likelimit" | "likefailed" | NeedsSignIn;
+
+/**
+ * Where a like check reads from: the wallet's kept X sign-in ("kept"), or a
+ * fresh Sign in with X, X's code back at the callback, which is then kept.
+ */
+export type LikeSource = "kept" | { code: string; verifier: string; redirect: string };
+
+/** A like read from X, or why there is none: the day's checks are spent, X did not answer, or X must be signed in to. */
+type LikeCheck = LikeRead | "limit" | "failed" | NeedsSignIn;
 
 const LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, LikeOutcome> = {
   no: "notliked",
   other: "likeother",
   limit: "likelimit",
   failed: "likefailed",
+  needx: "needx",
 };
 
-/** One like read on X, as one of the day's checks; a try X did not answer is given back. */
-async function checkLike(
-  query: Query,
-  address: string,
-  xId: string,
-  postId: string,
-  code: string,
-  verifier: string,
-  redirect: string,
-): Promise<LikeCheck> {
+/**
+ * One like read on X, as one of the day's checks; a try X did not answer is
+ * given back. With the kept sign-in nothing leaves the page; without one
+ * ("needx") no check is spent. A fresh sign-in must be the linked account's,
+ * and is then kept for the next checks.
+ */
+async function checkLike(db: Db, address: string, xId: string, postId: string, source: LikeSource): Promise<LikeCheck> {
+  const key = xTokenKey();
+  let token: string | null = null;
+  if (source === "kept") {
+    try {
+      token = await xAccessFor(db.tx, key, address, xId, refreshXTokens);
+    } catch (err) {
+      console.error("[early] refreshing the kept X sign-in failed:", safeMessage(err));
+      return "failed";
+    }
+    if (!token) return "needx";
+  }
   try {
-    await spendXCheck(query, address);
+    await spendXCheck(db.query, address);
   } catch (err) {
     if (err instanceof EarlyError) return "limit";
     throw err;
   }
   try {
-    return await likeFromCode(code, verifier, redirect, xId, postId);
+    if (source !== "kept") {
+      const fresh = await exchangeCode(source.code, source.verifier, source.redirect);
+      let who: string;
+      try {
+        who = await readAccountId(fresh.access);
+      } catch (err) {
+        await revokeToken(fresh.access);
+        throw err;
+      }
+      if (who !== xId) {
+        await revokeToken(fresh.access);
+        return "other";
+      }
+      await keepXTokens(db.query, key, address, xId, fresh);
+      token = fresh.access;
+    }
+    return (await likedBy(token as string, xId, postId)) ? "yes" : "no";
   } catch (err) {
-    console.error("[early] like check failed:", err instanceof Error ? err.message : err);
-    await refundXCheck(query, address);
+    await refundXCheck(db.query, address);
+    if (source === "kept" && err instanceof XTokenRejected) {
+      await dropXTokens(db.query, address);
+      return "needx";
+    }
+    console.error("[early] like check failed:", safeMessage(err));
     return "failed";
   }
 }
 
 /**
  * X keeps likes private and its list of who liked a post stops at 100 people,
- * so the like is read from the person's own side: one more Sign in with X, on
- * the account linked to the wallet, allowed to read that account's likes.
+ * so the like is read from the person's own side, with the X sign-in kept for
+ * the wallet's linked account (or a fresh one when none is kept).
  */
 export async function confirmLike(
   wallet: string,
-  code: string,
-  verifier: string,
-  redirect: string,
+  source: LikeSource,
 ): Promise<LikeOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
@@ -534,7 +588,7 @@ export async function confirmLike(
   );
   if (!me?.x_id) return "likenox";
 
-  const read = await checkLike(db.query, address, me.x_id, X_POST_ID, code, verifier, redirect);
+  const read = await checkLike(db, address, me.x_id, X_POST_ID, source);
   if (read !== "yes") return LIKE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "like_x", `@${me.x_handle ?? ""}`));
   return "liked";
@@ -582,13 +636,15 @@ export type ArticleOutcome =
   | "articlewrong"
   | "likeother"
   | "likelimit"
-  | "likefailed";
+  | "likefailed"
+  | NeedsSignIn;
 
 const ARTICLE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ArticleOutcome> = {
   no: "articlenolike",
   other: "likeother",
   limit: "likelimit",
   failed: "likefailed",
+  needx: "needx",
 };
 
 /**
@@ -600,9 +656,7 @@ const ARTICLE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ArticleOutcome> = {
 export async function confirmArticle(
   wallet: string,
   answer: unknown,
-  code: string,
-  verifier: string,
-  redirect: string,
+  source: LikeSource,
 ): Promise<ArticleOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
@@ -615,7 +669,7 @@ export async function confirmArticle(
   if (!me.article_opened_at) return "articleopen";
   if (!articleAnswerRight(answer)) return "articlewrong";
 
-  const read = await checkLike(db.query, address, me.x_id, ARTICLE_POST_ID, code, verifier, redirect);
+  const read = await checkLike(db, address, me.x_id, ARTICLE_POST_ID, source);
   if (read !== "yes") return ARTICLE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "read_options_rewritten", `@${me.x_handle ?? ""}`));
   return "articledone";
@@ -635,13 +689,15 @@ export type AnnouncementOutcome =
   | "likenox"
   | "likeother"
   | "likelimit"
-  | "likefailed";
+  | "likefailed"
+  | NeedsSignIn;
 
 const ANNOUNCE_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, AnnouncementOutcome> = {
   no: "announcenolike",
   other: "likeother",
   limit: "likelimit",
   failed: "likefailed",
+  needx: "needx",
 };
 
 /** Each announcement step's post on X (null while it is not set), and the outcome that says the step is done. */
@@ -664,9 +720,7 @@ const ANNOUNCEMENTS: Record<AnnouncementId, { post: () => string | null; done: A
 export async function confirmAnnouncement(
   wallet: string,
   step: AnnouncementId,
-  code: string,
-  verifier: string,
-  redirect: string,
+  source: LikeSource,
 ): Promise<AnnouncementOutcome> {
   const { post, done } = ANNOUNCEMENTS[step];
   const address = wallet.toLowerCase();
@@ -680,7 +734,7 @@ export async function confirmAnnouncement(
   );
   if (!me?.x_id || !me.x_handle) return "likenox";
 
-  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  const read = await checkLike(db, address, me.x_id, postId, source);
   if (read !== "yes") return ANNOUNCE_LIKE_OUTCOMES[read];
   let reposted: boolean;
   let replied: ReplyFound;
@@ -690,7 +744,7 @@ export async function confirmAnnouncement(
       repliedBy(me.x_handle, me.x_id, postId),
     ]);
   } catch (err) {
-    console.error("[early] announcement check failed:", err instanceof Error ? err.message : err);
+    console.error("[early] announcement check failed:", safeMessage(err));
     await refundXCheck(db.query, address);
     return "announcefailed";
   }
@@ -715,13 +769,15 @@ export type ReplyOutcome =
   | "likenox"
   | "likeother"
   | "likelimit"
-  | "likefailed";
+  | "likefailed"
+  | NeedsSignIn;
 
 const REPLY_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ReplyOutcome> = {
   no: "replynolike",
   other: "likeother",
   limit: "likelimit",
   failed: "likefailed",
+  needx: "needx",
 };
 
 /**
@@ -738,9 +794,7 @@ const REPLY_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, ReplyOutcome> = {
 export async function confirmFridayReply(
   wallet: string,
   replyId: string,
-  code: string,
-  verifier: string,
-  redirect: string,
+  source: LikeSource,
 ): Promise<ReplyOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
@@ -754,13 +808,13 @@ export async function confirmFridayReply(
   if (!me?.x_id) return "likenox";
   if (await replyClaimedElsewhere(db.query, replyId, address)) return "replytaken";
 
-  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  const read = await checkLike(db, address, me.x_id, postId, source);
   if (read !== "yes") return REPLY_LIKE_OUTCOMES[read];
   let verdict;
   try {
     verdict = judgeReply(await replyFacts(replyId), me.x_id, postId);
   } catch (err) {
-    console.error("[early] reply check failed:", err instanceof Error ? err.message : err);
+    console.error("[early] reply check failed:", safeMessage(err));
     await refundXCheck(db.query, address);
     return "replyfailed";
   }
@@ -853,6 +907,27 @@ async function confirmFollow(address: string) {
  * the link is fixed. Linking decides the referral (Bring the Signal) and checks
  * the follow at once. Returns how the referral went, for the page.
  */
+/**
+ * Sign in with X without a step: links the account X confirms to the wallet
+ * (linkX) and keeps the sign-in, so the steps that read likes need no further
+ * trip to X. A sign-in that links nothing is handed straight back to X.
+ */
+export async function linkXFromCode(wallet: string, code: string, verifier: string, redirect: string) {
+  const address = wallet.toLowerCase();
+  const fresh = await exchangeCode(code, verifier, redirect);
+  let kept = false;
+  try {
+    const profile = await readProfile(fresh.access);
+    const referral = await linkX(address, profile);
+    const db = await getDb();
+    await keepXTokens(db.query, xTokenKey(), address, profile.id, fresh);
+    kept = true;
+    return referral;
+  } finally {
+    if (!kept) await revokeToken(fresh.access);
+  }
+}
+
 export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | "too_new" | null> {
   const address = wallet.toLowerCase();
   const db = await getDb();

@@ -2,16 +2,19 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { isAnnouncementId } from "@/lib/early/quests";
-import { publicOrigin, rememberXAuth, sessionAddress } from "@/lib/early/session";
+import { publicOrigin, rememberXAuth, sessionAddress, startedHere } from "@/lib/early/session";
 import { replyIdFrom } from "@/lib/early/replyQuest";
 import { articleAnswerRight, finalWavePostId, fridayPostId } from "@/lib/early/store";
-import { authorizeUrl, newState, newVerifier, redirectUri, xConnectReady } from "@/lib/early/xoauth";
+import { runXCheck } from "@/lib/early/xcheck";
+import { authorizeUrl, newState, newVerifier, redirectUri, safeMessage, xConnectReady } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
 
 /**
  * Starts Sign in with X for the signed-in wallet: remembers who asked, then
- * sends the browser to X. X sends it back to /api/early/x/callback. With
+ * sends the browser to X. X sends it back to /api/early/x/callback. A step
+ * check first tries the wallet's kept X sign-in (xtokens.ts) and, when it can
+ * be used, answers right here without a trip to X. With
  * ?check=like it checks the like step instead of linking an account, with
  * ?check=article&answer= the article step, whose answer goes along with it, and
  * with ?check=announce&step= an announcement step (its like here, its repost
@@ -43,9 +46,23 @@ export async function GET(req: NextRequest) {
   if (check === "reply" && !fridayPostId()) return back("off");
   if (check === "reply" && !reply) return back("replybad");
 
+  // An X account is linked once: its kept sign-in serves every check after that.
+  // Only for a start from this site's own page (startedHere): a link followed
+  // from another site goes through X's sign-in page, as before, so nobody can
+  // run checks on someone's X sign-in and the app's X credit from elsewhere.
+  if (check && startedHere(req, origin)) {
+    try {
+      const outcome = await runXCheck({ address, check, answer, step, reply: reply ?? undefined }, "kept");
+      if (outcome !== "needx") return back(outcome);
+    } catch (err) {
+      console.error("[early] check with the kept X sign-in failed:", safeMessage(err));
+      return back("failed");
+    }
+  }
+
   const state = newState();
   const verifier = newVerifier();
-  const res = NextResponse.redirect(authorizeUrl(state, verifier, redirectUri(origin), check), 303);
+  const res = NextResponse.redirect(authorizeUrl(state, verifier, redirectUri(origin)), 303);
   rememberXAuth(res, { state, verifier, address, check, answer, step, reply: reply ?? undefined });
   return res;
 }
