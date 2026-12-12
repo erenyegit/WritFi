@@ -155,6 +155,25 @@ test("budget 3 a minute: the metered endpoint answers 3 reads, then none until t
   assert.equal(pool.stats().meteredPerMin, 3);
 });
 
+test("the budget counts every metered attempt, failed ones too", async () => {
+  // restMs 0: only the budget stops the metered endpoint here, not a rest.
+  const { read, calls, clock } = setup(["rate-limited", "rate-limited", "rate-limited"], { meteredPerMin: 3, restMs: 0 });
+  for (let i = 0; i < 5; i++) await failed(read());
+  assert.equal(calls()[2], 3, "three refused attempts spend the three requests");
+  keyed.mode = "behind";
+  clock.t += 20_000;
+  await failed(read());
+  await failed(read());
+  assert.equal(calls()[2], 4, "an answer from behind the head spends one too");
+});
+
+test("reads at the same moment cannot overspend the budget", async () => {
+  const { read, calls } = setup(["rate-limited", "rate-limited", "answer"], { meteredPerMin: 3, restMs: 0 });
+  const results = await Promise.allSettled(Array.from({ length: 10 }, () => read()));
+  assert.equal(calls()[2], 3);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 3);
+});
+
 test("with the free endpoints answering, the metered one is never used", async () => {
   const { read, calls } = setup(["answer", "answer", "answer"], { meteredPerMin: 100 });
   for (let i = 0; i < 5; i++) await read();

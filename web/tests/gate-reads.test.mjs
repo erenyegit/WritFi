@@ -153,7 +153,18 @@ test("one read: the block, then one multicall for ids, maker and nonces, then th
 test("400 writers at once: one block read and two calls each", async () => {
   await nextHead();
   const views = Array.from({ length: 400 }, (_, i) => () => viewFor(writer(100 + i)));
-  assert.deepEqual(await counted(() => Promise.all(views.map((v) => v()))), { block: 1, call: 800 });
+  let got;
+  assert.deepEqual(await counted(async () => (got = await Promise.all(views.map((v) => v())))), { block: 1, call: 800 });
+  // One block for all, but each writer's own positions: ids base..base+9 with
+  // base = 1000 x the writer's suffix, open when divisible by 3.
+  got.forEach((view, i) => {
+    const base = (100 + i) * 1000;
+    const open = Array.from({ length: PER_WRITER }, (_, k) => base + k).filter((id) => id % OPEN_EVERY === 0).length;
+    assert.equal(view.at, T);
+    assert.equal(view.writerOpen, open, `writer ${100 + i}`);
+    assert.equal(view.writerOpenNotional, BigInt(open) * 50_000_000n);
+  });
+  assert.ok(new Set(got.map((v) => v.writerOpen)).size > 1, "the writers differ, so a mix-up would show");
 });
 
 test("a writer with held quotes: their used nonces come back in the same multicall, in order", async () => {
