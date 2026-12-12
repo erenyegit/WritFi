@@ -20,6 +20,15 @@
  * take: the collateral the maker reserves (BTC for a put, the USDC notional for
  * a call) and the USDC premium it pays out at once.
  *
+ * The put reserve (putReserveUsdc) splits the USDC room between the sides. A
+ * call ties up its whole notional in USDC, a put only its premium, so calls
+ * would take the room put premiums need. A call quote must leave the USDC floor
+ * plus the reserve free, after every held quote (both sides) and its own need;
+ * a put quote only the floor. Puts can use the reserve, calls cannot. The
+ * team's calls are held here too while a reserve is set (access.ts
+ * teamCallHeld), so live team and public quotes add up in one pool; the team's
+ * puts are not held.
+ *
  * The wallet cap (walletCapUsdc) is a third check, on the writer's side: the
  * notional (strike x size) of the wallet's open positions plus the largest
  * notional of each of its live slots stays at or under the cap. The same slots
@@ -59,6 +68,12 @@ export interface Ask extends Need {
   deadline: number;
   /** The position's notional, USDC (1e6): strike x size, what the wallet cap counts. */
   notional: bigint;
+  /**
+   * The side. Only a put (true, with a BTC need) is spared the put reserve:
+   * anything else, a call or a side missing or at odds with the need, must
+   * leave it too.
+   */
+  isPut: boolean;
 }
 
 /** One chain read, everything at the same block. */
@@ -79,6 +94,12 @@ export interface Limits {
   /** Never quote the maker below these. */
   floorUsdc: bigint;
   floorBtc: bigint;
+  /**
+   * USDC (1e6) above floorUsdc that only puts may use: a call quote must leave
+   * floorUsdc + putReserveUsdc of the maker's free USDC, after everything held.
+   * Without it (or 0) both sides share the room above the floor.
+   */
+  putReserveUsdc?: bigint;
   /**
    * Open positions plus live slots one wallet may have: the cohort's limit.
    * Without it (the public) only the capacity is checked: a refresh of the same
@@ -325,7 +346,9 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   const before = pick?.need ?? { btc: 0n, usdc: 0n };
   const btcHeld = heldBtc - before.btc + max(before.btc, ask.btc);
   const usdcHeld = heldUsdc - before.usdc + max(before.usdc, ask.usdc);
-  if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < limits.floorUsdc) {
+  // Held quotes of both sides are in usdcHeld; everything but a put must also leave the put reserve.
+  const usdcFloor = limits.floorUsdc + reserveFor(ask, limits.putReserveUsdc);
+  if (view.makerBtcFree - btcHeld < limits.floorBtc || view.makerUsdcFree - usdcHeld < usdcFloor) {
     throw new AdmissionRefused(
       "The desk is at its capacity for this side right now. Try again in a few minutes, or try the other side.",
       "capacity",
@@ -401,6 +424,37 @@ export function outstanding(nowMs = Date.now()) {
     if (n && s.usedAt === undefined) live += 1;
   }
   return { slots: live, quotes };
+}
+
+/**
+ * The put reserve a quote must leave, on top of any floor: none for a put, the
+ * whole reserve for anything else. Only a real put (isPut true, with the BTC a
+ * put reserves) is spared: a side that is missing, not a boolean, or says put
+ * without a BTC need is held to the call's rule.
+ */
+export function reserveFor(ask: { isPut?: unknown; btc: bigint }, putReserveUsdc: bigint | undefined): bigint {
+  return ask.isPut === true && ask.btc > 0n ? 0n : (putReserveUsdc ?? 0n);
+}
+
+/**
+ * Why the team's quote, which is not held and skips the floors, may not be
+ * signed: a call (anything but a real put, as reserveFor) whose need would take
+ * the maker's free USDC, after every held quote of both sides, below the floor
+ * plus the put reserve. The reserve sits above the floor, so a call that dipped
+ * into the floor would leave puts less than the whole reserve. With no reserve
+ * (0) nothing is refused: the team's other privileges, the floors for its puts
+ * and BTC, no wallet cap or limit, no hold, stay as they were. Null when it may.
+ */
+export function teamReserveRefusal(
+  ask: { isPut?: unknown; btc: bigint; usdc: bigint },
+  usdcFree: bigint,
+  heldUsdc: bigint,
+  limits: { floorUsdc: bigint; putReserveUsdc?: bigint },
+): string | null {
+  const reserve = reserveFor(ask, limits.putReserveUsdc);
+  if (reserve === 0n) return null;
+  if (usdcFree - heldUsdc - ask.usdc >= limits.floorUsdc + reserve) return null;
+  return "The maker is keeping its remaining USDC for put premiums right now. Try a smaller call, or a put.";
 }
 
 /**

@@ -26,7 +26,7 @@ import { NextResponse } from "next/server";
 
 import { coreAbi, PositionState } from "../abi";
 import { sessionAddress } from "../early/session";
-import { AccessRefused, betaLimits, resolveTier, walletCapUsdc } from "./access";
+import { AccessRefused, betaLimits, holdLimits, resolveTier, teamCallHeld, walletCapUsdc, type Tier } from "./access";
 import { AdmissionRefused, admit, noncesOf, release, StaleView, walletStanding, type View } from "./admission";
 import { publicClient } from "./client";
 import { deskConfig } from "./config";
@@ -79,12 +79,12 @@ const core = { abi: coreAbi, address: deskConfig.coreAddress } as const;
 const VIEW_CACHE_MS = 3_000;
 const viewCache = new Map<string, { at: number; value: Promise<View> }>();
 
-function viewFor(writer: `0x${string}`) {
-  const key = writer;
+function viewFor(writer: `0x${string}`, withPositions = true) {
+  const key = `${writer}|${withPositions}`;
   const hit = viewCache.get(key);
   if (hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
   if (viewCache.size > 5_000) viewCache.clear();
-  const value = readView(writer);
+  const value = readView(writer, withPositions);
   viewCache.set(key, { at: Date.now(), value });
   value.catch(() => {
     if (viewCache.get(key)?.value === value) viewCache.delete(key);
@@ -97,9 +97,10 @@ function viewFor(writer: `0x${string}`) {
  * book, which of the writer's slot nonces are used, and the writer's open
  * positions, their count (the cohort's wallet limit) and their notional (the
  * wallet cap, everyone's). Every one of the writer's positions is read, settled
- * ones included, so a wallet with many costs more to quote.
+ * ones included, so a wallet with many costs more to quote. A team call has no
+ * wallet limit or cap, so its read (withPositions false) skips the positions.
  */
-async function readView(writer: `0x${string}`): Promise<View> {
+async function readView(writer: `0x${string}`, withPositions = true): Promise<View> {
   const slots = noncesOf(writer);
   try {
     const block = await publicClient.getBlock();
@@ -125,7 +126,7 @@ async function readView(writer: `0x${string}`): Promise<View> {
           })
         : Promise.resolve([] as boolean[]),
     ]);
-    const positions = ids.length
+    const positions = withPositions && ids.length
       ? await publicClient.multicall({
           allowFailure: false,
           blockNumber,
@@ -146,21 +147,22 @@ async function readView(writer: `0x${string}`): Promise<View> {
   }
 }
 
-/** A held quote, with where its question stands against the wallet cap (USDC, whole units). */
-export type HeldQuote = SignedQuote & { wallet: { capUsdc: number; roomUsdc: number } };
+/** A held quote, with where its question stands against the wallet cap (USDC, whole units); a team call has none. */
+export type HeldQuote = SignedQuote & { wallet?: { capUsdc: number; roomUsdc: number } };
 
 const usdcNumber = (v: bigint) => Number(v) / 1e6;
 
 /**
- * A held quote, the cohort's or the public's: priced first, so the hold carries
- * the real premium; checked against the maker's capacity, the wallet cap (and,
- * for the cohort, the wallet's limit) and held in one step; then signed with
- * the nonce the check picked.
+ * A held quote, the cohort's, the public's, or a team call while a put reserve
+ * is set: priced first, so the hold carries the real premium; checked against
+ * the maker's capacity, the wallet cap (and, for the cohort, the wallet's
+ * limit) and held in one step (access.ts holdLimits); then signed with the
+ * nonce the check picked.
  */
-async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public"): Promise<HeldQuote> {
+async function heldQuote(q: QuoteRequest, spot: number, tier: Tier): Promise<HeldQuote> {
   const writer = q.writer.toLowerCase() as `0x${string}`;
-  const walletLimit = tier === "cohort";
-  const [view, priced] = await Promise.allSettled([viewFor(writer), priceQuote(q, spot, undefined, tier)]);
+  const team = tier === "team";
+  const [view, priced] = await Promise.allSettled([viewFor(writer, !team), priceQuote(q, spot, undefined, tier)]);
   // A quote the maker would refuse anyway says why: that is the writer's next
   // step. Otherwise an unreadable chain is the reason, whatever else failed with it.
   if (priced.status === "rejected" && priced.reason instanceof QuoteError) throw priced.reason;
@@ -176,8 +178,7 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
   }
 
   const { terms, makerNeed } = priced.value;
-  const limits = betaLimits();
-  const cap = walletCapUsdc();
+  const limits = holdLimits(tier);
   const admitted = admit(
     {
       writer,
@@ -187,22 +188,21 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
       usdc: makerNeed.usdc,
       deadline: Number(terms.quoteDeadline),
       notional: notionalUsdc(terms.strike, terms.qty),
+      isPut: terms.isPut,
     },
     view.value,
     // The floors keep room for the team and for assignment, for every held quote;
     // the wallet limit is the cohort's only. The public has none, by decision.
-    // The wallet cap is everyone's.
-    {
-      floorUsdc: limits.floorUsdc,
-      floorBtc: limits.floorBtc,
-      maxOpen: walletLimit ? limits.maxOpen : undefined,
-      walletCapUsdc: cap,
-    },
+    // The wallet cap is the cohort's and the public's. Calls also leave the put
+    // reserve (EARN_PUT_RESERVE_USDC), the team's included.
+    limits,
     Date.now(),
     randomNonce,
   );
   try {
     const signed = await signQuote(priced.value, admitted.nonce);
+    if (team) return signed;
+    const cap = walletCapUsdc();
     return { ...signed, wallet: { capUsdc: usdcNumber(cap), roomUsdc: usdcNumber(admitted.walletRoomUsdc ?? 0n) } };
   } catch (err) {
     release(admitted.id);
@@ -214,7 +214,11 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: "cohort" | "public
  * The answer to a quote request on either route: refused; for the cohort and
  * the public, a quote held against this desk's maker's capacity (the cohort's
  * within its wallet limit too); for the team, this desk's quote, or on the RFQ
- * the best of every maker's.
+ * the best of every maker's. The team's puts are not held and skip the floors.
+ * While a put reserve is set the team's calls are held like the public's, in
+ * the same pool, and leave the floor plus the reserve (access.ts teamCallHeld),
+ * so several live team calls cannot add up into the reserve; on the RFQ that
+ * held quote is this desk's bid.
  */
 export async function quoteFor(
   req: NextRequest,
@@ -228,7 +232,9 @@ export async function quoteFor(
     const signed = await heldQuote(q, spot, tier);
     return via === "rfq" ? { ...signed, competingBids: 1, makersAsked: 1 } : signed;
   }
-  return via === "rfq" ? requestForQuote(q, spot, tier) : buildSignedQuote(q, spot, undefined, tier);
+  const own = teamCallHeld(q.isPut) ? () => heldQuote(q, spot, "team") : undefined;
+  if (via === "rfq") return requestForQuote(q, spot, tier, own);
+  return own ? own() : buildSignedQuote(q, spot, undefined, tier);
 }
 
 const noStore = { "Cache-Control": "no-store" };

@@ -20,7 +20,6 @@ import {
   assertListed,
   buildSignedQuote,
   notionalUsdc,
-  QuoteError,
   quoteDomain,
   quoteTypes,
   type QuoteRequest,
@@ -117,7 +116,13 @@ async function checkExternal(bid: SignedQuote, req: QuoteRequest) {
  * bid survives, the in-house maker's reason is surfaced, because it is the one
  * that explains what the writer can change (size, strike, expiry).
  */
-export async function requestForQuote(req: QuoteRequest, spot: number, tier: Tier = "public"): Promise<RfqResult> {
+export async function requestForQuote(
+  req: QuoteRequest,
+  spot: number,
+  tier: Tier = "public",
+  /** This desk's own bid, when the gate holds it (a team call while a put reserve is set). */
+  ownBid?: () => Promise<SignedQuote>,
+): Promise<RfqResult> {
   // The beta cohort is quoted by this desk's maker alone, through gate.ts: its
   // limits rest on that maker's nonces and book, which an outside bid is not in.
   if (tier === "cohort") throw new Error("a beta cohort quote goes through the gate, not the RFQ");
@@ -125,7 +130,7 @@ export async function requestForQuote(req: QuoteRequest, spot: number, tier: Tie
   // The route has already decided the tier.
   assertListed(req, spot, Math.floor(Date.now() / 1000), tier);
   const results = await Promise.allSettled([
-    buildSignedQuote(req, spot, undefined, tier),
+    ownBid ? ownBid() : buildSignedQuote(req, spot, undefined, tier),
     ...externalMakers.map((url) => askExternal(url, req)),
   ]);
 
@@ -136,7 +141,8 @@ export async function requestForQuote(req: QuoteRequest, spot: number, tier: Tie
   if (bids.length === 0) {
     const own = results[0];
     if (own.status === "rejected") {
-      if (own.reason instanceof QuoteError) throw own.reason;
+      // The desk's own reason, as is: a QuoteError, or the gate's refusal of a held bid.
+      if (own.reason instanceof Error) throw own.reason;
       throw new Error(own.reason instanceof Error ? own.reason.message : "no maker quoted this");
     }
     throw new Error("no maker quoted this");

@@ -13,6 +13,8 @@ import {
   noncesOf,
   outstanding,
   release,
+  reserveFor,
+  teamReserveRefusal,
   walletStanding,
 } from "../lib/desk/admission.ts";
 
@@ -376,4 +378,90 @@ test("wallet cap: walletStanding gives the room a new question finds, held quote
   // Past every deadline the room is the cap less the open notional.
   const s3 = walletStanding(w, rich({ at: T + 21, writerOpenNotional: USDC(300) }), USDC(2000), NOW + 21_000);
   assert.equal(s3.roomUsdc, USDC(1700));
+});
+
+// The put reserve: 1,200 USDC above the 250 floor that only puts may use.
+const sided = (ask, isPut) => ({ ...ask, isPut });
+const reserve = (over = {}) => limits({ maxOpen: undefined, putReserveUsdc: USDC(1_200), ...over });
+
+test("with a put reserve, a call must leave the floor plus the reserve; a put only the floor", () => {
+  // 2,000 free: a call may take 2,000 - 250 - 1,200 = 550, a put's premium up to 1,750.
+  const v = view({ makerUsdcFree: USDC(2_000) });
+  assert.throws(() => go(sided(call(W("a"), "c600", 590, 10), false), v, reserve()), refused("capacity"));
+  go(sided(call(W("b"), "c550", 540, 10), false), v, reserve()); // exactly 1,450 left
+  _resetHolds();
+  go(sided(put(W("c"), "p", 0.0003, 1_750), true), v, reserve()); // exactly 250 left
+  _resetHolds();
+  assert.throws(() => go(sided(put(W("d"), "p", 0.0003, 1_751), true), v, reserve()), refused("capacity"));
+});
+
+test("held quotes of both sides count against the call's room, once each", () => {
+  const v = view({ makerUsdcFree: USDC(2_000) });
+  // A put quote still able to land holds its 100 USDC premium: the call's room is 450.
+  go(sided(put(W("a"), "p", 0.0003, 100), true), v, reserve());
+  assert.throws(() => go(sided(call(W("b"), "c", 451, 0), false), v, reserve()), refused("capacity"));
+  go(sided(call(W("b"), "c", 450, 0), false), v, reserve());
+  // The call's own refresh stays on its slot and is counted once, not added again.
+  go(sided(call(W("b"), "c", 450, 0, T + 25), false), v, reserve());
+  // Now 2,000 - 100 - 450 = 1,450 is left: another call has no room, a put still has 1,200.
+  assert.throws(() => go(sided(call(W("c"), "c2", 1, 0), false), v, reserve()), refused("capacity"));
+  go(sided(put(W("d"), "p2", 0.0003, 1_200), true), v, reserve());
+  assert.throws(() => go(sided(put(W("e"), "p3", 0.0003, 1), true), v, reserve()), refused("capacity"));
+});
+
+test("a held quote past its deadline frees the call's room again", () => {
+  const v = view({ makerUsdcFree: USDC(2_000) });
+  go(sided(put(W("a"), "p", 0.0003, 100, T + 20), true), v, reserve());
+  assert.throws(() => go(sided(call(W("b"), "c", 500, 0), false), v, reserve()), refused("capacity"));
+  // A read of a block past the put quote's deadline: it can no longer land.
+  go(sided(call(W("b"), "c", 500, 0, T + 50), false), view({ makerUsdcFree: USDC(2_000), at: T + 21 }), reserve(), NOW + 21_000);
+});
+
+test("without a reserve the floor alone applies to calls, as before", () => {
+  const v = view({ makerUsdcFree: USDC(2_000) });
+  go(sided(call(W("a"), "c", 1_740, 10), false), v, limits({ maxOpen: undefined })); // 250 left
+  _resetHolds();
+  go(sided(call(W("a"), "c", 1_740, 10), false), v, reserve({ putReserveUsdc: 0n }));
+});
+
+test("a missing or inconsistent side cannot skip the reserve", () => {
+  const v = view({ makerUsdcFree: USDC(2_000) });
+  // No side at all: held to the call's rule.
+  assert.throws(() => go(call(W("a"), "c", 590, 10), v, reserve()), refused("capacity"));
+  assert.throws(() => go({ ...call(W("a"), "c", 590, 10), isPut: undefined }, v, reserve()), refused("capacity"));
+  assert.throws(() => go({ ...call(W("a"), "c", 590, 10), isPut: "true" }, v, reserve()), refused("capacity"));
+  // Says put but reserves no BTC, as a call: still held to the call's rule.
+  assert.throws(() => go(sided(call(W("a"), "c", 590, 10), true), v, reserve()), refused("capacity"));
+  // A real put with the same USDC need passes: the reserve is for it.
+  go(sided(put(W("b"), "p", 0.0003, 600), true), v, reserve());
+});
+
+test("the team's unheld calls leave the floor plus the reserve; its puts and a zero reserve are as before", () => {
+  const l = { floorUsdc: USDC(250), putReserveUsdc: USDC(1_200) };
+  const free = USDC(2_000);
+  const teamCall = (usdc) => ({ isPut: false, btc: 0n, usdc: USDC(usdc) });
+  // 2,000 free: a call may take 550 (leaves 1,450), not 550.000001.
+  assert.equal(teamReserveRefusal(teamCall(550), free, 0n, l), null);
+  assert.match(teamReserveRefusal({ ...teamCall(550), usdc: USDC(550) + 1n }, free, 0n, l), /put premiums/);
+  // Held quotes of both sides count: a held 300 leaves the call 250.
+  assert.equal(teamReserveRefusal(teamCall(250), free, USDC(300), l), null);
+  assert.notEqual(teamReserveRefusal(teamCall(251), free, USDC(300), l), null);
+  // A missing or inconsistent side is a call.
+  assert.notEqual(teamReserveRefusal({ btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  assert.notEqual(teamReserveRefusal({ isPut: "true", btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  assert.notEqual(teamReserveRefusal({ isPut: true, btc: 0n, usdc: USDC(600) }, free, 0n, l), null);
+  // The team keeps its privileges: a put is never refused here, even below the floor,
+  assert.equal(teamReserveRefusal({ isPut: true, btc: BTC(0.01), usdc: USDC(1_990) }, free, 0n, l), null);
+  // and with no reserve a call may use the floor as before.
+  assert.equal(teamReserveRefusal(teamCall(1_990), free, 0n, { floorUsdc: USDC(250) }), null);
+  assert.equal(teamReserveRefusal(teamCall(1_990), free, 0n, { ...l, putReserveUsdc: 0n }), null);
+});
+
+test("reserveFor spares only a real put", () => {
+  const r = USDC(1_200);
+  assert.equal(reserveFor({ isPut: true, btc: 1n }, r), 0n);
+  for (const a of [{ isPut: false, btc: 0n }, { btc: 0n }, { isPut: true, btc: 0n }, { isPut: "true", btc: 1n }, { isPut: 1, btc: 1n }]) {
+    assert.equal(reserveFor(a, r), r);
+  }
+  assert.equal(reserveFor({ isPut: false, btc: 0n }, undefined), 0n);
 });

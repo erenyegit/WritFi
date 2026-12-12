@@ -48,6 +48,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `BETA_MAX_OPEN` | 1 | Open positions, plus live quote slots, per cohort wallet. One to start. |
 | `BETA_FLOOR_USDC` | 250 | Maker free USDC the cohort's quotes never dip into. |
 | `BETA_FLOOR_BTC` | 0.05 | Maker free BTC the cohort's quotes never dip into. |
+| `EARN_PUT_RESERVE_USDC` | 0 | Maker free USDC above `BETA_FLOOR_USDC` kept for put premiums. A call quote must leave the floor plus this (after every held quote, both sides); a put only the floor. While it is above 0, team calls are held in the same capacity pool as cohort and public quotes and must leave the floor plus this too, so live team calls add up; team puts stay unheld, and the team still has no BTC floor, wallet limit or cap. After a restart, held quotes (team calls included) wait ~65 s. 0 = both sides share the room, and team calls are unheld and may use the floor as before. `/api/health` shows it as `capacity.putReserveUsdc`, and the call side's room as `capacity.callRoomUsdc`. |
 | `EARN_WALLET_CAP_USDC` | 2000 | Most notional (strike × size) one wallet may have in open positions plus live quotes, cohort and public alike; the smallest ticket has no exception. The ticket shows the room before quoting (`/api/wallet-room`). |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |

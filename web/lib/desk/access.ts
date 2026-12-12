@@ -74,8 +74,44 @@ export function betaLimits() {
     /** The maker's free balances that beta quotes never dip into: room for the team and for assignment. */
     floorUsdc: BigInt(Math.round(num(process.env.BETA_FLOOR_USDC, 250, 0, 1e9) * 1e6)),
     floorBtc: BigInt(Math.round(num(process.env.BETA_FLOOR_BTC, 0.05, 0, 1e4) * 1e8)),
+    /**
+     * Free USDC above the floor kept for put premiums: a call quote must leave
+     * the floor plus this, a put only the floor. EARN_PUT_RESERVE_USDC, 0 by
+     * default (no reserve: both sides share the room above the floor).
+     */
+    putReserveUsdc: BigInt(Math.round(num(process.env.EARN_PUT_RESERVE_USDC, 0, 0, 1e9) * 1e6)),
   };
 }
+
+/**
+ * The limits a held quote of this tier is checked against (admission.ts admit).
+ * - cohort: the floors, the put reserve, the wallet limit and the wallet cap.
+ * - public: the same without the wallet limit.
+ * - team: only its calls are held, and only while a put reserve is set
+ *   (teamCallHeld). They join the shared capacity and leave the USDC floor plus
+ *   the reserve, so several live team calls cannot add up into the reserve. The
+ *   team's other privileges stay: no BTC floor, no wallet limit or cap.
+ */
+export function holdLimits(tier: Tier) {
+  const l = betaLimits();
+  if (tier === "team") {
+    return { floorUsdc: l.floorUsdc, floorBtc: 0n, putReserveUsdc: l.putReserveUsdc };
+  }
+  return {
+    floorUsdc: l.floorUsdc,
+    floorBtc: l.floorBtc,
+    putReserveUsdc: l.putReserveUsdc,
+    maxOpen: tier === "cohort" ? l.maxOpen : undefined,
+    walletCapUsdc: walletCapUsdc(),
+  };
+}
+
+/**
+ * Whether a team quote is held against the shared capacity: a call (anything
+ * but isPut === true) while EARN_PUT_RESERVE_USDC is set. Team puts, and every
+ * team quote without a reserve, are signed unheld as before.
+ */
+export const teamCallHeld = (isPut: unknown) => isPut !== true && betaLimits().putReserveUsdc > 0n;
 
 /**
  * The most notional (strike x size), in USDC 1e6, one wallet may have in open
