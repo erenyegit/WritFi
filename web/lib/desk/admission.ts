@@ -458,21 +458,30 @@ export function teamReserveRefusal(
 }
 
 /**
- * For the health check: what the quotes held against one maker may still take
- * from its free book, by this server's clock. Slots seen landed are left out:
- * their positions are already in the book. A held quote that has landed but
- * not been seen yet is counted twice, once here and once in the book, so the
- * room this leaves is never more than the real one.
+ * What the quotes held against one maker may still take from a book read at
+ * chain time `bookAt` (book.ts blockTime): /api/health's capacity and the
+ * team's unheld quotes (quote.ts buildSignedQuote). Judged at that block, as
+ * admit judges a read (liveAt): a quote that could still land at it counts,
+ * and a slot seen landed is left out only when the book is of a later block.
+ *
+ * Judged at the current time instead, a quote that landed after the book's
+ * block dropped out twice over: a wallet-room poll had seen it used, or its
+ * deadline had passed, yet the book did not have it. The room was overstated
+ * by the whole quote, and a team call could be signed into the floor plus the
+ * put reserve (tests/held-need-block.test.mjs).
+ *
+ * Without `bookAt` it is judged at the current time, as before.
  */
-export function heldNeed(maker: string, nowMs = Date.now()): Need {
+export function heldNeed(maker: string, nowMs = Date.now(), bookAt?: number): Need {
   const nowS = Math.floor(nowMs / 1000);
   forget(nowS);
   const m = maker.toLowerCase();
   let btc = 0n;
   let usdc = 0n;
   for (const s of slots) {
-    if (s.maker !== m || s.usedAt !== undefined) continue;
-    const need = liveNeed(s, nowS);
+    if (s.maker !== m) continue;
+    if (s.usedAt !== undefined && (bookAt === undefined || bookAt > s.usedAt)) continue;
+    const need = liveNeed(s, bookAt ?? nowS);
     if (!need) continue;
     btc += need.btc;
     usdc += need.usdc;
