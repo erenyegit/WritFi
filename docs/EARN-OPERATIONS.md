@@ -109,6 +109,17 @@ file out; runtime values come from the platform.
   endpoint answered every keeper run from 08:02 to 10:48 UTC with `-32016 over
   rate limit`, and the Friday fixing waited 90 minutes for a user to settle it
   ([EARN-INCIDENT-2026-12-04.md](EARN-INCIDENT-2026-12-04.md)).
+- The server's reads (quote checks, wallet-room, `/api/health`, sign-in) use
+  the same endpoint list (`web/lib/desk/readPool.ts`). An endpoint that refuses
+  is left alone for 5 seconds while the next one answers; nothing is retried on
+  the endpoint that refused. A metered fallback (a host that is not GIWA's) is
+  used for reads only within `RPC_READ_METERED_PER_MIN` requests a minute per
+  process, 0 by default, so users' traffic cannot spend the keeper's provider
+  quota unless an operator sets it. `checks.chain.reads` in `/api/health` counts
+  requests and refusals per endpoint role since the process started. After the
+  12 December 2026 restart the Flashblocks endpoint refused these reads with
+  `over rate limit` from 13:30 to 13:36 UTC, and quote checks and wallet-room
+  polls failed in that window while the keeper kept settling.
 - Historical proof availability depends on the Hermes service and the adapter's
   pinned guardian set. Do not assume indefinite retention or compatibility;
   fetch and settle promptly, and monitor failures.

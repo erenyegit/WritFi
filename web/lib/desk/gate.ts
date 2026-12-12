@@ -24,11 +24,9 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
-import { coreAbi, PositionState } from "../abi";
 import { sessionAddress } from "../early/session";
 import { AccessRefused, betaLimits, holdLimits, resolveTier, teamCallHeld, walletCapUsdc, type Tier } from "./access";
-import { AdmissionRefused, admit, noncesOf, release, StaleView, walletStanding, type View } from "./admission";
-import { publicClient } from "./client";
+import { AdmissionRefused, admit, release, StaleView, walletStanding } from "./admission";
 import { deskConfig } from "./config";
 import {
   assertListed,
@@ -42,9 +40,9 @@ import {
   type SignedQuote,
 } from "./quote";
 import { requestForQuote, type RfqResult } from "./rfq";
+import { LimitsUnavailable, viewFor } from "./view";
 
-/** The chain could not be read to check the beta's limits, or not yet. */
-export class LimitsUnavailable extends Error {}
+export { LimitsUnavailable };
 
 /** When this process started, unix seconds. */
 const startedAt = Math.floor(Date.now() / 1000 - process.uptime());
@@ -67,83 +65,6 @@ function signedIn(req: NextRequest): string | null {
     return sessionAddress(req);
   } catch {
     return null;
-  }
-}
-
-const core = { abi: coreAbi, address: deskConfig.coreAddress } as const;
-
-/**
- * Two tickets on one page ask at the same moment, and one read serves both. A
- * cached read is only older, which leaves more counted as held, never less.
- */
-const VIEW_CACHE_MS = 3_000;
-const viewCache = new Map<string, { at: number; value: Promise<View> }>();
-
-function viewFor(writer: `0x${string}`, withPositions = true) {
-  const key = `${writer}|${withPositions}`;
-  const hit = viewCache.get(key);
-  if (hit && Date.now() - hit.at < VIEW_CACHE_MS) return hit.value;
-  if (viewCache.size > 5_000) viewCache.clear();
-  const value = readView(writer, withPositions);
-  viewCache.set(key, { at: Date.now(), value });
-  value.catch(() => {
-    if (viewCache.get(key)?.value === value) viewCache.delete(key);
-  });
-  return value;
-}
-
-/**
- * What a check needs, all read at one block: its timestamp, the maker's free
- * book, which of the writer's slot nonces are used, and the writer's open
- * positions, their count (the cohort's wallet limit) and their notional (the
- * wallet cap, everyone's). Every one of the writer's positions is read, settled
- * ones included, so a wallet with many costs more to quote. A team call has no
- * wallet limit or cap, so its read (withPositions false) skips the positions.
- */
-async function readView(writer: `0x${string}`, withPositions = true): Promise<View> {
-  const slots = noncesOf(writer);
-  try {
-    const block = await publicClient.getBlock();
-    const blockNumber = block.number;
-    const [[ids, maker], used] = await Promise.all([
-      publicClient.multicall({
-        allowFailure: false,
-        blockNumber,
-        contracts: [
-          { ...core, functionName: "getWriterPositionIds", args: [writer] },
-          { ...core, functionName: "makers", args: [deskConfig.makerAddress] },
-        ],
-      }),
-      slots.length
-        ? publicClient.multicall({
-            allowFailure: false,
-            blockNumber,
-            contracts: slots.map((s) => ({
-              ...core,
-              functionName: "usedNonces" as const,
-              args: [s.maker as `0x${string}`, s.nonce] as const,
-            })),
-          })
-        : Promise.resolve([] as boolean[]),
-    ]);
-    const positions = withPositions && ids.length
-      ? await publicClient.multicall({
-          allowFailure: false,
-          blockNumber,
-          contracts: ids.map((id) => ({ ...core, functionName: "getPosition" as const, args: [id] as const })),
-        })
-      : [];
-    const open = positions.filter((p) => p.state === PositionState.Open);
-    return {
-      at: Number(block.timestamp),
-      makerUsdcFree: maker[1],
-      makerBtcFree: maker[3],
-      writerOpen: open.length,
-      writerOpenNotional: open.reduce((sum, p) => sum + notionalUsdc(p.strike, p.qty), 0n),
-      used: new Set(slots.filter((_, i) => used[i]).map((s) => s.nonce)),
-    };
-  } catch (err) {
-    throw new LimitsUnavailable(err instanceof Error ? err.message.split("\n")[0] : String(err));
   }
 }
 

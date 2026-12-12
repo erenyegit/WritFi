@@ -4,7 +4,7 @@ import { privateKeyToAccount } from "viem/accounts";
 
 import { deployment } from "@/lib/deployments";
 import { readBook } from "@/lib/desk/book";
-import { publicClient } from "@/lib/desk/client";
+import { publicClient, readPool } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
 import { betaGated, betaLimits, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
 import { heldNeed, outstanding } from "@/lib/desk/admission";
@@ -140,7 +140,11 @@ export async function GET(req: NextRequest) {
     vol: { ok: true, source: surface.source, error: marketVolError() },
     // Settlement reads Pyth even when spot falls back to another source.
     pyth: { ok: pythSpotError() === null, error: pythSpotError() },
-    chain: block.ok ? { ok: true, block: block.value.toString() } : { ok: false, error: block.error },
+    // reads: requests per read endpoint since this process started (readPool.ts), for
+    // how often a fallback was needed and how much of the metered budget went.
+    chain: block.ok
+      ? { ok: true, block: block.value.toString(), reads: readPool.stats() }
+      : { ok: false, error: block.error, reads: readPool.stats() },
     quoter: quoter.ok
       ? { ok: !usingDevKey() || process.env.NODE_ENV !== "production", address: quoter.value, devKey: usingDevKey() }
       : { ok: false, error: quoter.error },
