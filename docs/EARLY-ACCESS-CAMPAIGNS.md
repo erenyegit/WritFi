@@ -16,8 +16,18 @@ X account. An account can be switched until an X task is credited or its referra
 qualification has been decided.
 
 At linking, the app takes a snapshot of the X profile (id, username, followers,
-creation date and verified status) and revokes the token. Tasks requiring a like
-ask for a further X authorization with `like.read` and revoke it after the check.
+creation date and verified status). The sign-in asks for read-only scopes
+(`users.read tweet.read like.read offline.access`) and is kept, sealed with
+AES-256-GCM under a key derived from `SESSION_SECRET`, so tasks requiring a like
+read it without another trip to X; it is refreshed when it expires. If X no
+longer accepts it (revoked in X's settings, expired, or a different secret), the
+next like check asks for one X authorization and keeps the new one. Accounts
+linked before sign-ins were kept authorize once more, on their next like check.
+A check runs on the kept sign-in only when it is started from the site's own
+page (`Sec-Fetch-Site`, or the `Referer` on older browsers); a link from
+another site goes through X's authorization page. Changing the linked account
+(allowed until an X task is credited) keeps the new account's sign-in; a link
+X refuses or the app rejects (`locked`, `taken`) is handed back to X.
 The public leaderboard shows shortened wallet addresses.
 
 ## Tasks

@@ -4,6 +4,7 @@ import type { NextRequest, NextResponse } from "next/server";
 
 import { EarlyUnavailable } from "./errors";
 import { isAnnouncementId, type AnnouncementId } from "./quests";
+import { xTokenKeyFrom } from "./xtokens";
 
 /**
  * Who is signed in, kept in one HMAC-signed, httpOnly cookie. Nothing about
@@ -37,6 +38,9 @@ function secret() {
   }
   return "writ-local-development-only-session-secret";
 }
+
+/** The key the kept X sign-ins are sealed with (xtokens.ts), derived from SESSION_SECRET. */
+export const xTokenKey = () => xTokenKeyFrom(secret());
 
 const sign = (payload: string) => createHmac("sha256", secret()).update(payload).digest("base64url");
 
@@ -164,6 +168,23 @@ export function sameOrigin(req: NextRequest) {
   if (!origin) return true;
   try {
     return new URL(origin).host === req.headers.get("host");
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether a GET was started from this site's own page (or typed in): the
+ * browser's Sec-Fetch-Site says so; a browser too old to send it is judged by
+ * its Referer. A link followed from another site, or a request with neither,
+ * is not. Checks that act at once on a kept X sign-in only run for these;
+ * anything else goes through X's own sign-in page, where the person approves.
+ */
+export function startedHere(req: NextRequest, origin: string) {
+  const site = req.headers.get("sec-fetch-site");
+  if (site) return site === "same-origin" || site === "none";
+  try {
+    return new URL(req.headers.get("referer") ?? "").origin === origin;
   } catch {
     return false;
   }

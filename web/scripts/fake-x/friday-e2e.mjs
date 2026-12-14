@@ -54,6 +54,8 @@ function browser(from) {
       ...init,
       redirect: "manual",
       headers: {
+        // What a browser sends for a click on the site's own page; a case can say otherwise.
+        ...(url.startsWith(APP) ? { "sec-fetch-site": "same-origin" } : {}),
         ...(init.headers ?? {}),
         ...(url.startsWith(APP) && jar.size ? { cookie: [...jar].map(([k, v]) => `${k}=${v}`).join("; ") } : {}),
       },
@@ -87,16 +89,23 @@ async function signIn(b, account) {
   if (!res.ok) throw new Error(`sign-in answered ${res.status}: ${await res.text()}`);
 }
 
-/** Sign in with X through the fake: link (no query) or a check. Returns the page's ?x= outcome. */
+/** Whether the last viaX went to X's sign-in page (a check with the kept sign-in does not). */
+let wentToX = false;
+/**
+ * Link X (no query) or a check, through the fake when the site sends the
+ * browser there. Returns the page's ?x= outcome; wentToX says which way it went.
+ */
 async function viaX(b, query = "") {
   const start = await b.go(`${APP}/api/early/x/connect${query ? `?${query}` : ""}`);
   const to = start.headers.get("location") ?? "";
-  // Refused before X: the page's outcome straight away.
-  if (!to.startsWith(FAKE)) return `not-sent:${new URL(to, APP).searchParams.get("x")}`;
+  wentToX = to.startsWith(FAKE);
+  // Answered without X's sign-in page: refused, or checked with the kept sign-in.
+  if (!wentToX) return new URL(to, APP).searchParams.get("x");
   const back = (await fetch(to, { redirect: "manual" })).headers.get("location");
   const done = await b.go(back);
   return new URL(done.headers.get("location"), APP).searchParams.get("x");
 }
+const stats = async () => (await fetch(`${FAKE}/__stats`)).json();
 const claim = (b, link) => viaX(b, `check=reply&reply=${encodeURIComponent(link)}`);
 const claimQuery = (link) => `check=reply&reply=${encodeURIComponent(link)}`;
 /** The other way in, the quests API the other steps use: it must not credit this step. */
@@ -129,7 +138,9 @@ if (process.env.CLOSED === "1") {
   setX({ user: fakeX(0, "w_closed") });
   check("link X", await viaX(b0), "connected");
   check("no Friday post for the page", (await meAll(b0)).fridayPost, null);
-  check("a claim is not sent to X", await claim(b0, link(u1, postId(9))), "not-sent:off");
+  const before0 = await stats();
+  check("a claim is refused", await claim(b0, link(u1, postId(9))), "off");
+  check("and reads nothing on X", (await stats()).liked - before0.liked, 0);
   check("the quests API has no such step", await viaQuestApi(b0), 404);
   if (PENDING && existsSync(PENDING)) {
     // Begun while the step was open; X approves after the setting is gone.
@@ -167,16 +178,31 @@ const b1 = browser();
 await signIn(b1, privateKeyToAccount(generatePrivateKey()));
 check("the page gets the post", (await meAll(b1)).fridayPost, `https://x.com/Writ_Fi/status/${POST}`);
 check("before linking X, a claim needs X first", await claim(b1, link(u1, good1)), "likenox");
+check("and is told without going to X", wentToX, false);
 
 setX({ user: u1 });
 check("link X", await viaX(b1), "connected");
+check("linking goes to X", wentToX, true);
 const start = (await me(b1)).points;
 
-check("a link that is not a post is not sent to X", await claim(b1, "my reply is great"), "not-sent:replybad");
-check("an empty link is not sent to X", await claim(b1, ""), "not-sent:replybad");
+const s0 = await stats();
+check("a link that is not a post is refused", await claim(b1, "my reply is great"), "replybad");
+check("an empty link is refused", await claim(b1, ""), "replybad");
+check("neither reads X", (await stats()).liked - s0.liked, 0);
 
 setX({ user: u1, liked: [], posts });
 check("no like", await claim(b1, link(u1, good1)), "replynolike");
+check("checked with the kept sign-in, not sent to X again", wentToX, false);
+// Where a check may run at once on the kept sign-in: only from the site's own page.
+const startsAt = async (headers) =>
+  (await b1.go(`${APP}/api/early/x/connect?${claimQuery(link(u1, good1))}`, { headers })).headers.get("location") ?? "";
+const toX = (to) => to.startsWith(FAKE);
+check("a check started from another site goes through X's sign-in page", toX(await startsAt({ "sec-fetch-site": "cross-site" })), true);
+check("  and from a sibling site", toX(await startsAt({ "sec-fetch-site": "same-site" })), true);
+check("  and with no Sec-Fetch-Site and no Referer", toX(await startsAt({ "sec-fetch-site": "" })), true);
+check("  and with no Sec-Fetch-Site and another site's Referer", toX(await startsAt({ "sec-fetch-site": "", referer: "https://evil.example/x" })), true);
+check("an older browser on the site's own page (Referer) runs it here", toX(await startsAt({ "sec-fetch-site": "", referer: `${APP}/early` })), false);
+check("a typed or bookmarked address runs it here", toX(await startsAt({ "sec-fetch-site": "none" })), false);
 
 setX({ user: u1, liked: ["1", "2", "3", "4", "5", POST], posts });
 check("a like older than the 5 latest is not seen", await claim(b1, link(u1, good1)), "replynolike");
@@ -186,9 +212,34 @@ check("a reply X does not have", await claim(b1, link(u1, postId(8))), "replygon
 check("a reply from another account", await claim(b1, link(u1, byOther)), "replyother");
 check("a reply to a comment, not the post", await claim(b1, link(u1, toComment)), "replynotdirect");
 
-setX({ user: u1, liked: [POST], posts, fail: { me: 403 } });
+// The kept sign-in refused (401, as for one revoked in X's settings): the check
+// goes to X once; there /2/users/me answers 403, the refusal seen on the site.
+setX({ user: u1, liked: [POST], posts, fail: { me: 403, liked: 401 } });
 check("X refuses the check's sign-in (the 403 seen on the site)", await claim(b1, link(u1, good1)), "likefailed");
+check("a kept sign-in X no longer takes sends the check to X", wentToX, true);
 check("the quests API does not credit it either", await viaQuestApi(b1), 404);
+
+setX({ user: u1, liked: [], posts });
+check("with no kept sign-in left, the next check goes to X", await claim(b1, link(u1, good1)), "replynolike");
+check("  (sent to X)", wentToX, true);
+check("and keeps the new sign-in", (await claim(b1, link(u1, good1)), wentToX), false);
+
+// A sign-in that runs out at once: the kept one is refused, so the check goes to X
+// and keeps the new one (X still refusing the likes read, so it fails this time).
+setX({ user: u1, liked: [], posts, tokenTtl: 1, fail: { liked: 401 } });
+await claim(b1, link(u1, good1));
+const r0 = await stats();
+setX({ user: u1, liked: [], posts });
+check("an expired sign-in is refreshed", await claim(b1, link(u1, good1)), "replynolike");
+check("  without a trip to X", [wentToX, (await stats()).refresh - r0.refresh], [false, 1]);
+
+setX({ user: u1, liked: [], posts, tokenTtl: 1, fail: { liked: 401 } });
+await claim(b1, link(u1, good1)); // again a kept sign-in that has run out
+setX({ user: u1, liked: [], posts, fail: { refresh: 400 } });
+check("a refresh X refuses: the check goes to X once", await claim(b1, link(u1, good1)), "replynolike");
+check("  (sent to X)", wentToX, true);
+setX({ user: u1, liked: [], posts });
+check("  and the next check stays here", (await claim(b1, link(u1, good1)), wentToX), false);
 
 setX({ user: u1, liked: [POST], posts, fail: { post: 503 } });
 check("X does not answer the reply read", await claim(b1, link(u1, good1)), "replyfailed");
@@ -241,6 +292,8 @@ if (PENDING) {
   await signIn(bp, privateKeyToAccount(generatePrivateKey()));
   setX({ user: u5 });
   check("pending: link X", await viaX(bp), "connected");
+  // Its kept sign-in refused, so the claim goes to X and waits there.
+  setX({ user: u5, fail: { liked: 401 } });
   const start = await bp.go(`${APP}/api/early/x/connect?${claimQuery(link(u5, postId(62)))}`);
   const to = start.headers.get("location") ?? "";
   check("pending: sent to X", to.startsWith(FAKE), true);
