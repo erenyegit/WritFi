@@ -63,7 +63,7 @@ import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, stat
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createPublicClient, decodeEventLog, encodeEventTopics, http, isAddress, parseAbi, type Address, type Hex } from "viem";
+import { createPublicClient, decodeEventLog, decodeFunctionResult, encodeEventTopics, encodeFunctionData, http, isAddress, parseAbi, type Address, type Hex, type PublicClient } from "viem";
 
 import { isRetryableRead } from "../src/chain.ts";
 
@@ -79,11 +79,20 @@ export const EXPLORER = "https://sepolia-explorer.giwa.io";
 /** The desk keeper's sender (web/scripts/expiry-report.mjs): the quote signer's key, the keeper's fallback. */
 export const DESK_KEEPER: Address = "0xFCCFf4324BE8cB6c42eC1a382942E715EdbeA788";
 
-/** The two reads this needs, as in web/lib/abi.generated.ts (a test keeps them equal). */
+/** The reads this needs, as in web/lib/abi.generated.ts (a test keeps them equal). */
 export const earnAbi = parseAbi([
   "struct Position { address writer; address maker; bool isPut; uint64 strike; uint64 qty; uint64 expiry; uint128 collateral; uint128 premium; uint64 settlementPrice; bool assigned; uint8 state; }",
   "function nextPositionId() view returns (uint256)",
   "function getPositions(uint256 fromId, uint256 count) view returns (Position[] page)",
+  "function getPosition(uint256 id) view returns (Position)",
+]);
+
+/** Multicall3 at its usual address, deployed on GIWA Sepolia (web/lib/chain.ts). */
+export const MULTICALL3: Address = "0xcA11bde05977b3631167028862bE2a173976CA11";
+export const multicallAbi = parseAbi([
+  "struct Call3 { address target; bool allowFailure; bytes callData; }",
+  "struct Result { bool success; bytes returnData; }",
+  "function aggregate3(Call3[] calls) payable returns (Result[] returnData)",
 ]);
 
 /** Emitted once per position when it settles (web/lib/abi.generated.ts, coreAbi). */
@@ -95,6 +104,12 @@ export const settledEvent = parseAbi([
 export const OPEN = 1;
 /** Positions per getPositions call, as the keeper pages (web/lib/desk/keeper.ts). */
 export const PAGE = 200n;
+/**
+ * Known Open positions read again per Multicall3 call, once their expiry has
+ * passed. A call takes about as long for 400 as for 50 (0.3-2.6 s from a
+ * server in December 2026), so a Friday fixing of 3,000 is about 6 calls.
+ */
+export const RECHECK_BATCH = 500;
 /** A schedule fires about every minute; a repeat or a failure notice due within this many seconds counts as due. */
 const SLACK_SEC = 30;
 /** At most this many fixings get a line of their own in one message. */
@@ -214,9 +229,29 @@ export interface AlertState {
   /**
    * The lowest position id that was still Open at the last check (or
    * nextPositionId when none was). Every id below it is Settled, which is
-   * final, so a check reads from here on.
+   * final. Kept for older versions of this script; this one reads from
+   * scannedTo and openIds.
    */
   scanFrom: string | null;
+  /**
+   * Every id below this has been read at least once. Ids read in earlier runs
+   * need not be read again: a position leaves Open only by settling, which
+   * WritOptions allows once its expiry has passed, and Settled is final.
+   */
+  scannedTo?: string | null;
+  /**
+   * The ids below scannedTo last read Open, by expiry. Every other id below
+   * scannedTo is Settled. A check reads again only the ones whose expiry has
+   * passed, and the ids from scannedTo on; a check that runs out of time keeps
+   * what it read, and the next one goes on from there.
+   */
+  openIds?: Record<string, number[]>;
+  /**
+   * A pass that ran out of time while reading positions again: those below
+   * `to` whose expiry is at or before `asOf` were read after their expiry in
+   * this pass, and are not read again until the pass is complete.
+   */
+  recheck?: { to: string; asOf: number } | null;
   /** Expiries alerted and not yet resolved, by unix seconds. */
   expiries: Record<string, ExpiryState>;
   /** Fixings in ALERT_REPORT's scope that still had Open positions at the last check. */
@@ -226,9 +261,37 @@ export interface AlertState {
   capacity?: CapacityState | null;
 }
 
+/** What a check knows of the positions so far: see AlertState.scannedTo and openIds. */
+export interface ScanProgress {
+  scannedTo: bigint;
+  /** Open ids and their expiry (unix seconds). */
+  open: Map<bigint, number>;
+  /** See AlertState.recheck; null once a pass is complete. */
+  recheck: { to: bigint; asOf: number } | null;
+}
+
 export type Observation =
-  | { ok: true; core: string; groups: Group[]; open?: OpenGroup[]; scanFrom: bigint; block: bigint; next: bigint; from: bigint; scanned: number }
-  | { ok: false; core: string; error: string };
+  | {
+      ok: true;
+      core: string;
+      groups: Group[];
+      open?: OpenGroup[];
+      scanFrom: bigint;
+      block: bigint;
+      next: bigint;
+      /** The first id read new on this check; `next` when there was none. */
+      from: bigint;
+      /** Ids read new on this check. */
+      scanned: number;
+      /** Known Open positions whose expiry had passed, read again at this block. */
+      rechecked?: number;
+      progress?: ScanProgress;
+    }
+  /**
+   * Nothing to go by: the check failed, or ran out of time before it had read
+   * every id. Whatever it did read is in progress, kept for the next check.
+   */
+  | { ok: false; core: string; error: string; progress?: ScanProgress };
 
 export type AlertEvent =
   | { kind: "first"; expiry: number; count: number; age: number }
@@ -312,6 +375,59 @@ export function nextScanFrom(rows: PositionRow[], next: bigint): bigint {
   return low;
 }
 
+/** The state's record of what has been read, from the check's own progress. */
+export function progressState(p: ScanProgress): Pick<AlertState, "scanFrom" | "scannedTo" | "openIds" | "recheck"> {
+  const byExpiry = new Map<number, number[]>();
+  let low = p.scannedTo;
+  for (const [id, expiry] of [...p.open].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    if (id < low) low = id;
+    const ids = byExpiry.get(expiry);
+    if (ids) ids.push(Number(id));
+    else byExpiry.set(expiry, [Number(id)]);
+  }
+  const openIds: Record<string, number[]> = {};
+  for (const [expiry, ids] of [...byExpiry].sort(([a], [b]) => a - b)) openIds[String(expiry)] = ids;
+  return { scanFrom: String(low), scannedTo: String(p.scannedTo), openIds, recheck: p.recheck ? { to: String(p.recheck.to), asOf: p.recheck.asOf } : null };
+}
+
+/**
+ * What the saved state says has been read: the ids from scannedTo on are
+ * still to read, and openIds are the ones below it last read Open. A state
+ * from before scannedTo (or one that does not fit) starts from its scanFrom
+ * watermark, below which every id is Settled, with nothing known Open: the
+ * check reads from there, over as many runs as it takes.
+ */
+export function knownProgress(state: AlertState, core: string, next: bigint): ScanProgress {
+  const fallback = (): ScanProgress => ({ scannedTo: scanStart(state, core, next), open: new Map(), recheck: null });
+  if (state.core !== core.toLowerCase() || state.scannedTo == null || typeof state.openIds !== "object" || state.openIds == null) return fallback();
+  let scannedTo: bigint;
+  try {
+    scannedTo = BigInt(state.scannedTo);
+  } catch {
+    return fallback();
+  }
+  if (scannedTo < 1n || scannedTo > next) return fallback();
+  const open = new Map<bigint, number>();
+  for (const [key, ids] of Object.entries(state.openIds)) {
+    const expiry = Number(key);
+    if (!Number.isSafeInteger(expiry) || !Array.isArray(ids)) return fallback();
+    for (const id of ids) {
+      if (!Number.isSafeInteger(id) || id < 1 || BigInt(id) >= scannedTo) return fallback();
+      open.set(BigInt(id), expiry);
+    }
+  }
+  let recheck: ScanProgress["recheck"] = null;
+  if (state.recheck != null) {
+    try {
+      const to = BigInt(state.recheck.to);
+      if (Number.isSafeInteger(state.recheck.asOf) && to >= 1n && to <= scannedTo) recheck = { to, asOf: state.recheck.asOf };
+    } catch {
+      // Not trusted: every position past expiry is read again.
+    }
+  }
+  return { scannedTo, open, recheck };
+}
+
 /** The id a check starts reading at, from the saved state; 1 when the state is for another core or does not fit. */
 export function scanStart(state: AlertState, core: string, next: bigint): bigint {
   if (state.core !== core.toLowerCase() || state.scanFrom == null) return 1n;
@@ -351,7 +467,8 @@ export function decide(
       events.push({ kind: "check_failing", since: f.since, checks: f.checks, error: obs.error, age: now - f.since });
       f.lastSentAt = now;
     }
-    return { events, next: { ...base, failure: f } };
+    // What an incomplete check did read is kept: the next one goes on from there.
+    return { events, next: { ...base, ...(obs.progress ? progressState(obs.progress) : {}), failure: f } };
   }
 
   const expiries: Record<string, ExpiryState> = {};
@@ -414,7 +531,7 @@ export function decide(
   events.sort((a, b) => order(a) - order(b));
   return {
     events,
-    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), expiries, watch, failure: null },
+    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), ...(obs.progress ? progressState(obs.progress) : {}), expiries, watch, failure: null },
   };
 }
 
@@ -805,7 +922,11 @@ export function readState(file: string, core: string): { state: AlertState; warn
     if (s?.version !== 1 || typeof s.core !== "string" || typeof s.expiries !== "object" || s.expiries == null) throw new Error("unknown shape");
     const watch = typeof s.watch === "object" && s.watch != null ? s.watch : {};
     const capacity = typeof s.capacity === "object" && s.capacity != null && typeof s.capacity.since === "number" ? s.capacity : null;
-    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}) }, warning: null };
+    const progress =
+      typeof s.scannedTo === "string" && typeof s.openIds === "object" && s.openIds != null
+        ? { scannedTo: s.scannedTo, openIds: s.openIds, recheck: typeof s.recheck === "object" && s.recheck != null ? s.recheck : null }
+        : {};
+    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, ...progress, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}) }, warning: null };
   } catch (err) {
     return { state: emptyState(core), warning: `state file unreadable (${(err as Error).message}); starting from an empty state` };
   }
@@ -887,7 +1008,28 @@ export function why(err: unknown): string {
   return hideUrls(clip(String(e?.shortMessage ?? e?.message ?? e), 160));
 }
 
-/** Reads every position from the saved watermark on, at one block, and counts the overdue ones. */
+/** Positions by id at one block, in one Multicall3 call. */
+export async function positionsAt(client: PublicClient, core: Address, ids: bigint[], blockNumber: bigint) {
+  const data = encodeFunctionData({
+    abi: multicallAbi,
+    functionName: "aggregate3",
+    args: [ids.map((id) => ({ target: core, allowFailure: false, callData: encodeFunctionData({ abi: earnAbi, functionName: "getPosition", args: [id] }) }))],
+  });
+  const { data: out } = await client.call({ to: MULTICALL3, data, blockNumber });
+  if (!out) throw new Error("Multicall3 answered nothing");
+  const results = decodeFunctionResult({ abi: multicallAbi, functionName: "aggregate3", data: out });
+  if (results.length !== ids.length) throw new Error(`Multicall3 answered ${results.length} of ${ids.length} positions`);
+  return results.map((r) => decodeFunctionResult({ abi: earnAbi, functionName: "getPosition", data: r.returnData }));
+}
+
+/**
+ * One check, at one block: the known Open positions whose expiry has passed
+ * are read again (they are the only ones that can have settled), then every
+ * id not read before. Both keep their progress as they go, so a check that
+ * runs out of time or fails part way loses nothing it read: the next one
+ * starts where it stopped. Only a check that read everything says ok; one
+ * that did not is a failed check, never a count of zero.
+ */
 export async function observe(cfg: Config, prev: AlertState, now: number, budgetMs = 40_000): Promise<Observation> {
   const core = cfg.core.toLowerCase();
   const deadline = Date.now() + budgetMs;
@@ -896,16 +1038,55 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
     if (Date.now() >= deadline) throw new OutOfTime();
     return withRetry(fn, { deadline });
   };
+  let progress: ScanProgress | undefined;
+  let next = 0n;
+  let stage = "";
   try {
     const block = await read(() => client.getBlock({ blockTag: "latest" }));
     const at = { address: cfg.core, abi: earnAbi, blockNumber: block.number! } as const;
-    const next = await read(() => client.readContract({ ...at, functionName: "nextPositionId" }));
-    const from = scanStart(prev, core, next);
-    const rows: PositionRow[] = [];
-    for (let id = from; id < next; id += PAGE) {
-      const page = await read(() => client.readContract({ ...at, functionName: "getPositions", args: [id, PAGE] }));
-      page.forEach((p, i) => rows.push({ id: id + BigInt(i), expiry: Number(p.expiry), state: Number(p.state) }));
+    next = await read(() => client.readContract({ ...at, functionName: "nextPositionId" }));
+    const p = knownProgress(prev, core, next);
+    progress = p;
+    const from = p.scannedTo;
+
+    // Positions read Open before whose expiry has passed since: only these can
+    // have settled. Those this pass already read after their expiry are not
+    // read again until it is complete.
+    const asOf = Number(block.timestamp);
+    const done = p.recheck;
+    const due = [...p.open]
+      .filter(([id, expiry]) => expiry <= asOf && !(done && id < done.to && expiry <= done.asOf))
+      .map(([id]) => id)
+      .sort((a, b) => (a < b ? -1 : 1));
+    for (let i = 0; i < due.length; i += RECHECK_BATCH) {
+      stage = `read ${i} of ${due.length} positions past expiry again`;
+      const ids = due.slice(i, i + RECHECK_BATCH);
+      const got = await read(() => positionsAt(client as PublicClient, cfg.core, ids, block.number!));
+      got.forEach((pos, j) => {
+        if (Number(pos.state) !== OPEN) p.open.delete(ids[j]);
+      });
+      // Every position past expiry below the last one read has now been read in this pass.
+      const to = ids[ids.length - 1] + 1n;
+      if (!p.recheck || to >= p.recheck.to) p.recheck = { to, asOf };
     }
+
+    let scanned = 0;
+    while (p.scannedTo < next) {
+      stage = `read up to id ${p.scannedTo - 1n} of ${next - 1n}`;
+      const id = p.scannedTo;
+      const want = next - id < PAGE ? next - id : PAGE;
+      const page = await read(() => client.readContract({ ...at, functionName: "getPositions", args: [id, PAGE] }));
+      if (BigInt(page.length) !== want) throw new Error(`getPositions(${id}) answered ${page.length} positions, not ${want}`);
+      page.forEach((pos, i) => {
+        if (Number(pos.state) === OPEN) p.open.set(id + BigInt(i), Number(pos.expiry));
+      });
+      p.scannedTo = id + want;
+      scanned += page.length;
+    }
+
+    // The pass is complete: the next one reads every position past expiry again.
+    p.recheck = null;
+    const rows: PositionRow[] = [...p.open].map(([id, expiry]) => ({ id, expiry, state: OPEN }));
     return {
       ok: true,
       core,
@@ -915,10 +1096,13 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
       block: block.number!,
       next,
       from,
-      scanned: rows.length,
+      scanned,
+      rechecked: due.length,
+      progress: p,
     };
   } catch (err) {
-    return { ok: false, core, error: why(err) };
+    const where = progress && stage ? ` (incomplete: ${stage}; the next check goes on from there)` : "";
+    return { ok: false, core, error: why(err) + where, ...(progress ? { progress } : {}) };
   }
 }
 
@@ -1095,8 +1279,9 @@ function summary(obs: Observation, prev: AlertState, now: number): string {
     return `chain read failed: ${obs.error}${streak}`;
   }
   const overdue = obs.groups.length ? obs.groups.map((g) => `${fmtExpiry(g.expiry)} ${g.count} (${fmtAge(now - g.expiry)})`).join("; ") : "none";
-  const range = obs.scanned ? `ids ${obs.from}-${obs.next - 1n}` : "no open ids";
-  return `block ${obs.block} · ${obs.scanned} of ${obs.next - 1n} positions read (${range}) · overdue: ${overdue}`;
+  const fresh = obs.scanned ? `${obs.scanned} new read (ids ${obs.from}-${obs.next - 1n})` : "no new ids";
+  const open = (obs.open ?? []).reduce((n, g) => n + g.count, 0);
+  return `block ${obs.block} · ${fresh} · ${obs.rechecked ?? 0} past expiry read again · ${open} open of ${obs.next - 1n} · overdue: ${overdue}`;
 }
 
 function describe(events: AlertEvent[]): string {

@@ -22,11 +22,12 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { resolve } from "node:path";
 import { after, before, describe, test } from "node:test";
 
-import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, toEventSelector, toFunctionSelector, type Hex } from "viem";
+import { decodeFunctionData, encodeAbiParameters, encodeEventTopics, encodeFunctionResult, toEventSelector, toFunctionSelector, type Address, type Hex } from "viem";
 
 import {
   DESK_KEEPER,
   EARN_CORE,
+  MULTICALL3,
   OPEN,
   PAGE,
   TEST_MESSAGE,
@@ -36,6 +37,10 @@ import {
   decideCapacity,
   isWeeklyFixing,
   findToken,
+  knownProgress,
+  multicallAbi,
+  observe,
+  progressState,
   main,
   openGroups,
   parseExpiry,
@@ -61,6 +66,7 @@ import {
   withRetry,
   writeState,
   type AlertState,
+  type Config,
   type Observation,
   type PositionRow,
   type Target,
@@ -472,7 +478,7 @@ describe("config", () => {
   test("the reads and the address match the desk's ABI and deployment (web/lib)", () => {
     const generated = readFileSync(resolve(MATCHER_ROOT, "../web/lib/abi.generated.ts"), "utf8");
     const coreAbi = JSON.parse(generated.match(/export const coreAbi = (\[[\s\S]*?\n\]) as const;/)![1]) as any[];
-    for (const name of ["nextPositionId", "getPositions"]) {
+    for (const name of ["nextPositionId", "getPositions", "getPosition"]) {
       const theirs = coreAbi.find((x) => x.type === "function" && x.name === name);
       const ours = (earnAbi as readonly any[]).find((x) => x.type === "function" && x.name === name);
       assert.equal(toFunctionSelector(ours), toFunctionSelector(theirs), name);
@@ -693,7 +699,16 @@ async function chain() {
     rateLimit: 0,
     limited: 0,
     pages: [] as bigint[],
+    /** The ids of each Multicall3 call (getPosition each). */
+    rechecks: [] as number[][],
     down: false,
+    /** Seconds added to every block's time, to move the chain's clock. */
+    clock: 0,
+    /** Milliseconds every eth_call waits before it answers. */
+    delayMs: 0,
+    /** eth_call fails (not retried) once this many have been answered. */
+    failAfter: Infinity,
+    calls: 0,
   };
   const position = (p: { expiry: number; state: number; writer?: string }) => ({
     writer: p.writer ?? "0x00000000000000000000000000000000000000aa",
@@ -708,7 +723,7 @@ async function chain() {
     assigned: false,
     state: p.state,
   });
-  c.url = await serve((_req, raw, res) => {
+  c.url = await serve(async (_req, raw, res) => {
     const req = JSON.parse(raw);
     const answer = (body: object) => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -723,7 +738,7 @@ async function chain() {
           number: `0x${n.toString(16)}`,
           hash: `0x${"11".repeat(32)}`,
           parentHash: `0x${"00".repeat(32)}`,
-          timestamp: `0x${(Math.floor(Date.now() / 1000) - (c.head - n)).toString(16)}`,
+          timestamp: `0x${(Math.floor(Date.now() / 1000) + c.clock - (c.head - n)).toString(16)}`,
           gasLimit: "0x1c9c380",
           gasUsed: "0x0",
           baseFeePerGas: "0x1",
@@ -736,6 +751,22 @@ async function chain() {
         c.rateLimit--;
         c.limited++;
         return answer({ error: { code: -32016, message: "rate limit exceeded" } });
+      }
+      if (c.calls++ >= c.failAfter) return answer({ error: { code: -32603, message: "internal error" } });
+      if (c.delayMs) await new Promise((r) => setTimeout(r, c.delayMs));
+      if (String(req.params[0].to).toLowerCase() === MULTICALL3.toLowerCase()) {
+        const agg = decodeFunctionData({ abi: multicallAbi, data: req.params[0].data as Hex });
+        const ids: number[] = [];
+        const results = (agg.args[0] as readonly { target: Address; callData: Hex }[]).map((sub) => {
+          assert.equal(sub.target.toLowerCase(), EARN_CORE.toLowerCase());
+          const one = decodeFunctionData({ abi: earnAbi, data: sub.callData });
+          assert.equal(one.functionName, "getPosition");
+          const id = Number((one.args as readonly [bigint])[0]);
+          ids.push(id);
+          return { success: true, returnData: encodeFunctionResult({ abi: earnAbi, functionName: "getPosition", result: position(c.positions[id - 1]) as any }) };
+        });
+        c.rechecks.push(ids);
+        return answer({ result: encodeFunctionResult({ abi: multicallAbi, functionName: "aggregate3", result: results }) });
       }
       const call = decodeFunctionData({ abi: earnAbi, data: req.params[0].data as Hex });
       if (call.functionName === "nextPositionId") {
@@ -815,6 +846,230 @@ function cli(args: string[], env: Record<string, string>): Promise<{ code: numbe
   });
 }
 
+describe("a check reads only what can have changed, and goes on where it stopped", () => {
+  let rpc: Awaited<ReturnType<typeof chain>>;
+  const nowSec = () => Math.floor(Date.now() / 1000);
+  const cfg = (): Config => ({
+    target: null,
+    afterSec: 600,
+    repeatSec: 900,
+    stateFile: "",
+    rpcUrl: rpc.url,
+    healthUrl: null,
+    core: EARN_CORE,
+    secrets: [],
+    report: "off",
+    keepers: [DESK_KEEPER],
+    explorer: "https://x.test",
+  });
+  const reset = (positions: { expiry: number; state: number }[]) => {
+    rpc.positions = positions;
+    rpc.pages.length = 0;
+    rpc.rechecks.length = 0;
+    rpc.delayMs = 0;
+    rpc.failAfter = Infinity;
+    rpc.calls = 0;
+    rpc.clock = 0;
+  };
+  const openCount = (o: Observation) => (o.ok ? (o.open ?? []).reduce((n, g) => n + g.count, 0) : -1);
+  // 650 positions, four pages: every third Open next week, id 5 Open and an hour late, the rest Settled.
+  const many = (now: number) =>
+    Array.from({ length: 650 }, (_, i) => (i === 4 ? { expiry: now - 3600, state: OPEN } : { expiry: now + 7 * 86_400, state: (i + 1) % 3 === 0 ? OPEN : 2 }));
+
+  before(async () => {
+    rpc = await chain();
+  });
+
+  test("the state's record of what was read: from scannedTo and openIds, else from the old watermark", () => {
+    const s: AlertState = { ...emptyState(CORE), scanFrom: "40" };
+    assert.deepEqual(knownProgress(s, EARN_CORE, 100n), { scannedTo: 40n, open: new Map(), recheck: null }, "an older state reads on from its watermark");
+    const known = { ...s, scannedTo: "50", openIds: { [String(FIX)]: [41, 44], [String(FIX + 86_400)]: [3] } };
+    assert.deepEqual(knownProgress(known, EARN_CORE, 100n), { scannedTo: 50n, open: new Map([[41n, FIX], [44n, FIX], [3n, FIX + 86_400]]), recheck: null });
+    assert.deepEqual(progressState(knownProgress(known, EARN_CORE, 100n)), {
+      scanFrom: "3",
+      scannedTo: "50",
+      openIds: { [String(FIX)]: [41, 44], [String(FIX + 86_400)]: [3] },
+      recheck: null,
+    });
+    assert.deepEqual(knownProgress({ ...known, recheck: { to: "42", asOf: FIX } }, EARN_CORE, 100n).recheck, { to: 42n, asOf: FIX });
+    assert.equal(knownProgress({ ...known, recheck: { to: "51", asOf: FIX } }, EARN_CORE, 100n).recheck, null, "a re-read mark past scannedTo is not trusted");
+    assert.equal(knownProgress({ ...known, openIds: { [String(FIX)]: [50] } }, EARN_CORE, 100n).scannedTo, 40n, "an open id not below scannedTo is not trusted");
+    assert.equal(knownProgress(known, EARN_CORE, 45n).scannedTo, 40n, "scannedTo past nextPositionId is not trusted: the old watermark is");
+    assert.equal(knownProgress(known, EARN_CORE, 39n).scannedTo, 1n, "and neither is a watermark past it");
+    assert.equal(knownProgress({ ...known, scannedTo: "x" }, EARN_CORE, 100n).scannedTo, 40n);
+    assert.equal(knownProgress(known, "0x0000000000000000000000000000000000000001", 100n).scannedTo, 1n, "a state for another core is not used");
+    assert.equal(progressState({ scannedTo: 9n, open: new Map(), recheck: null }).scanFrom, "9", "nothing open: the watermark is scannedTo");
+  });
+
+  test("out of time part way: a failed check that keeps what it read; the next runs go on, no id read twice or skipped", async () => {
+    const now = nowSec();
+    reset(many(now));
+    rpc.delayMs = 120;
+    let state = emptyState(CORE);
+    const runs: Observation[] = [];
+    for (let i = 0; i < 10; i++) {
+      const obs = await observe(cfg(), state, now, 300);
+      runs.push(obs);
+      state = decide(state, obs, now, CFG).next;
+      if (obs.ok) break;
+    }
+    const first = runs[0];
+    assert.equal(first.ok, false, "four pages do not fit in one run here");
+    assert.match((first as any).error, /^out of time for this run \(incomplete: read up to id \d+ of 650; the next check goes on from there\)$/);
+    assert.ok(runs.length > 1 && runs.at(-1)!.ok, "a later run completes");
+    assert.deepEqual(rpc.pages, [1n, 201n, 401n, 601n], "every page once, in order, across the runs");
+    const last = runs.at(-1)!;
+    assert.ok(last.ok);
+    assert.deepEqual(last.groups, [{ expiry: now - 3600, count: 1 }]);
+    assert.equal(openCount(last), 217);
+    assert.equal(state.scannedTo, "651");
+    assert.equal(state.failure, null);
+  });
+
+  test("a read that fails part way keeps the pages read; the next run reads on from there", async () => {
+    const now = nowSec();
+    reset(many(now));
+    rpc.failAfter = 3; // nextPositionId and two pages answer, then every eth_call fails
+    const bad = await observe(cfg(), emptyState(CORE), now, 5_000);
+    assert.equal(bad.ok, false);
+    assert.match((bad as any).error, /^RPC error -32603.*\(incomplete: read up to id 400 of 650; the next check goes on from there\)$/);
+    const kept = decide(emptyState(CORE), bad, now, CFG).next;
+    assert.equal(kept.scannedTo, "401");
+    assert.equal(kept.failure!.checks, 1);
+    assert.equal(Object.values(kept.openIds!).flat().length, 134, "the open ones of ids 1-400");
+    rpc.failAfter = Infinity;
+    rpc.pages.length = 0;
+    const good = await observe(cfg(), kept, now, 5_000);
+    assert.ok(good.ok);
+    assert.deepEqual(rpc.pages, [401n, 601n]);
+    assert.equal(openCount(good), 217);
+    assert.deepEqual(good.groups, [{ expiry: now - 3600, count: 1 }]);
+  });
+
+  test("an incomplete check is never 'none' and never 'restored'; the first complete one is", () => {
+    const failing: AlertState = { ...emptyState(CORE), failure: { since: FIX, checks: 12, lastError: "out of time for this run", lastSentAt: FIX + 600 } };
+    const incomplete: Observation = {
+      ok: false,
+      core: CORE,
+      error: "out of time for this run (incomplete: read up to id 400 of 650; the next check goes on from there)",
+      progress: { scannedTo: 401n, open: new Map([[3n, FIX + 86_400]]), recheck: null },
+    };
+    const r = decide(failing, incomplete, FIX + 900, CFG);
+    assert.ok(!r.events.some((e) => e.kind === "check_restored" || e.kind === "resolved"));
+    assert.equal(r.next.failure!.checks, 13);
+    assert.equal(r.next.failure!.since, FIX);
+    assert.equal(r.next.scannedTo, "401");
+    assert.deepEqual(r.next.openIds, { [String(FIX + 86_400)]: [3] });
+    const done = decide(r.next, ok([]), FIX + 960, CFG);
+    assert.deepEqual(done.events.map((e) => e.kind), ["check_restored"]);
+    assert.equal(done.next.failure, null);
+  });
+
+  test("a fixing too large to read again in one run: the next run goes on, each position read once per pass", async () => {
+    const now = nowSec();
+    reset(Array.from({ length: 1600 }, () => ({ expiry: now + 600, state: OPEN })));
+    let state = emptyState(CORE);
+    let obs = await observe(cfg(), state, now, 10_000);
+    assert.ok(obs.ok);
+    state = decide(state, obs, now, CFG).next;
+    // An hour on, all 1,600 are past expiry; every fourth has settled.
+    rpc.clock = 3600;
+    rpc.positions.forEach((p, i) => {
+      if (i % 4 === 0) p.state = 2;
+    });
+    rpc.delayMs = 120;
+    rpc.rechecks.length = 0;
+    const runs: Observation[] = [];
+    for (let i = 0; i < 6; i++) {
+      obs = await observe(cfg(), state, now + 3600, 300);
+      runs.push(obs);
+      state = decide(state, obs, now + 3600, CFG).next;
+      if (obs.ok) break;
+    }
+    assert.equal(runs[0].ok, false);
+    assert.match((runs[0] as any).error, /^out of time for this run \(incomplete: read \d+ of 1600 positions past expiry again; the next check goes on from there\)$/);
+    const last = runs.at(-1)!;
+    assert.ok(last.ok, "a later run completes");
+    const read = rpc.rechecks.flat();
+    assert.deepEqual(read, Array.from({ length: 1600 }, (_, i) => i + 1), "each position read again once, none skipped");
+    assert.deepEqual(last.groups, [{ expiry: now + 600, count: 1200 }]);
+    assert.equal(state.recheck, null, "a complete pass starts the next one afresh");
+    rpc.delayMs = 0;
+    rpc.rechecks.length = 0;
+    obs = await observe(cfg(), state, now + 3600, 10_000);
+    assert.ok(obs.ok);
+    assert.equal(rpc.rechecks.flat().length, 1200, "the next pass reads the 1,200 still open again");
+  });
+
+  test("a position whose expiry passes while a pass is under way is read again, even below the mark", async () => {
+    const now = nowSec();
+    reset(Array.from({ length: 1000 }, (_, i) => ({ expiry: i === 6 ? now + 5400 : now + 600, state: OPEN })));
+    let state = emptyState(CORE);
+    let obs = await observe(cfg(), state, now, 10_000);
+    assert.ok(obs.ok);
+    state = decide(state, obs, now, CFG).next;
+    rpc.clock = 3600; // 999 past expiry; id 7 not yet
+    rpc.delayMs = 120;
+    rpc.rechecks.length = 0;
+    obs = await observe(cfg(), state, now + 3600, 200);
+    assert.equal(obs.ok, false);
+    state = decide(state, obs, now + 3600, CFG).next;
+    assert.deepEqual(rpc.rechecks, [Array.from({ length: 501 }, (_, i) => i + 1).filter((id) => id !== 7)]);
+    assert.deepEqual(state.recheck, { to: "502", asOf: now + 3600 });
+    rpc.clock = 7200; // id 7's expiry has passed too
+    rpc.delayMs = 0;
+    obs = await observe(cfg(), state, now + 7200, 10_000);
+    assert.ok(obs.ok, (obs as any).error);
+    assert.deepEqual(rpc.rechecks.at(-1)!.slice(0, 2), [7, 502], "id 7 is below the mark but was not read after its expiry");
+    assert.equal(rpc.rechecks.flat().length, 1000);
+    assert.deepEqual(obs.groups, [{ expiry: now + 600, count: 999 }, { expiry: now + 5400, count: 1 }]);
+  });
+
+  test("only Open positions whose expiry has passed are read again, at the check's block; a settled one leaves the record", async () => {
+    const now = nowSec();
+    reset([
+      { expiry: now + 60, state: OPEN }, // its expiry passes once the clock moves
+      { expiry: now + 7 * 86_400, state: OPEN }, // next week
+      { expiry: now - 86_400, state: 2 }, // settled
+      { expiry: now - 3600, state: OPEN }, // an hour late
+    ]);
+    let state = emptyState(CORE);
+    const check = async (at: number) => {
+      const obs = await observe(cfg(), state, at, 5_000);
+      assert.ok(obs.ok, (obs as any).error);
+      state = decide(state, obs, at, CFG).next;
+      return obs;
+    };
+    let obs = await check(now);
+    assert.deepEqual(rpc.pages, [1n]);
+    assert.deepEqual(rpc.rechecks, [], "nothing was known open before");
+    assert.deepEqual(obs.groups, [{ expiry: now - 3600, count: 1 }]);
+
+    obs = await check(now);
+    assert.deepEqual(rpc.pages, [1n], "no id read twice");
+    assert.deepEqual(rpc.rechecks, [[4]], "the late one only; ids 1 and 2 cannot have changed");
+
+    rpc.clock = 3600; // an hour on: id 1's expiry has passed
+    obs = await check(now + 3600);
+    assert.deepEqual(rpc.rechecks.at(-1), [1, 4]);
+    assert.deepEqual(obs.groups, [{ expiry: now - 3600, count: 1 }, { expiry: now + 60, count: 1 }]);
+
+    rpc.positions[0].state = 2;
+    rpc.positions[3].state = 2;
+    rpc.positions.push({ expiry: now + 7200, state: OPEN }); // written since: read as new
+    obs = await check(now + 3600);
+    assert.deepEqual(rpc.rechecks.at(-1), [1, 4]);
+    assert.deepEqual(rpc.pages, [1n, 5n]);
+    assert.deepEqual(obs.groups, []);
+    assert.deepEqual(state.openIds, { [String(now + 7200)]: [5], [String(now + 7 * 86_400)]: [2] });
+
+    const before = rpc.rechecks.length;
+    obs = await check(now + 3600);
+    assert.equal(rpc.rechecks.length, before, "nothing past expiry is known open: no Multicall3 call");
+    assert.deepEqual(rpc.pages, [1n, 5n]);
+  });
+});
+
 describe("the script end to end (stand-in chain and webhook)", () => {
   let rpc: Awaited<ReturnType<typeof chain>>;
   let hook: Awaited<ReturnType<typeof webhook>>;
@@ -882,7 +1137,7 @@ describe("the script end to end (stand-in chain and webhook)", () => {
     hook.hits.length = 0;
     const r = await run(["--dry-run"], { ALERT_WEBHOOK_KIND: "", ALERT_WEBHOOK_URL: "" });
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /block 100 · 7 of 7 positions read \(ids 1-7\) · overdue: \S+ \S+ UTC 3 \(1[23] min\)/);
+    assert.match(r.stdout, /block 100 · 7 new read \(ids 1-7\) · 0 past expiry read again · 5 open of 7 · overdue: \S+ \S+ UTC 3 \(1[23] min\)/);
     assert.match(r.stdout, /--dry-run: would send via \(no ALERT_WEBHOOK_KIND set\) \(first /);
     assert.match(
       r.stdout,
@@ -929,7 +1184,9 @@ describe("the script end to end (stand-in chain and webhook)", () => {
     assert.equal(healthCalls, 1);
 
     const saved = JSON.parse(readFileSync(state, "utf8"));
-    assert.equal(saved.scanFrom, "3", "the next check reads from the lowest open id");
+    assert.equal(saved.scanFrom, "3", "the old watermark is still written: the lowest open id");
+    assert.equal(saved.scannedTo, "8", "every id read");
+    assert.deepEqual(Object.values(saved.openIds).flat(), [3, 4, 5, 6, 7], "the open ones, by expiry");
     assert.equal(saved.expiries[String(overdueExpiry)].firstCount, 3);
 
     hook.hits.length = 0;
@@ -937,8 +1194,9 @@ describe("the script end to end (stand-in chain and webhook)", () => {
     rpc.pages.length = 0;
     const again = await run([]);
     assert.equal(again.code, 0, again.stderr);
-    assert.match(again.stdout, /5 of 7 positions read \(ids 3-7\)/);
-    assert.deepEqual(rpc.pages, [3n]);
+    assert.match(again.stdout, /no new ids · 4 past expiry read again · 5 open of 7/);
+    assert.deepEqual(rpc.pages, [], "no id is read twice");
+    assert.deepEqual(rpc.rechecks.at(-1), [3, 4, 5, 6], "only the open ones past expiry are read again; 7 (next week) is not");
     assert.equal(hook.hits.length, 0, "no repeat within ALERT_REPEAT_MIN");
     assert.equal(healthCalls, 0, "a run that sends nothing does not call /api/health");
 
