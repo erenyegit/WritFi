@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { betaLimits, betaState, cohortWriters } from "@/lib/desk/access";
-import { findDue } from "@/lib/desk/keeper";
+import { recentDue } from "@/lib/desk/keeper";
 import { pythSpotError } from "@/lib/desk/price";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { sessionAddress } from "@/lib/early/session";
@@ -12,19 +12,11 @@ const noStore = { "Cache-Control": "no-store" };
 
 /** A fixing this long past without settlement means settlement is running late. */
 const LATE_AFTER_SEC = 10 * 60;
-const LATE_CACHE_MS = 60_000;
-let late: { at: number; value: Promise<boolean> } | null = null;
-
-/** Whether any position is waiting for settlement long after its fixing; one chain scan a minute. */
-function settlementLate(): Promise<boolean> {
-  if (!late || Date.now() - late.at > LATE_CACHE_MS) {
-    const value = findDue(Math.floor(Date.now() / 1000) - LATE_AFTER_SEC).then((d) => d.groups.length > 0);
-    late = { at: Date.now(), value };
-    value.catch(() => {
-      if (late?.value === value) late = null;
-    });
-  }
-  return late.value;
+/** Whether any position is waiting for settlement long after its fixing, from the shared scan (keeper.ts recentDue). */
+async function settlementLate(): Promise<boolean> {
+  const view = await recentDue(Math.floor(Date.now() / 1000) - LATE_AFTER_SEC);
+  if (!view.groups) throw new Error(view.error ?? "no positions scan");
+  return view.groups.length > 0;
 }
 
 /**
