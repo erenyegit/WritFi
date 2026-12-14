@@ -10,7 +10,7 @@ import { betaGated, betaLimits, cohortId, cohortOpen, cohortWriters } from "@/li
 import { heldNeed, outstanding } from "@/lib/desk/admission";
 import { capacity, siteState, type Capacity, type Side } from "@/lib/desk/capacity";
 import { heldQuotesFrom } from "@/lib/desk/gate";
-import { findDue, keeperLastRun } from "@/lib/desk/keeper";
+import { keeperLastRun, recentDue } from "@/lib/desk/keeper";
 import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
 import { getSpot, pythSpotError } from "@/lib/desk/price";
 import { priceOption, strikeLadder, YEAR_SEC } from "@/lib/desk/pricing";
@@ -70,7 +70,9 @@ export async function GET(req: NextRequest) {
     settle(getSpot()),
     settle(readBook()),
     settle(publicClient.getBlockNumber()),
-    settle(findDue(Math.floor(Date.now() / 1000) - overdueAfterSec())),
+    // The newest positions scan young enough for this cutoff (keeper.ts recentDue): the keeper's
+    // runs keep one, so a health call does not page through every position itself.
+    recentDue(Math.floor(Date.now() / 1000) - overdueAfterSec()),
     keeper ? settle(publicClient.getBalance({ address: keeper })) : Promise.resolve(null),
     settle(Promise.resolve().then(() => quoterAddress())),
     getVolSurface(),
@@ -129,7 +131,8 @@ export async function GET(req: NextRequest) {
   const capKnown = cap.state === "known";
   const paused = book.ok ? book.value.limits.paused : null;
   const signerMatches = !!(maker && quoter.ok && maker.signer.toLowerCase() === quoter.value.toLowerCase());
-  const overdue = due.ok ? due.value.groups.reduce((n, g) => n + g.ids.length, 0) : null;
+  // Null, not zero, when no scan young enough could be had.
+  const overdue = due.groups ? due.groups.reduce((n, g) => n + g.ids.length, 0) : null;
   const lowEth = keeperBalance && keeperBalance.ok ? keeperBalance.value < deskConfig.lowKeeperWei : null;
 
   const checks = {
@@ -191,7 +194,9 @@ export async function GET(req: NextRequest) {
         const run = keeperLastRun();
         return run ? { ...run, at: iso(run.at), finishedAt: iso(run.finishedAt) } : null;
       })(),
-      ...(due.ok ? {} : { error: due.error }),
+      // The scan overdue was judged on: its block and age, whether one is running, the last failure.
+      scan: { source: due.source, maxAgeSec: due.maxAgeSec, ...due.scan },
+      ...(due.error ? { error: due.error } : {}),
     },
     // For the record; the beta's state never makes the site unhealthy.
     beta: {

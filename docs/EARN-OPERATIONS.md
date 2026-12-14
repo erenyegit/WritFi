@@ -77,6 +77,14 @@ file out; runtime values come from the platform.
   holding less than `LOW_KEEPER_WEI`, in wei, default 1000000000000000 = 0.001
   ETH); point an uptime monitor at it. It also shows the keeper's last run in
   this process and the beta's state, neither of which changes the status.
+- Overdue positions come from the newest positions scan (`checks.settlement.scan`:
+  its block, age, whether one is running, the last failure). Each keeper run
+  scans on its own endpoints. Health, `/api/beta/status` and keeper dry runs
+  reuse a scan while it is no older than `KEEPER_OVERDUE_MIN` minutes plus
+  60 s; past that age a position written after the scan could already be
+  overdue. Otherwise they join the running scan or start one on the read
+  pool; calls at the same moment share it. When no young enough scan can be
+  had, `overdue` is null with an error, not 0, and the status is 503.
 - Capacity: `/api/health` also says what new positions can still open, in
   `checks.capacity` and a one-word `state`. The room is the maker's free
   balance less the floors (`BETA_FLOOR_USDC`, `BETA_FLOOR_BTC`) and the quotes
