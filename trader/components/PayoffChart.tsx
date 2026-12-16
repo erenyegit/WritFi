@@ -97,8 +97,8 @@ export default function PayoffChart(props: Props) {
             <rect x={0} y={g.zero} width={W} height={H - g.zero} />
           </clipPath>
         </defs>
-        <path d={g.area} fill="rgba(79, 140, 255, 0.2)" clipPath="url(#pf-up)" />
-        <path d={g.area} fill="rgba(160, 124, 255, 0.2)" clipPath="url(#pf-down)" />
+        <path d={g.area} fill="rgba(141, 158, 193, 0.2)" clipPath="url(#pf-up)" />
+        <path d={g.area} fill="rgba(170, 183, 209, 0.2)" clipPath="url(#pf-down)" />
         <line x1={L} x2={R} y1={g.zero} y2={g.zero} stroke="var(--line-2)" />
         {spot != null && spot > g.lo && spot < g.hi && (
           <>

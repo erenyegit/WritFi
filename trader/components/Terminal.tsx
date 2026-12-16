@@ -69,6 +69,7 @@ import {
   answerPrompt,
   connectDev,
   connectInjected,
+  disconnectWallet,
   isCurrentAccount,
   mainSignTypedData,
   mainWrite,
@@ -248,6 +249,18 @@ const newNonce = () => BigInt(Date.now()) * 1000n + BigInt(nonceCounter++ % 1000
 
 export default function Terminal() {
   const wallet = useWallet();
+  const walletMenu = useRef<HTMLDetailsElement | null>(null);
+  useEffect(() => {
+    // The wallet menu closes on a click outside it or on Escape.
+    const close = (e: Event) => {
+      const m = walletMenu.current;
+      if (!m?.open) return;
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !m.contains(e.target as Node)) m.open = false;
+    };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", close);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
+  }, []);
   const [instruments, setInstruments] = useState<Inst[]>([]);
   const [tickers, setTickers] = useState<Record<string, Ticker>>({});
   const [expiry, setExpiry] = useState<number | null>(null);
@@ -2056,8 +2069,9 @@ export default function Terminal() {
     <div className="app">
       <header className="top">
         <div className="brand" aria-label="Writ Trader">
-          <img className="brand-mark" src="/writ-mark.svg" width="29" height="29" alt="" />
-          <span>Writ<span className="brand-product">Trader</span></span>
+          <img className="brand-mark brand-glyph" src="/writ-glyph.svg" width="36" height="24" alt="" />
+          <span className="brand-word">Writ</span>
+          <span className="brand-product">Trader</span>
         </div>
         <span className="header-market">Terminal</span>
         <a className="header-link" href="/evidence" data-testid="evidence-link" title="GIWA Sepolia transactions from the preview, each with what it proves">Evidence <span aria-hidden="true">↗</span></a>
@@ -2093,7 +2107,26 @@ export default function Terminal() {
             )}
           </div>
         </details>
-        {account ? <span className="wallet-address num"><span className={`connection-dot ${sessionActive ? "live" : ""}`} />{cfg.local ? "Test wallet" : short(account)} · {sessionActive ? "Session active" : "No session"}</span> : cfg.local ? <button className="btn primary" data-testid="connect-dev" onClick={() => connectDev()}>Connect test wallet</button> : <button className="btn primary" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>Connect wallet</button>}
+        {account ? (
+          <details className="wallet-menu" ref={walletMenu}>
+            <summary className="wallet-address" data-testid="wallet-pill">
+              <img className="wallet-chain" src="/networks/giwa.png" width="22" height="22" alt="GIWA Sepolia" />
+              <span className="wallet-short num">{cfg.local ? "Test wallet" : short(account)}</span>
+              <span className={`connection-dot ${sessionActive ? "live" : ""}`} title={sessionActive ? "Trading session active" : "No trading session"} />
+              <span className="connection-chevron" aria-hidden="true">⌄</span>
+            </summary>
+            <div className="wallet-popover">
+              <div className="wallet-popover-head">
+                <img className="wallet-chain" src="/networks/giwa.png" width="32" height="32" alt="" />
+                <div>
+                  <strong className="num">{cfg.local ? "Test wallet" : short(account)}</strong>
+                  <span>GIWA Sepolia testnet</span>
+                </div>
+              </div>
+              <button className="btn wallet-disconnect" data-testid="wallet-disconnect" onClick={() => { if (walletMenu.current) walletMenu.current.open = false; void disconnectWallet(); }}>Disconnect</button>
+            </div>
+          </details>
+        ) : cfg.local ? <button className="btn primary" data-testid="connect-dev" onClick={() => connectDev()}>Connect test wallet</button> : <button className="btn primary" onClick={() => void connectInjected().catch((e) => toast(e.message, true))}>Connect wallet</button>}
       </header>
 
       {relayLine && <div className="strip">{relayLine}</div>}

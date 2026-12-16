@@ -1,19 +1,24 @@
-/* Design-kit desktop: one ink market surface, with a paper order ticket. */
+/* Design-kit desktop: one ink market surface; the order ticket is a raised
+   panel of the same ink. Type: General Sans for headings, Satoshi for text
+   (both from Fontshare's CSS API, as their licence does not allow putting the
+   files in this public repository) and Manrope for figures (Google Fonts). */
 :root {
-  --bg:#101924;
-  --panel:#101924;
-  --panel-2:#16222e;
-  --line:#30404e;
-  --line-2:#647482;
-  --text:#eff2f3;
-  --muted:#a8b5c0;
-  --dim:#a8b5c0;
-  --blue:#8bb9ff;
-  --blue-soft:#223b58;
+  --bg:#1b1a19;
+  --panel:#1b1a19;
+  --panel-2:#242320;
+  --line:#42403c;
+  --line-2:#79756d;
+  --text:#f2f1f0;
+  --muted:#b8b5af;
+  --dim:#b8b5af;
+  --blue:#b4bfd6;
+  --blue-soft:#403e3a;
   --purple:#dfb8ae;
-  --mono:Consolas,'Liberation Mono',Menlo,monospace;
-  --sans:'Writ Inter','Segoe UI',Arial,sans-serif;
-  --serif:Georgia,'Times New Roman',serif;
+  /* Figures use Manrope's tabular digits so columns line up. */
+  --mono:'Manrope','Writ Inter','Segoe UI',Arial,sans-serif;
+  --sans:'Satoshi','Writ Outfit','Segoe UI',Arial,sans-serif;
+  --display:'General Sans','Satoshi','Writ Outfit','Segoe UI',Arial,sans-serif;
+  --serif:var(--display);
 }
 @font-face {
   font-family:'Writ Inter';
@@ -26,6 +31,7 @@ html,body {
   font-family:var(--sans);
   font-size:14px;
   line-height:1.4;
+  font-variant-numeric:tabular-nums;
 }
 body {
   overflow-x:hidden;
@@ -38,14 +44,22 @@ body {
 }
 .num {
   font-family:var(--mono);
-  letter-spacing:-.035em;
+  font-feature-settings:'tnum' 1;
+  font-weight:500;
+  letter-spacing:-.01em;
+}
+.book-side-label td {
+  font-family:var(--sans);
+}
+h1,h2,h3,h4,.brand>span,.panel>h3,.tour-card h2,.tour-invite>strong {
+  font-family:var(--display);
 }
 .top {
   height:64px;
   min-height:64px;
   padding:0 30px;
   gap:32px;
-  background:#0d151e;
+  background:#171614;
 }
 .brand {
   gap:8px;
@@ -61,7 +75,7 @@ body {
 .brand-product {
   font-size:15px;
   font-weight:400;
-  color:#b9c4cb;
+  color:#c6c3be;
   letter-spacing:0;
   margin-left:7px;
 }
@@ -85,7 +99,7 @@ body {
   background:none;
   padding:0 0 0 18px;
   font:500 12px var(--sans);
-  color:#eff2f3;
+  color:#f2f1f0;
 }
 .wallet-address>.connection-dot {
   display:none;
@@ -114,7 +128,7 @@ body {
   width:20px;
   height:20px;
   font:12px/18px var(--sans);
-  border-color:#536372;
+  border-color:#67645e;
 }
 .connection-details summary {
   font-size:12px;
@@ -149,8 +163,8 @@ body {
   padding:4px 0 28px;
 }
 .market-heading h1 {
-  font:400 clamp(39px,3.45vw,52px)/1 var(--serif);
-  letter-spacing:-2.6px;
+  font:600 clamp(34px,3vw,46px)/1.05 var(--serif);
+  letter-spacing:-1.6px;
   margin:0;
 }
 .market-heading p {
@@ -160,7 +174,7 @@ body {
 }
 .index-summary {
   min-width:157px;
-  border-left:2px solid #516578;
+  border-left:2px solid #6a665f;
   padding:1px 0 1px 19px;
 }
 .index-summary>span {
@@ -180,7 +194,7 @@ body {
   max-height:none;
   grid-template-columns:minmax(0,1.7fr) minmax(240px,1fr);
   gap:23px;
-  border-top:1px solid #647482;
+  border-top:1px solid #79756d;
 }
 .panel {
   border:0;
@@ -209,7 +223,7 @@ body {
 .chain-details {
   font-size:9px;
   margin-left:auto;
-  color:#8d9eac;
+  color:#a29e97;
 }
 .chain-expiry {
   margin-left:0;
@@ -227,9 +241,9 @@ body {
   font-size:12px;
 }
 .tabs.pills button.on {
-  background:#23384d;
-  box-shadow:inset 0 0 0 1px #405c77;
-  color:#d9e7f9;
+  background:#3b3935;
+  box-shadow:inset 0 0 0 1px #605d57;
+  color:#eae9e8;
 }
 .chain-panel>.scroll {
   overflow-x:auto;
@@ -250,7 +264,7 @@ body {
   padding:0 8px;
   font-size:15px;
   height:42px;
-  border-bottom:1px solid #2b3946;
+  border-bottom:1px solid #3b3936;
 }
 .chain th {
   font:400 11px var(--sans);
@@ -262,7 +276,7 @@ body {
 .chain .strike {
   width:80px;
   text-align:center;
-  background:#1c2a38;
+  background:#2c2b28;
 }
 .chain thead .sides th {
   height:36px;
@@ -295,28 +309,28 @@ body {
   background:transparent;
 }
 .chain td.on {
-  background:#223b58;
-  box-shadow:inset 0 -1px #6586ab,inset 0 1px #6586ab;
-  color:#e6f1ff;
+  background:#403e3a;
+  box-shadow:inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
+  color:#f3f3f2;
 }
 .chain td.on.bid.edge {
-  box-shadow:inset 3px 0 #90bbff,inset 0 -1px #6586ab,inset 0 1px #6586ab;
+  box-shadow:inset 3px 0 #b7c2d8,inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
 }
 .chain td.on.ask.edge {
-  box-shadow:inset -3px 0 #90bbff,inset 0 -1px #6586ab,inset 0 1px #6586ab;
+  box-shadow:inset -3px 0 #b7c2d8,inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
 }
 .chain td.strike {
   color:#e8e9e5;
   font-weight:700;
 }
 .chain td.strike.on {
-  color:#bfdaff;
-  background:#1c2a38;
+  color:#d5dce9;
+  background:#2c2b28;
   box-shadow:none;
 }
 .selected-contract-side {
   font:600 9px/1 var(--sans);
-  color:#a3c9ff;
+  color:#c3ccdf;
   text-transform:none;
   letter-spacing:.25px;
   margin-top:1px;
@@ -329,7 +343,7 @@ body {
 }
 .spot-row span {
   border:0;
-  background:#101924;
+  background:#1b1a19;
   font:10px var(--mono);
   padding:0 6px;
 }
@@ -359,7 +373,7 @@ body {
 }
 .book-panel .h3-title {
   font:400 12px var(--sans);
-  color:#d8e3ec;
+  color:#e4e3e0;
   margin:0;
 }
 .book-panel .fill {
@@ -464,7 +478,7 @@ body {
   padding:0;
 }
 .account {
-  border-top:1px solid #647482;
+  border-top:1px solid #79756d;
   margin-top:26px;
   flex:none;
   min-height:0;
@@ -503,7 +517,7 @@ body {
 .account-detail-toggle {
   margin-left:auto;
   font-size:9px;
-  color:#8d9eac;
+  color:#a29e97;
 }
 .account>.scroll {
   overflow-x:auto;
@@ -553,7 +567,7 @@ body {
 .positions-table .btn.small:not(.link) {
   min-width:0;
   padding:3px 9px;
-  border:1px solid #627487;
+  border:1px solid #7a766f;
   border-radius:3px;
   font:12px var(--sans);
   background:none;
@@ -581,25 +595,28 @@ body {
   color:#dfb8ae;
 }
 .ticket-panel {
-  --text:#202824;
-  --muted:#50594f;
-  --dim:#50594f;
-  --line:#c4c5b7;
-  --line-2:#99a69c;
-  --blue:#21559d;
-  --purple:#315b72;
-  --bg:#eae8dd;
-  color-scheme:light;
+  /* A raised panel of the market's own ink, not a contrasting paper. */
+  --text:#f3f3f2;
+  --muted:#b8b5af;
+  --dim:#b8b5af;
+  --line:#3d3b37;
+  --line-2:#64615b;
+  --blue:#b4bfd6;
+  --purple:#dfb8ae;
+  --bg:#242320;
+  color-scheme:dark;
   color:var(--text);
-  background:#eae8dd;
-  border-top:4px solid #93baff;
-  border-radius:0;
+  background:linear-gradient(180deg,#292825 0,#242320 140px);
+  border:1px solid #3a3835;
+  border-top:2px solid #9baac9;
+  border-radius:10px;
+  box-shadow:0 18px 40px #0a0a0966;
   padding:0 22px 10px;
   max-height:calc(100vh - 108px);
   overflow:hidden;
 }
 .ticket-panel>h3 {
-  border-bottom:1px solid #c4c5b7;
+  border-bottom:1px solid #3d3b37;
   padding:9px 0;
   min-height:40px;
   font:600 14px var(--sans);
@@ -624,23 +641,23 @@ body {
   display:none;
 }
 .contract-title {
-  font:400 33px/1.1 var(--serif);
-  letter-spacing:-1.2px;
+  font:600 28px/1.15 var(--serif);
+  letter-spacing:-.8px;
   margin:13px 0 2px;
 }
 .contract-meta {
   font-size:12px;
-  color:#414d43;
+  color:#b8b5af;
 }
 .contract>.dim {
   font-size:13px;
-  color:#414d43;
+  color:#b8b5af;
   line-height:1.35;
   margin:7px 0 10px;
 }
 .ticket .seg {
   border:0;
-  border-bottom:1px solid #b4baad;
+  border-bottom:1px solid #3d3b37;
   border-radius:0;
   background:none;
   padding:0;
@@ -650,15 +667,15 @@ body {
 .seg button {
   padding:6px 0;
   font-size:13px;
-  color:#5a6259;
+  color:#b8b5af;
   border:0;
   background:none;
   border-radius:0;
 }
 .seg button.on.buy,.seg button.on.sell {
-  background:#dee1d9;
-  color:#173e71;
-  border-bottom:3px solid #21559d;
+  background:#353330;
+  color:#ecebe9;
+  border-bottom:3px solid #6d83b0;
   box-shadow:none;
   margin-bottom:-1px;
 }
@@ -671,29 +688,29 @@ body {
   position:relative;
 }
 .ticket .field label {
-  color:#414d43;
+  color:#b8b5af;
   font-size:11px;
   margin-bottom:3px;
   letter-spacing:0;
   text-transform:none;
 }
 .ticket input,.ticket select {
-  border:1px solid #929d92;
+  border:1px solid #4b4843;
   border-radius:3px;
   padding:6px 9px;
   height:33px;
-  background:#f0efe6;
-  color:#202824;
+  background:#1a1917;
+  color:#f3f3f2;
   font:15px var(--mono);
   width:100%;
   min-width:0;
 }
 .ticket .stepper {
   height:33px;
-  border:1px solid #929d92;
+  border:1px solid #4b4843;
   border-radius:3px;
   grid-template-columns:15px minmax(0,1fr) 15px;
-  background:#f0efe6;
+  background:#1a1917;
 }
 .ticket .stepper input {
   border:0;
@@ -704,23 +721,23 @@ body {
 }
 .ticket .stepper button {
   border:0;
-  color:#50594f;
+  color:#b8b5af;
   background:none;
   font-size:11px;
 }
 .ticket .quote-line {
   font-size:11px;
-  color:#414d43;
+  color:#b8b5af;
   padding:5px 0 9px;
   min-height:0;
 }
 .ticket .quote-line .btn {
   font-size:11px;
-  color:#21559d;
+  color:#6d83b0;
 }
 .ticket .headline {
   border:0;
-  border-top:1px solid #8f9b90;
+  border-top:1px solid #3d3b37;
   background:none;
   border-radius:0;
   padding:10px 0 0;
@@ -729,12 +746,12 @@ body {
 }
 .ticket .premium-label {
   font:500 12px var(--sans);
-  color:#35453d;
+  color:#b8b5af;
 }
 .ticket .premium-amount {
-  font:400 34px/1.16 var(--mono);
-  letter-spacing:-2px;
-  color:#202824;
+  font:600 32px/1.16 var(--mono);
+  letter-spacing:-1px;
+  color:#f3f3f2;
 }
 .ticket .premium-currency {
   font:12px var(--sans);
@@ -743,7 +760,7 @@ body {
 }
 .ticket .premium-basis {
   font-size:11px;
-  color:#414d43;
+  color:#b8b5af;
   margin-top:2px;
 }
 .ticket .collateral-summary {
@@ -751,8 +768,8 @@ body {
   justify-content:space-between;
   align-items:baseline;
   gap:5px;
-  border-top:1px solid #c4c5b7;
-  border-bottom:1px solid #c4c5b7;
+  border-top:1px solid #3d3b37;
+  border-bottom:1px solid #3d3b37;
   border-radius:0;
   background:none;
   margin:10px 0 0;
@@ -761,20 +778,20 @@ body {
 .collateral-summary>span {
   font-size:12px;
   min-width:0;
-  color:#202824;
+  color:#f3f3f2;
 }
 .collateral-summary strong {
   font-size:15px;
   white-space:nowrap;
   letter-spacing:-.6px;
-  color:#202824;
+  color:#f3f3f2;
   flex:none;
 }
 .ticket-state {
   font-size:13px;
   line-height:1.4;
   padding:8px 0 5px;
-  color:#414d43;
+  color:#b8b5af;
 }
 .ticket-state .dim {
   color:inherit;
@@ -796,17 +813,17 @@ body {
   border-radius:3px;
   padding:10px 6px;
   font:600 13px var(--sans);
-  background:#21559d;
+  background:#6d83b0;
   color:white;
 }
 .ticket .action>.small {
   font-size:9px;
   line-height:1.4;
   margin-top:5px;
-  color:#50594f;
+  color:#b8b5af;
 }
 .expiry-analysis {
-  border-top:1px solid #b4baad;
+  border-top:1px solid #3d3b37;
   padding-top:10px;
   margin-top:10px;
 }
@@ -849,16 +866,16 @@ body {
   max-height:80px;
 }
 .ticket .pf-label {
-  fill:#455348;
+  fill:#b8b5af;
 }
 .ticket details.more {
-  border-top:1px solid #b4baad;
+  border-top:1px solid #3d3b37;
   padding:6px 0 0;
   margin-top:4px;
 }
 .ticket details.more summary {
   font-size:12px;
-  color:#414d43;
+  color:#b8b5af;
 }
 .ticket .onboard {
   margin:0;
@@ -867,89 +884,234 @@ body {
 }
 .ticket .onboard .step {
   padding:8px;
-  background:#dce2dc;
-  border-color:#b4baad;
+  background:#2c2b28;
+  border-color:#3d3b37;
 }
 .ticket .onboard .step span,.ticket .onboard .dim,.ticket .onboard .muted {
-  color:#414d43;
+  color:#b8b5af;
 }
 .ticket .onboard .step .btn {
   color:white;
-  background:#21559d;
+  background:#6d83b0;
 }
 .ticket .onboard .btn.link {
-  color:#21559d;
+  color:#6d83b0;
 }
+/* Tour: raised ink cards with a clear step rail, a numbered heading and one
+   filled action, so they read as guidance rather than as page text. */
 .tour-card,.tour-invite,.tour-help-menu {
-  background:#f1f0e7;
-  border:0;
-  border-top:3px solid #94b9ff;
-  border-radius:1px;
-  color:#17231f;
-  box-shadow:none;
+  background:linear-gradient(180deg,#312f2c 0,#272623 100%);
+  border:1px solid #5d5a55;
+  border-radius:14px;
+  color:#f5f5f4;
+  box-shadow:0 22px 50px #07070799,0 0 0 1px #b4bfd614 inset;
   font-family:var(--sans);
 }
 .tour-card {
-  width:292px;
-  padding:17px 16px 0;
+  width:320px;
+  padding:16px 20px 0;
 }
-.tour-card h2 {
-  font:400 23px/1.15 var(--serif);
-  letter-spacing:-.5px;
+.tour-steps {
+  display:grid;
+  grid-template-columns:repeat(4,1fr);
+  gap:5px;
+  margin-bottom:12px;
+}
+.tour-steps i {
+  height:4px;
+  border-radius:4px;
+  background:#474540;
+}
+.tour-steps i.done {
+  background:#8799be;
+}
+.tour-steps i.current {
+  background:#bfc9dc;
+  box-shadow:0 0 10px #b4bfd680;
 }
 .tour-card-progress {
-  margin-bottom:8px;
-  color:#405246;
-  font:11px var(--mono);
+  margin-bottom:12px;
 }
 .tour-eyebrow {
-  display:none;
+  display:inline;
+  font:600 10.5px/1.2 var(--sans);
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  color:#bfc9dc;
+}
+.tour-heading {
+  align-items:center;
+  gap:11px;
+  margin-bottom:12px;
+}
+.tour-step-number {
+  flex:none;
+  display:grid;
+  place-items:center;
+  width:30px;
+  height:30px;
+  border-radius:50%;
+  background:#b4bfd6;
+  color:#1d1c1a;
+  font:700 14px/1 var(--sans);
+}
+.tour-card h2 {
+  font:600 20px/1.2 var(--sans);
+  letter-spacing:-.4px;
+  color:#fff;
 }
 .tour-card .tour-copy p {
-  color:#253e32;
-  font-size:12px;
-  line-height:1.5;
+  color:#d3d1cd;
+  font-size:13px;
+  line-height:1.55;
+  margin:0 0 8px;
+}
+.tour-card .tour-copy p:first-child {
+  color:#efefee;
 }
 .tour-card-actions {
-  margin-top:12px;
+  margin-top:16px;
 }
-.tour-next {
-  background:#21559d;
+.tour-next,.tour-start {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:8px;
   border:0;
-  border-radius:2px;
-  padding:6px 17px;
-  color:white;
+  border-radius:8px;
+  padding:9px 16px;
+  background:#6d83b0;
+  color:#fff;
+  font:600 13px/1 var(--sans);
+  cursor:pointer;
+  box-shadow:0 6px 16px #6d83b04d;
+  transition:background .15s, transform .15s;
 }
-.tour-back,.tour-dismiss {
-  color:#243b30;
+.tour-next:hover,.tour-start:hover {
+  background:#8295bb;
+  transform:translateY(-1px);
+}
+.tour-back {
+  border:1px solid #5d5a55;
+  border-radius:8px;
+  padding:8px 14px;
+  color:#dad8d5;
+  font:500 12.5px/1 var(--sans);
+}
+.tour-back:not(:disabled):hover {
+  border-color:#a09c93;
+  color:#fff;
+}
+.tour-dismiss {
+  color:#b6b3ad;
+  font:500 12px/1 var(--sans);
+}
+.tour-dismiss:hover {
+  color:#fff;
 }
 .tour-card-footer {
-  margin-top:10px;
-  padding-block:7px;
-  border-color:#c4c5b7;
+  margin-top:14px;
+  padding:10px 0 12px;
+  border-top:1px solid #4c4944;
 }
 .tour-card-footer span {
-  color:#526056;
-}
-.tour-progress-track {
-  display:none;
+  color:#a6a29a;
+  font-size:11px;
 }
 .tour-arrow {
-  background:#f1f0e7;
-  border-color:#c4c5b7;
+  width:12px;
+  height:12px;
+  background:#2d2b28;
+  border-color:#5d5a55;
 }
 .tour-ring {
-  stroke:#b8d5f6;
-  stroke-width:1;
+  stroke:#bfc9dc;
+  stroke-width:2;
+  filter:drop-shadow(0 0 6px #9baac999);
 }
 .tour-ring[data-final-step=true] {
   animation:none;
 }
-.tour-invite strong {
-  font-family:var(--serif);
+.tour-invite {
+  width:320px;
+  padding:18px 20px 20px;
+  overflow:hidden;
+}
+.tour-invite::before {
+  content:'';
+  position:absolute;
+  inset:0 0 auto;
+  height:3px;
+  background:linear-gradient(90deg,#9baac9,#bfc9dc 60%,#dfb8ae);
+}
+.tour-invite-top {
+  gap:10px;
+  margin-bottom:14px;
+}
+.tour-badge {
+  display:grid;
+  place-items:center;
+  width:32px;
+  height:32px;
+  border-radius:9px;
+  background:#b4bfd626;
+  border:1px solid #b4bfd655;
+  color:#cfd6e5;
+}
+.tour-invite>strong {
+  display:block;
+  font:600 21px/1.2 var(--sans);
+  letter-spacing:-.4px;
+  color:#fff;
+}
+.tour-invite p {
+  color:#d3d1cd;
+  font-size:13px;
+  line-height:1.5;
+  margin:6px 0 14px;
+}
+.tour-invite-steps {
+  display:grid;
+  grid-template-columns:repeat(4,1fr);
+  gap:6px;
+  list-style:none;
+  margin:0 0 16px;
+  padding:0;
+}
+.tour-invite-steps li {
+  display:grid;
+  justify-items:center;
+  gap:5px;
+  padding:8px 2px 7px;
+  border:1px solid #4c4944;
+  border-radius:9px;
+  background:#1d1c1b;
+  color:#dad8d5;
+  font:500 11px/1 var(--sans);
+}
+.tour-invite-steps li span {
+  display:grid;
+  place-items:center;
+  width:20px;
+  height:20px;
+  border-radius:50%;
+  background:#3b3936;
+  color:#bfc9dc;
+  font:700 11px/1 var(--sans);
+}
+.tour-start {
+  width:100%;
+  padding:11px 16px;
+  border-top:0;
+}
+.tour-help-menu {
+  padding:18px;
+}
+.tour-help-menu strong {
+  font:600 15px/1.25 var(--sans);
 }
 .tour-help-menu span {
-  color:#50594f;
+  color:#c8c5c0;
 }
 @media(max-height:805px) and (min-width:1181px) {
   .top {
@@ -1068,7 +1230,7 @@ body {
   }
   .chain-panel {
     order:1;
-    border-top:1px solid #647482;
+    border-top:1px solid #79756d;
   }
   .account {
     order:2;
@@ -1077,7 +1239,7 @@ body {
   .book-panel {
     order:3;
     margin-top:12px;
-    border-top:1px solid #647482;
+    border-top:1px solid #79756d;
     border-left:0;
     padding:0;
   }
@@ -1198,13 +1360,13 @@ body {
   z-index:1;
 }
 .chain td.cell.on {
-  box-shadow:inset 0 -1px #6586ab,inset 0 1px #6586ab;
+  box-shadow:inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
 }
 .chain td.cell.on:first-child {
-  box-shadow:inset 3px 0 #90bbff,inset 0 -1px #6586ab,inset 0 1px #6586ab;
+  box-shadow:inset 3px 0 #b7c2d8,inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
 }
 .chain td.cell.on:last-child {
-  box-shadow:inset -3px 0 #90bbff,inset 0 -1px #6586ab,inset 0 1px #6586ab;
+  box-shadow:inset -3px 0 #b7c2d8,inset 0 -1px #8f8a81,inset 0 1px #8f8a81;
 }
 .ticket .field:has(#ticket-price):after {
   content:'tUSDC / BTC';
@@ -1213,7 +1375,7 @@ body {
   bottom:8px;
   font:9px var(--sans);
   pointer-events:none;
-  color:#50594f;
+  color:#b8b5af;
 }
 .ticket #ticket-price {
   padding-right:70px;
@@ -1225,7 +1387,7 @@ body {
   bottom:9px;
   font:10px var(--sans);
   pointer-events:none;
-  color:#50594f;
+  color:#b8b5af;
 }
 .ticket .stepper input {
   padding-right:23px;
@@ -1235,7 +1397,7 @@ body {
   flex-wrap:wrap;
   justify-content:space-between;
   gap:0 8px;
-  border-top:1px solid #b4baad;
+  border-top:1px solid #3d3b37;
   margin-top:4px;
 }
 .ticket-details details.more {
@@ -1279,24 +1441,24 @@ body {
   }
 }
 .ticket-panel {
-  --white:#202824;
+  --white:#f3f3f2;
 }
 .ticket-panel .contract-title {
-  color:#202824;
+  color:#f3f3f2;
 }
 .ticket-panel .headline .big b.premium-amount {
-  color:#202824;
-  font:400 34px/1.16 var(--mono);
-  letter-spacing:-2px;
+  color:#f3f3f2;
+  font:600 32px/1.16 var(--mono);
+  letter-spacing:-1px;
 }
 .ticket-panel .premium-currency {
-  color:#202824;
+  color:#f3f3f2;
 }
 .ticket-panel .headline .premium-label {
-  color:#35453d;
+  color:#b8b5af;
 }
 .ticket-panel .figures .num {
-  color:#202824;
+  color:#f3f3f2;
 }
 table.chain th,table.chain td {
   padding:0 8px;
@@ -1312,7 +1474,7 @@ table.chain th,table.chain td {
 .chain-panel table.chain .strike {
   min-width:0;
   width:80px;
-  background:#1c2a38;
+  background:#2c2b28;
 }
 .chain-panel table.chain .sides th {
   font:600 14px var(--sans);
@@ -1385,24 +1547,867 @@ table.chain th,table.chain td {
   padding-right:7px;
 }
 
-/* Explicit contrast inside the paper-coloured help menu. */
+/* The help menu's tour button: the same filled action as the tour. */
 .tour-help-menu .btn {
-  background:#21559d;
+  background:#6d83b0;
   color:#fff;
-  border-color:#21559d;
+  border-color:#6d83b0;
+  border-radius:8px;
+  font-weight:600;
 }
 .tour-help-menu .btn:hover:not(:disabled) {
-  background:#19467f;
+  background:#8295bb;
   color:#fff;
-  border-color:#19467f;
+  border-color:#8295bb;
 }
 .tour-help-menu .btn:focus-visible {
-  outline:2px solid #21559d;
+  outline:2px solid #bfc9dc;
   outline-offset:3px;
 }
 .tour-help-menu .btn:disabled {
-  background:#d8ddd5;
-  color:#405246;
-  border-color:#aab5a8;
+  background:#363430;
+  color:#a6a29a;
+  border-color:#4c4944;
   opacity:1;
+}
+/* Recent trades: keep the size and party columns apart. */
+.book-panel .fill-inner>table:not(.depth-table) th:last-child,.book-panel .fill-inner>table:not(.depth-table) td:last-child {
+  padding-left:18px;
+}
+
+/* Order ticket layout: four calm blocks (contract, order form, cost,
+   outcome) separated by space and soft cards instead of stacked rules.
+   Nothing is removed; only grouping, spacing and hierarchy change. */
+.ticket-panel {
+  padding:0 20px 14px;
+}
+.ticket-panel>h3 {
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  min-height:52px;
+  padding:0;
+  border-bottom:1px solid #393733;
+  font:600 15px var(--display);
+  letter-spacing:-.1px;
+}
+.ticket-panel>h3 .section-hint {
+  padding:4px 10px;
+  border-radius:999px;
+  background:#2e2d2a;
+  color:#c9c7c3;
+  font:500 11px var(--sans);
+}
+.ticket-panel .ticket {
+  gap:16px;
+  padding:18px 0 6px;
+}
+.ticket .contract-title,.ticket-panel .contract-title {
+  font:600 27px/1.1 var(--display);
+  letter-spacing:-.6px;
+  margin:0 0 6px;
+  color:#fff;
+}
+.contract-meta {
+  font-size:12.5px;
+  color:#b5b2ab;
+}
+.contract>.dim {
+  font-size:13px;
+  line-height:1.5;
+  color:#c9c7c3;
+  margin:10px 0 0;
+}
+/* Buy / sell as one quiet pill switch. */
+.ticket .seg {
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:4px;
+  padding:4px;
+  margin:0;
+  background:#191816;
+  border:1px solid #393733;
+  border-radius:11px;
+}
+.ticket .seg button {
+  padding:9px 0;
+  border:0;
+  border-radius:8px;
+  color:#b5b2ab;
+  font:600 13.5px var(--sans);
+  transition:background .15s,color .15s;
+}
+.ticket .seg button:hover:not(.on) {
+  color:#efefee;
+}
+.ticket .seg button.on.buy {
+  background:#42403b;
+  color:#f2f1f0;
+  border:0;
+  margin:0;
+  box-shadow:inset 0 0 0 1px #77736b;
+}
+.ticket .seg button.on.sell {
+  background:#3f2b2a;
+  color:#f6ddd6;
+  border:0;
+  margin:0;
+  box-shadow:inset 0 0 0 1px #7a5049;
+}
+.ticket .row2 {
+  gap:12px;
+}
+.ticket .field label {
+  font:500 12px var(--sans);
+  color:#b8b5af;
+  margin-bottom:6px;
+}
+.ticket input,.ticket select {
+  height:42px;
+  border:1px solid #413f3b;
+  border-radius:10px;
+  padding:0 12px;
+  background:#191816;
+  color:#f7f6f5;
+  font:600 15px var(--mono);
+  transition:border-color .15s,box-shadow .15s;
+}
+.ticket input:focus,.ticket select:focus {
+  outline:0;
+  border-color:#8799be;
+  box-shadow:0 0 0 3px #8799be33;
+}
+.ticket .stepper {
+  height:42px;
+  border:1px solid #413f3b;
+  border-radius:10px;
+  background:#191816;
+  grid-template-columns:26px minmax(0,1fr) 26px;
+}
+.ticket .stepper:focus-within {
+  border-color:#8799be;
+  box-shadow:0 0 0 3px #8799be33;
+}
+.ticket .stepper input {
+  height:40px;
+  border:0;
+  box-shadow:none;
+  background:none;
+  text-align:center;
+  padding:0 26px 0 0;
+}
+.ticket .stepper button {
+  color:#b5b2ab;
+  font-size:15px;
+}
+.ticket .stepper button:hover {
+  color:#fff;
+}
+.ticket .field:has(#ticket-price):after {
+  bottom:14px;
+  right:12px;
+  font:500 10.5px var(--sans);
+  color:#9c988f;
+}
+.ticket .field:has(.stepper):after {
+  bottom:14px;
+  right:32px;
+  font:500 10.5px var(--sans);
+  color:#9c988f;
+}
+.ticket .quote-line {
+  margin-top:-8px;
+  padding:0;
+  font-size:12px;
+  color:#b5b2ab;
+}
+.ticket .quote-line .btn {
+  font-size:12px;
+  color:#bfc9dc;
+}
+/* Cost: one soft card, the figure first. */
+.ticket .headline {
+  padding:14px 16px;
+  background:#1d1c1a;
+  border:1px solid #393733;
+  border-radius:12px;
+}
+.ticket .premium-label,.ticket-panel .headline .premium-label {
+  font:500 12px var(--sans);
+  color:#b8b5af;
+}
+.ticket .premium-amount,.ticket-panel .headline .big b.premium-amount {
+  font:700 30px/1.2 var(--mono);
+  letter-spacing:-.8px;
+  color:#fff;
+}
+.ticket .premium-currency,.ticket-panel .premium-currency {
+  font:500 12px var(--sans);
+  color:#b8b5af;
+  margin-left:4px;
+}
+.ticket .premium-basis {
+  font-size:12px;
+  color:#a8a49c;
+  margin-top:4px;
+}
+.ticket-state {
+  padding:0;
+  margin-top:-6px;
+  font-size:12.5px;
+  color:#b8b5af;
+}
+.ticket .action>.btn {
+  height:46px;
+  border-radius:11px;
+  background:linear-gradient(180deg,#8295bb,#667dac);
+  box-shadow:0 8px 22px #6d83b040;
+  font:600 14px var(--sans);
+  letter-spacing:.1px;
+}
+.ticket .action>.btn:hover:not(:disabled) {
+  background:linear-gradient(180deg,#8e9fc2,#758ab5);
+}
+.ticket .action>.small {
+  margin-top:8px;
+  font-size:11px;
+  line-height:1.45;
+  text-align:center;
+  color:#9c988f;
+}
+/* Outcome at expiry: the same soft card, figures as quiet rows. */
+.expiry-analysis {
+  margin:0;
+  padding:14px 16px 12px;
+  background:#1d1c1a;
+  border:1px solid #393733;
+  border-radius:12px;
+}
+.expiry-analysis h4 {
+  margin:0 0 10px;
+  font:600 11px var(--display);
+  letter-spacing:.08em;
+  text-transform:uppercase;
+  color:#bfc9dc;
+}
+.ticket .figures {
+  display:grid;
+  gap:6px;
+}
+.ticket .figures .kv {
+  display:flex;
+  justify-content:space-between;
+  font-size:13px;
+  color:#c9c7c3;
+}
+.ticket-panel .figures .num {
+  color:#f7f6f5;
+  font-weight:600;
+}
+.ticket .payoff.compact {
+  margin-top:10px;
+}
+/* Order options and contract details: two quiet chips. */
+.ticket-details {
+  gap:8px;
+  justify-content:flex-start;
+  border-top:0;
+  margin:0;
+}
+.ticket-details details.more {
+  padding:0;
+}
+.ticket-details details.more>summary {
+  display:inline-flex;
+  align-items:center;
+  padding:6px 12px;
+  border:1px solid #413f3b;
+  border-radius:999px;
+  font:500 12px var(--sans);
+  color:#c9c7c3;
+  cursor:pointer;
+}
+.ticket-details details.more>summary:hover {
+  border-color:#716d66;
+  color:#fff;
+}
+.ticket-details details.more[open]>summary {
+  border-color:#8799be;
+  color:#f2f1f0;
+  margin-bottom:10px;
+}
+/* Keep the whole ticket in view at 900 px tall without losing the air. */
+.ticket-panel>h3 { min-height:48px; }
+.ticket-panel .ticket { gap:12px; padding:14px 0 2px; }
+.contract>.dim { margin-top:8px; }
+.ticket .seg button { padding:8px 0; }
+.ticket input,.ticket select,.ticket .stepper { height:40px; }
+.ticket .stepper input { height:38px; }
+.ticket .field:has(#ticket-price):after,.ticket .field:has(.stepper):after { bottom:13px; }
+.ticket .quote-line { margin-top:-6px; }
+.ticket .headline { padding:12px 14px; }
+.ticket .premium-amount,.ticket-panel .headline .big b.premium-amount { line-height:1.1; }
+.ticket-state { margin-top:-4px; }
+.ticket .action>.small { margin-top:6px; }
+.expiry-analysis { padding:12px 14px 10px; }
+.expiry-analysis h4 { margin-bottom:8px; }
+.ticket .figures { gap:4px; }
+.ticket .payoff.compact { margin-top:8px; }
+.ticket-panel { padding-bottom:6px; }
+.ticket-panel>h3 { min-height:46px; }
+.ticket-panel .ticket { gap:11px; }
+
+/* Soft theme: a deep warm-neutral ground, panels lifted by one or two tones,
+   hairline borders, and one quiet accent (mist blue) used only for the
+   selection and the main action. Hover and state changes fade, not snap. */
+:root {
+  --ground:#121211;
+  --raise:#191817;
+  --raise-2:#1f1e1c;
+  --hair:#272624;
+  --hair-2:#33312e;
+  --accent:#aebcf0;
+  --accent-ink:#10142a;
+  --accent-wash:#aebcf014;
+  --accent-edge:#aebcf055;
+  --brand:#2a3f90;
+  --sky:#a8b7f0;
+  --bg:var(--ground);
+  --panel:var(--ground);
+  --panel-2:var(--raise);
+  --line:var(--hair);
+  --blue:var(--accent);
+}
+html,body,.app {
+  background:var(--ground);
+}
+.top {
+  background:var(--ground);
+  border-bottom:1px solid var(--hair);
+}
+.market-heading {
+  border-color:var(--hair);
+}
+.panel,.chain-panel,.book-panel {
+  border-color:var(--hair);
+}
+table.chain th,table.chain td,.book-panel td,.book-panel th {
+  border-color:#1f1e1c;
+}
+button,.btn,a,table.chain td,.seg button,.tour-next,.tour-start {
+  transition:background-color .2s ease,color .2s ease,border-color .2s ease,box-shadow .2s ease,opacity .2s ease;
+}
+table.chain tbody tr:hover td {
+  background:#ffffff05;
+}
+/* Option chain selection: a wash of the accent and a thin accent edge. */
+.chain td.strike,.chain-panel table.chain td.strike {
+  background:var(--raise);
+}
+.chain td.on,.chain td.cell.on {
+  background:var(--accent-wash);
+  box-shadow:inset 0 -1px var(--accent-edge),inset 0 1px var(--accent-edge);
+  color:#f2f1ee;
+}
+.chain td.on.bid.edge,.chain td.cell.on:first-child {
+  box-shadow:inset 2px 0 var(--accent),inset 0 -1px var(--accent-edge),inset 0 1px var(--accent-edge);
+}
+.chain td.on.ask.edge,.chain td.cell.on:last-child {
+  box-shadow:inset -2px 0 var(--accent),inset 0 -1px var(--accent-edge),inset 0 1px var(--accent-edge);
+}
+.chain td.strike.on,.chain-panel table.chain td.strike.on {
+  background:#b4c6e81f;
+  color:#e6edf9;
+  box-shadow:inset 0 -1px var(--accent-edge),inset 0 1px var(--accent-edge);
+}
+.selected-contract-side {
+  color:var(--accent);
+}
+/* Order ticket: one soft raised panel, no coloured stripe. */
+.ticket-panel {
+  --bg:var(--raise);
+  --line:var(--hair-2);
+  background:var(--raise);
+  border:1px solid var(--hair);
+  border-top:1px solid var(--hair);
+  border-radius:16px;
+  box-shadow:0 1px 0 #ffffff08 inset,0 24px 48px #00000059;
+}
+.ticket-panel>h3 {
+  border-bottom-color:var(--hair);
+}
+.ticket-panel>h3 .section-hint {
+  background:var(--raise-2);
+  border:1px solid var(--hair-2);
+  color:#b9b6b0;
+}
+.ticket .headline,.expiry-analysis {
+  background:var(--raise-2);
+  border-color:var(--hair);
+  border-radius:12px;
+}
+.ticket input,.ticket select,.ticket .stepper,.ticket .seg {
+  background:#141413;
+  border-color:var(--hair-2);
+}
+.ticket .stepper input {
+  background:none;
+}
+.ticket input:focus,.ticket select:focus,.ticket .stepper:focus-within {
+  border-color:var(--accent-edge);
+  box-shadow:0 0 0 3px var(--accent-wash);
+}
+.ticket .seg button.on.buy {
+  background:#b4c6e81c;
+  color:#e6edf9;
+  box-shadow:inset 0 0 0 1px var(--accent-edge);
+}
+.ticket .seg button.on.sell {
+  background:#dfb8ae1a;
+  color:#f3e1dc;
+  box-shadow:inset 0 0 0 1px #dfb8ae55;
+}
+.ticket .quote-line .btn,.expiry-analysis h4 {
+  color:var(--accent);
+}
+/* The one filled action: the accent, with dark ink, no glow. */
+.ticket .action>.btn,.tour-next,.tour-start,.tour-help-menu .btn {
+  background:var(--accent);
+  background-image:none;
+  color:var(--accent-ink);
+  border-color:var(--accent);
+  box-shadow:none;
+}
+.ticket .action>.btn:hover:not(:disabled),.tour-next:hover,.tour-start:hover,.tour-help-menu .btn:hover:not(:disabled) {
+  background:#c4cef5;
+  background-image:none;
+  color:var(--accent-ink);
+  transform:none;
+}
+.ticket .action>.btn:disabled {
+  background:var(--raise-2);
+  color:#8f8a81;
+  border-color:var(--hair-2);
+}
+.ticket-details details.more>summary {
+  border-color:var(--hair-2);
+  background:var(--raise-2);
+}
+.ticket-details details.more[open]>summary {
+  border-color:var(--accent-edge);
+  color:#e6edf9;
+}
+/* Tour cards follow the same ground. */
+.tour-card,.tour-invite,.tour-help-menu {
+  background:var(--raise);
+  border-color:var(--hair-2);
+  box-shadow:0 24px 56px #00000080,0 1px 0 #ffffff0a inset;
+}
+.tour-invite::before {
+  background:linear-gradient(90deg,#b4c6e8,#dfb8ae);
+  opacity:.7;
+}
+.tour-steps i { background:var(--hair-2); }
+.tour-steps i.done { background:#8a9ab8; }
+.tour-steps i.current { background:var(--accent); box-shadow:none; }
+.tour-step-number { background:var(--accent); color:var(--accent-ink); }
+.tour-eyebrow,.tour-invite-steps li span { color:var(--accent); }
+.tour-invite-steps li { background:#141413; border-color:var(--hair-2); }
+.tour-invite-steps li span { background:var(--raise-2); }
+.tour-badge { background:var(--accent-wash); border-color:var(--accent-edge); color:var(--accent); }
+.tour-arrow { background:var(--raise); border-color:var(--hair-2); }
+.tour-ring { stroke:var(--accent); filter:none; }
+.tour-card-footer { border-top-color:var(--hair); }
+
+/* Header: the payoff mark, a quiet wordmark, the current page as a soft pill,
+   and every control as the same rounded, hairline-bordered chip. */
+.top {
+  height:68px;
+  min-height:68px;
+  gap:6px;
+  padding:0 28px;
+  background:var(--ground);
+  border-bottom:1px solid var(--hair);
+}
+.brand {
+  display:flex;
+  align-items:center;
+  gap:10px;
+  margin-right:26px;
+  letter-spacing:0;
+}
+.brand-mark {
+  width:30px;
+  height:24px;
+  flex:none;
+}
+.brand .brand-word {
+  font:600 21px/1 var(--display);
+  letter-spacing:-.5px;
+  color:#f4f3f0;
+}
+.brand .brand-product {
+  margin:0;
+  padding-left:10px;
+  border-left:1px solid var(--hair-2);
+  font:500 11px/14px var(--sans);
+  letter-spacing:.16em;
+  text-transform:uppercase;
+  color:#9c988f;
+}
+.header-market,.header-link {
+  display:inline-flex;
+  align-items:center;
+  height:36px;
+  padding:0 14px;
+  border:0;
+  border-radius:10px;
+  font:500 14px/1 var(--display);
+  letter-spacing:-.1px;
+}
+.header-market {
+  background:var(--raise-2);
+  color:#f4f3f0;
+  box-shadow:inset 0 0 0 1px var(--hair);
+}
+.header-link {
+  color:#a8a49c;
+  text-decoration:none;
+}
+.header-link:hover {
+  color:#f4f3f0;
+  background:#ffffff08;
+}
+.header-link span {
+  color:inherit;
+  opacity:.7;
+  margin-left:5px;
+}
+.connection-details>summary,.tour-help summary,.wallet-address,.top>.btn.primary,.top>[data-testid=connect-dev] {
+  height:38px;
+  border:1px solid var(--hair-2);
+  border-radius:11px;
+  background:var(--raise);
+  color:#e9e7e2;
+  font:500 13px/1 var(--sans);
+  transition:background-color .2s ease,border-color .2s ease,color .2s ease;
+}
+.connection-details>summary {
+  padding:0 13px;
+  gap:8px;
+}
+.connection-details>summary:hover,.tour-help summary:hover,.top>.btn.primary:hover {
+  background:var(--raise-2);
+  border-color:#45423e;
+}
+.connection-details .connection-chevron {
+  opacity:.6;
+  transform:translateY(-2px);
+}
+.connection-dot.live {
+  background:#8fd3b6;
+  box-shadow:0 0 0 3px #8fd3b61f;
+}
+.tour-help {
+  margin:0 4px;
+}
+.tour-help summary {
+  width:38px;
+  display:grid;
+  place-items:center;
+  padding:0;
+  font:500 14px/1 var(--sans);
+}
+.wallet-address {
+  display:inline-flex;
+  align-items:center;
+  gap:9px;
+  padding:0 14px;
+  font-family:var(--sans);
+  font-feature-settings:normal;
+}
+.wallet-address>.connection-dot {
+  display:inline-block;
+}
+.top>.btn.primary,.top>[data-testid=connect-dev] {
+  padding:0 16px;
+  background:var(--accent);
+  border-color:var(--accent);
+  color:var(--accent-ink);
+  font-weight:600;
+}
+.top>.btn.primary:hover,.top>[data-testid=connect-dev]:hover {
+  background:#c4cef5;
+  border-color:#c4cef5;
+}
+
+/* Account area: the same soft raised card as the ticket, pill tabs, small
+   tracked column labels and a calm empty state. */
+.account {
+  margin-top:22px;
+  padding:6px 20px 2px;
+  background:var(--raise);
+  border:1px solid var(--hair);
+  border-radius:16px;
+}
+.account-bar {
+  min-height:52px;
+  border-bottom:1px solid var(--hair);
+}
+.account .tabs,.position-tabs {
+  gap:4px;
+  align-items:center;
+}
+.account .tabs button {
+  height:34px;
+  padding:0 13px;
+  border:0;
+  border-radius:9px;
+  background:none;
+  color:#a8a49c;
+  font:500 13.5px/1 var(--display);
+  letter-spacing:-.1px;
+}
+.account .tabs button:hover {
+  color:#f4f3f0;
+  background:#ffffff08;
+}
+.account .tabs button.on {
+  border:0;
+  background:var(--raise-2);
+  color:#f4f3f0;
+  box-shadow:inset 0 0 0 1px var(--hair-2);
+}
+.account .account-detail-toggle.account-detail-toggle {
+  padding:6px 11px;
+  border:1px solid var(--hair-2);
+  border-radius:999px;
+  font:500 11.5px/1 var(--sans);
+  color:#c9c7c3;
+}
+.account .account-detail-toggle.account-detail-toggle:hover {
+  border-color:var(--accent-edge);
+  color:#e6edf9;
+}
+.account th,.positions-table th {
+  height:40px;
+  font:500 10.5px/1 var(--sans);
+  letter-spacing:.12em;
+  text-transform:uppercase;
+  color:#8f8a81;
+  border-color:var(--hair);
+}
+.account td {
+  border-color:var(--hair);
+}
+.account td[colspan],.account .market-empty,.account td.empty {
+  font:400 13.5px/1.5 var(--sans);
+  color:#a8a49c;
+  padding-top:22px;
+  padding-bottom:22px;
+}
+.market-footer {
+  margin-top:14px;
+  padding:14px 2px;
+  border-top:0;
+  font:400 12px var(--sans);
+  color:#8f8a81;
+}
+.account .account-detail-toggle.account-detail-toggle {
+  border-style:solid;
+  background:none;
+}
+
+/* Brand logo: the Writ tile in its own blue, with a faint rim of light. */
+.brand-mark {
+  width:30px;
+  height:30px;
+  border-radius:7px;
+  box-shadow:0 0 0 1px #ffffff14,0 6px 16px #2a3f9059;
+}
+
+/* Soft brand-blue accents on the labels that carry the key facts: where the
+   market is, which side, which strike, and when it stops. */
+.index-summary>span,
+.chain-panel th.side-calls,
+.chain-panel th.strike,
+.chain td.strike .num,
+.chain-note span,
+.chain-head .chain-details,
+.book-panel h3 .h3-title,
+.book-mark>span,
+.contract-meta,
+.ticket-panel>h3 .section-hint,
+.market-footer>span:first-child,
+.positions-table td:first-child .position-subline {
+  color:var(--sky);
+}
+.chain-panel th.side-calls>span,.chain-panel th.side-puts>span {
+  color:#8f8a81;
+}
+.chain-panel th.side-puts {
+  color:#dfb8ae;
+}
+.ticket-panel>h3 .section-hint {
+  background:#a8b7f012;
+  border-color:#a8b7f033;
+}
+.tabs.pills button.on {
+  background:#a8b7f01c;
+  color:#dfe5fb;
+  box-shadow:inset 0 0 0 1px #a8b7f040;
+}
+.header-market {
+  color:#dfe5fb;
+  background:#a8b7f014;
+  box-shadow:inset 0 0 0 1px #a8b7f02e;
+}
+.account .tabs button.on {
+  background:#a8b7f014;
+  color:#dfe5fb;
+  box-shadow:inset 0 0 0 1px #a8b7f02e;
+}
+.market-heading h1 {
+  background:linear-gradient(180deg,#ffffff 30%,#c9d2f6);
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+}
+.chain-panel table.chain .sides th.side-calls { color:var(--sky) !important; }
+.chain-panel table.chain .sides th.side-puts { color:#dfb8ae !important; }
+.chain-panel table.chain thead tr:not(.sides) th.strike { color:var(--sky) !important; }
+/* The W alone in the brand blue, no tile. */
+.brand-mark.brand-glyph {
+  width:36px;
+  height:24px;
+  border-radius:0;
+  box-shadow:none;
+}
+/* Lift the W off the dark ground, and set TRADER at the height of Writ. */
+.brand-mark.brand-glyph {
+  filter:drop-shadow(0 0 10px #4a63d466) drop-shadow(0 1px 0 #ffffff1a);
+}
+.brand {
+  align-items:center;
+  gap:11px;
+}
+.brand .brand-word {
+  font:600 22px/1 var(--display);
+  letter-spacing:-.4px;
+}
+.brand .brand-product {
+  display:inline-flex;
+  align-items:center;
+  height:22px;
+  padding-left:11px;
+  font:500 16px/1 var(--sans);
+  letter-spacing:.16em;
+  color:#9c988f;
+}
+
+/* Wallet pill: network badge, short address and a session dot in one soft
+   capsule; it opens a small menu with the session state and Disconnect. */
+.wallet-menu {
+  position:relative;
+  order:2;
+  z-index:30;
+}
+.wallet-menu>summary {
+  list-style:none;
+  cursor:pointer;
+}
+.wallet-menu>summary::-webkit-details-marker {
+  display:none;
+}
+.top .wallet-menu>summary.wallet-address {
+  height:40px;
+  padding:0 14px 0 7px;
+  gap:10px;
+  border-radius:999px;
+  border:1px solid var(--hair-2);
+  background:linear-gradient(180deg,#1f1e1c,#191817);
+  box-shadow:inset 0 1px 0 #ffffff0d;
+  font:500 14px/1 var(--sans);
+  letter-spacing:.2px;
+  color:#f2f1ee;
+}
+.top .wallet-menu>summary.wallet-address:hover,.wallet-menu[open]>summary.wallet-address {
+  border-color:#4a4743;
+  background:linear-gradient(180deg,#25231f,#1d1c1a);
+}
+.wallet-chain {
+  width:26px;
+  height:26px;
+  border-radius:50%;
+  flex:none;
+}
+.wallet-short {
+  font-family:var(--sans);
+  font-feature-settings:normal;
+}
+.wallet-menu .connection-dot {
+  width:6px;
+  height:6px;
+}
+.wallet-menu .connection-chevron {
+  opacity:.55;
+  transform:translateY(-2px);
+  transition:transform .2s ease;
+}
+.wallet-menu[open] .connection-chevron {
+  transform:translateY(2px) rotate(180deg);
+}
+.wallet-popover {
+  position:absolute;
+  right:0;
+  top:50px;
+  width:300px;
+  padding:16px;
+  display:grid;
+  gap:14px;
+  background:var(--raise);
+  border:1px solid var(--hair-2);
+  border-radius:16px;
+  box-shadow:0 24px 56px #00000080,inset 0 1px 0 #ffffff0a;
+  animation:wallet-pop .18s ease-out;
+}
+@keyframes wallet-pop {
+  from { opacity:0; transform:translateY(-4px); }
+  to { opacity:1; transform:none; }
+}
+.wallet-popover-head {
+  display:flex;
+  align-items:center;
+  gap:12px;
+}
+.wallet-popover-head .wallet-chain {
+  width:34px;
+  height:34px;
+}
+.wallet-popover-head strong {
+  display:block;
+  font:600 16px/1.2 var(--sans);
+  color:#f4f3f0;
+}
+.wallet-popover-head span {
+  font-size:12px;
+  color:var(--sky);
+}
+.wallet-popover .wallet-disconnect {
+  height:38px;
+  border:1px solid #dfb8ae40;
+  border-radius:10px;
+  background:#dfb8ae12;
+  color:#f0cfc6;
+  font:600 13px/1 var(--sans);
+}
+.wallet-popover .wallet-disconnect:hover {
+  background:#dfb8ae24;
+  border-color:#dfb8ae70;
+  color:#fff;
+}
+.wallet-popover {
+  white-space:normal;
+  grid-template-columns:minmax(0,1fr);
+  cursor:default;
 }

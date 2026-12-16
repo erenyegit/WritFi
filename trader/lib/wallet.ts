@@ -87,10 +87,14 @@ export function connectDev(fresh = false) {
   set({ address: account.address, mode: "dev", requests: 0 });
 }
 
+/** Set when the user disconnects here, so a reload does not reconnect without asking. */
+const disconnectedKey = () => `writ.trader.disconnected.${cfg.clearing.toLowerCase()}`;
+
 export async function connectInjected() {
   const eth = (window as any).ethereum;
   if (!eth) throw new Error("no browser wallet found");
   const [address] = (await eth.request({ method: "eth_requestAccounts" })) as Address[];
+  localStorage.removeItem(disconnectedKey());
   await switchToGiwa(eth);
   watchInjected(eth);
   // The wallet moved to another account during the network prompt (the
@@ -117,6 +121,7 @@ export async function restoreWallet() {
   }
   const eth = (window as any).ethereum;
   if (!eth) return;
+  if (localStorage.getItem(disconnectedKey())) return;
   // Also before any account is granted: connecting from MetaMask itself then connects the page.
   watchInjected(eth);
   const [address] = ((await eth.request({ method: "eth_accounts" })) ?? []) as Address[];
@@ -147,6 +152,7 @@ function watchInjected(eth: any) {
       return;
     }
     if (isCurrentAccount(next)) return;
+    if (!state.address && localStorage.getItem(disconnectedKey())) return;
     client = createWalletClient({ account: next, chain, transport: custom(eth) });
     set({ address: next, mode: "injected", prompt: null });
   });
@@ -185,6 +191,26 @@ async function switchToGiwa(eth: any) {
 export function disconnect() {
   client = null;
   set({ address: null, mode: null, prompt: null });
+}
+
+/**
+ * Disconnect at the user's request: forget the wallet here, and ask a browser
+ * wallet to drop this site's account permission where it supports that
+ * (MetaMask's wallet_revokePermissions). Either way a reload stays
+ * disconnected until Connect wallet is pressed again. The session key in this
+ * browser is kept; it is tied to the account and is used again on reconnect.
+ */
+export async function disconnectWallet() {
+  const injected = state.mode === "injected";
+  if (injected) localStorage.setItem(disconnectedKey(), "1");
+  disconnect();
+  if (!injected) return;
+  const eth = (window as any).ethereum;
+  try {
+    await eth?.request?.({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] });
+  } catch {
+    /* not supported by this wallet: the stored flag keeps the page disconnected */
+  }
 }
 
 export function answerPrompt(ok: boolean) {
