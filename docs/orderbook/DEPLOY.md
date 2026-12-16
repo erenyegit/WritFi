@@ -700,9 +700,30 @@ Testing, from the matcher container's terminal in Coolify:
    ```
    `web/scripts/expiry-report.mjs` gave the same figures for that expiry.
 3. After the task is saved, its log has one line a minute, in the form
-   `earn-alert: block … · … of … positions read (ids …) · overdue: none`.
-   A check reads from the lowest position id that was still Open at the
-   previous check. Settled is final, so nothing below that id can be Open.
+   `earn-alert: block … · … new read (ids …) · … past expiry read again · … open of … · overdue: none`
+   (`no new ids` when no position was written since the last check).
+
+How a check reads the chain. The state keeps the ids it has read
+(`scannedTo`) and, of those, the ones last read Open with their expiry
+(`openIds`). A position leaves Open only by settling, which WritOptions allows
+once its expiry has passed, and Settled is final. So a check reads, at one
+block, only:
+- the known Open positions whose expiry has passed, through Multicall3, 500 per
+  call (on a Friday fixing, about 6 calls for 3,000 positions);
+- the ids from `scannedTo` on, 200 per `getPositions` call.
+
+Before this, every check read from the lowest Open id on. With weekly
+positions open for weeks, that was about 180 pages a minute in December 2026,
+more than a run's 40 s, and the runs failed "out of time for this run".
+
+A check that runs out of time or fails part way keeps what it read in the
+state (`scannedTo`, `openIds`, and `recheck` for the positions already read
+again), and the next run goes on from there; no id is skipped. Until a check
+has read every id, it counts as a failed check: it never says "overdue: none",
+it adds to the failed-check count, and "can be read again" is sent only after
+a complete check. The first runs after this version, or after the state is
+lost, read from the old `scanFrom` watermark (from id 1 without one) over as
+many runs as that takes.
 
 `--once` (one check, then exit) is the default. Tests:
 `cd matcher && node --test test/earn-alert.test.ts`. They use local stand-ins
