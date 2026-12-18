@@ -204,6 +204,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
                       connect={open.connect}
                       finalWavePost={open.finalWavePost}
                       fridayPost={open.fridayPost}
+                      settledPost={open.settledPost}
                       contest={open.contest}
                       onAccount={onAccount}
                       auth={auth}

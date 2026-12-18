@@ -108,6 +108,29 @@ export function fridayPostId(): string | null {
   return null;
 }
 
+let settledWarned = false;
+
+/**
+ * The December settlements post on X, from EARLY_DECEMBER_SETTLEMENTS_POST:
+ * its link or id, set once the post is live. Until then the step is not listed
+ * and cannot be verified. Read as text only, like EARLY_FRIDAY_SETTLEMENT_POST:
+ * a link must name @Writ_Fi (or be the i/status form), and the id must not be a
+ * post another step already asks for.
+ */
+export function settledPostId(): string | null {
+  const raw = process.env.EARLY_DECEMBER_SETTLEMENTS_POST ?? "";
+  if (!raw.trim()) return null;
+  const id = postIdFromSetting(raw, X_HANDLE);
+  if (id && ![X_POST_ID, ARTICLE_POST_ID, BETA_POST_ID, finalWavePostId(), fridayPostId()].includes(id)) return id;
+  if (!settledWarned) {
+    settledWarned = true;
+    console.error(
+      "[early] EARLY_DECEMBER_SETTLEMENTS_POST is not a post id or a link naming @Writ_Fi, or it is a post another step uses; its step stays hidden.",
+    );
+  }
+  return null;
+}
+
 /** Why linking an X account was refused, for the message the page shows. */
 export class XLinkError extends Error {
   constructor(readonly reason: "taken" | "locked") {
@@ -701,6 +724,44 @@ export async function confirmAnnouncement(
   if (replied === "no") return "announcenoreply";
   await db.tx((q) => award(q, address, step, `@${me.x_handle}`));
   return done;
+}
+
+export type SettledOutcome = "settleddone" | "settlednolike" | "off" | "likenox" | "likeother" | "likelimit" | "likefailed";
+
+const SETTLED_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, SettledOutcome> = {
+  no: "settlednolike",
+  other: "likeother",
+  limit: "likelimit",
+  failed: "likefailed",
+};
+
+/**
+ * "December settlements on X", back from Sign in with X: the linked X account
+ * has liked the post (read from its own newest likes, like the like step).
+ * Nothing else is asked: no repost, no reply, and no search with the site's own
+ * X keys. Like the like step, it costs one of the wallet's daily checks on X.
+ */
+export async function confirmSettledLike(
+  wallet: string,
+  code: string,
+  verifier: string,
+  redirect: string,
+): Promise<SettledOutcome> {
+  const address = wallet.toLowerCase();
+  const db = await getDb();
+  if (await credited(db.query, address, "december_settlements")) return "settleddone";
+  const postId = settledPostId();
+  if (!xConnectOpen() || !postId) return "off";
+  const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
+    `select x_handle, x_id from early_users where address = $1`,
+    [address],
+  );
+  if (!me?.x_id) return "likenox";
+
+  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  if (read !== "yes") return SETTLED_LIKE_OUTCOMES[read];
+  await db.tx((q) => award(q, address, "december_settlements", `@${me.x_handle ?? ""}`));
+  return "settleddone";
 }
 
 export type ReplyOutcome =

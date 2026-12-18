@@ -1,7 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { clearXAuth, publicOrigin, readXAuth, sessionAddress } from "@/lib/early/session";
-import { confirmAnnouncement, confirmArticle, confirmFridayReply, confirmLike, linkX, XLinkError } from "@/lib/early/store";
+import {
+  confirmAnnouncement,
+  confirmArticle,
+  confirmFridayReply,
+  confirmLike,
+  confirmSettledLike,
+  linkX,
+  XLinkError,
+} from "@/lib/early/store";
 import { profileFromCode, redirectUri } from "@/lib/early/xoauth";
 
 export const dynamic = "force-dynamic";
@@ -12,7 +20,8 @@ export const dynamic = "force-dynamic";
  * is linked to that wallet, which also decides the wallet's referral. A sign-in
  * for the like, the article or an announcement step links nothing and only
  * reads the like (an announcement then looks for the repost and the reply, the
- * Friday settlement step reads the pasted reply). The
+ * Friday settlement step reads the pasted reply; the December settlements step
+ * reads only the like). The
  * page shows the outcome from ?x=.
  */
 export async function GET(req: NextRequest) {
@@ -45,6 +54,9 @@ export async function GET(req: NextRequest) {
     if (pending.check === "announce") {
       const step = pending.step ?? "beta_announcement";
       return finish(await confirmAnnouncement(pending.address, step, code, pending.verifier, redirectUri(origin)));
+    }
+    if (pending.check === "settled") {
+      return finish(await confirmSettledLike(pending.address, code, pending.verifier, redirectUri(origin)));
     }
     if (pending.check === "reply") {
       if (!pending.reply) return finish("replybad");

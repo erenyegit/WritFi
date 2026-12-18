@@ -42,6 +42,8 @@ interface Props {
   finalWavePost: string | null;
   /** The Friday settlement post on X, once its link is set. */
   fridayPost: string | null;
+  /** The December settlements post on X, once its link is set. */
+  settledPost: string | null;
   /** The X contest, once its challenge post is set. */
   contest: OpenSteps["contest"];
   /** What came back from Sign in with X, worth saying. */
@@ -158,6 +160,7 @@ function Controls({
   connect,
   finalWavePost,
   fridayPost,
+  settledPost,
   contest,
   onAccount,
   auth,
@@ -233,6 +236,8 @@ function Controls({
       return finalWavePost ? <AnnouncementStep account={account} step="final_wave" postUrl={finalWavePost} /> : null;
     case "friday_settlement":
       return fridayPost ? <FridayStep account={account} postUrl={fridayPost} /> : null;
+    case "december_settlements":
+      return settledPost ? <SettledStep account={account} postUrl={settledPost} /> : null;
     case "explain_option":
       return contest ? (
         <ContestStep account={account} contest={contest} inviteUrl={inviteUrl} onAccount={onAccount} />
@@ -729,6 +734,32 @@ function FridayStep({ account, postUrl }: { account: Account; postUrl: string })
       <p className="mt-3 text-[13px] leading-snug text-ink-400">
         From @{account.x}, reply to the post itself. Claiming reads your 5 latest likes on X, so claim before you like
         anything else.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * December settlements on X: like the post, nothing else. Likes are private, so
+ * the check signs in to X once more to read the latest likes, as the like step
+ * does, and comes back with the result.
+ */
+function SettledStep({ account, postUrl }: { account: Account; postUrl: string }) {
+  if (!account.x) return <ConnectFirst action="like" />;
+  return (
+    <div className="max-w-md">
+      <div className="flex flex-wrap items-center gap-2">
+        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
+          <XIcon className="h-3.5 w-3.5" />
+          Open post on X ↗
+        </a>
+        <a href={`${CONNECT_URL}?check=settled`} className="btn-ink btn-sm">
+          Check my like
+        </a>
+      </div>
+      <p className="mt-3 text-[13px] leading-snug text-ink-400">
+        Likes are private on X, so X asks you to allow one read of your 5 latest likes on @{account.x}. Check right
+        after you like.
       </p>
     </div>
   );

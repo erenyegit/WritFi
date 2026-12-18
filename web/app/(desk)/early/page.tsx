@@ -92,6 +92,14 @@ const X_NOTICES: Record<string, XNotice> = {
     text: `Friday settlement mission completed. +${questById("friday_settlement")?.points ?? 0} WP added to your pass.`,
     tone: "info",
   },
+  settleddone: {
+    text: `December settlements mission completed. +${questById("december_settlements")?.points ?? 0} WP added to your pass.`,
+    tone: "info",
+  },
+  settlednolike: {
+    text: "We do not see your like among your 5 latest likes. Like the post, or unlike it and like it again if you liked it a while ago, then check right away.",
+    tone: "error",
+  },
   replybad: { text: "That is not a link to a post on X. Copy your reply's link from X and paste it again.", tone: "error" },
   replytaken: { text: "That reply has already been used by another wallet.", tone: "error" },
   replygone: { text: "We could not find that reply on X. Check the link, and that the post is public.", tone: "error" },

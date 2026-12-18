@@ -9,6 +9,7 @@ import {
   followQuestOpen,
   getAccount,
   postQuestOpen,
+  settledPostId,
   testnetQuestOpen,
   xConnectOpen,
 } from "@/lib/early/store";
@@ -23,6 +24,7 @@ export async function GET(req: NextRequest) {
     const account = address ? await getAccount(address) : null;
     const finalWave = finalWavePostId();
     const friday = fridayPostId();
+    const settled = settledPostId();
     // The contest's settings live in the database: none while it is not reachable, which shows no contest.
     const contest = await contestState().catch(() => null);
     return NextResponse.json(
@@ -34,6 +36,7 @@ export async function GET(req: NextRequest) {
         xConnect: xConnectOpen(),
         finalWavePost: finalWave ? `${X_URL}/status/${finalWave}` : null,
         fridayPost: friday ? `${X_URL}/status/${friday}` : null,
+        settledPost: settled ? `${X_URL}/status/${settled}` : null,
         contest: contest?.post ? contest : null,
       },
       { headers: noStore },

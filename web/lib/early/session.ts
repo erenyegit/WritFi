@@ -3,7 +3,7 @@ import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypt
 import type { NextRequest, NextResponse } from "next/server";
 
 import { EarlyUnavailable } from "./errors";
-import { isAnnouncementId, type AnnouncementId } from "./quests";
+import { isAnnouncementId, isXCheck, type AnnouncementId, type XCheck } from "./quests";
 
 /**
  * Who is signed in, kept in one HMAC-signed, httpOnly cookie. Nothing about
@@ -104,9 +104,10 @@ export interface XAuth {
   address: string;
   /**
    * Set when this sign-in checks a like instead of linking an account: for the
-   * like step, the article step, an announcement step, or the Friday settlement step.
+   * like step, the article step, an announcement step, the Friday settlement
+   * step, or the December settlements step.
    */
-  check?: "like" | "article" | "announce" | "reply";
+  check?: XCheck;
   /** The article step's answer, checked again when X sends the person back. */
   answer?: string;
   /** Which announcement step an announce check is for; a sign-in started without one is for beta_announcement. */
@@ -137,7 +138,7 @@ export function readXAuth(req: NextRequest): XAuth | null {
       state,
       verifier,
       address,
-      check: check === "like" || check === "article" || check === "announce" || check === "reply" ? check : undefined,
+      check: isXCheck(check) ? check : undefined,
       answer: typeof answer === "string" ? answer : undefined,
       step: isAnnouncementId(step) ? step : undefined,
       reply: typeof reply === "string" && /^\d{1,25}$/.test(reply) ? reply : undefined,
