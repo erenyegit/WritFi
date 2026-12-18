@@ -60,6 +60,8 @@ export interface TradeCount {
   points: number;
   /** Of the positions this call counted, those past the day's EXTRA_POSITIONS_PER_DAY, with no WP. */
   capped: number;
+  /** Set when the wallet's WP is held (wpHold.ts): its positions are counted with no WP. */
+  held?: true;
 }
 
 /**
@@ -88,6 +90,8 @@ export async function countTrades(
     /** The opening this call checked, set on the positions its log showed. */
     tx?: { hash: string; ids: readonly string[] } | null;
     firstStep: (q: Q, firstPosition: string) => Promise<number>;
+    /** WP held after a review: count the positions, credit none and leave the step alone. */
+    held?: boolean;
   },
 ): Promise<TradeCount> {
   const { address, chainId, contract } = input;
@@ -111,7 +115,7 @@ export async function countTrades(
   const added: { position: string; first: boolean; credited: boolean }[] = [];
   for (const id of ids) {
     const first = before + added.length === 0;
-    const credited = first || extraLeft > 0;
+    const credited = !input.held && (first || extraLeft > 0);
     const fromTx = input.tx && input.tx.ids.includes(id) ? input.tx.hash : null;
     const rows = await q(
       `insert into early_trades (chain_id, contract, position, address, tx_hash, credited)
@@ -130,7 +134,7 @@ export async function countTrades(
     [address, chainId, contract],
   );
   const counted = mine.length;
-  const step = counted > 0 ? await input.firstStep(q, mine[0].position) : 0;
+  const step = counted > 0 && !input.held ? await input.firstStep(q, mine[0].position) : 0;
   const extra = EXTRA_POSITION_WP * added.filter((a) => !a.first && a.credited).length;
   if (extra > 0) await q(`update early_users set points = points + $2 where address = $1`, [address, extra]);
 
@@ -138,6 +142,7 @@ export async function countTrades(
     counted,
     added: added.map((a) => ({ position: a.position, points: a.first ? step : a.credited ? EXTRA_POSITION_WP : 0 })),
     points: step + extra,
-    capped: added.filter((a) => !a.credited).length,
+    capped: input.held ? 0 : added.filter((a) => !a.credited).length,
+    ...(input.held ? { held: true as const } : {}),
   };
 }
