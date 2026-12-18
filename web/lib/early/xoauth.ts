@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import type { XCheck } from "./quests";
+
 /**
  * Sign in with X (OAuth 2.0, authorization code with PKCE), used once to prove
  * which X account a wallet holder controls. The site asks only to read the
@@ -58,7 +60,7 @@ export function authorizeUrl(
   state: string,
   verifier: string,
   redirect: string,
-  check?: "like" | "article" | "announce" | "reply",
+  check?: XCheck,
 ) {
   const c = client();
   if (!c) throw new Error("X OAuth is not configured");

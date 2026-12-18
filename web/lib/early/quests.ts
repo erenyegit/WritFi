@@ -15,6 +15,7 @@ export type QuestId =
   | "final_wave"
   | "explain_option"
   | "friday_settlement"
+  | "december_settlements"
   | "testnet";
 
 /** Where a step is done: on Writ itself, on X, or on the desk on GIWA Sepolia. The board lists the steps in these groups. */
@@ -116,6 +117,14 @@ export const QUESTS: readonly Quest[] = [
     isNew: true,
   },
   {
+    id: "december_settlements",
+    group: "social",
+    title: "December settlements on X",
+    body: "Every BTC option expiring on December 11 and December 18 has settled on Writ Earn. Like our post on X.",
+    points: 50,
+    isNew: true,
+  },
+  {
     id: "testnet",
     group: "onchain",
     title: "Write your first option",
@@ -165,6 +174,7 @@ export const X_STEPS: readonly QuestId[] = [
   "beta_announcement",
   "final_wave",
   "friday_settlement",
+  "december_settlements",
 ];
 
 /**
@@ -174,6 +184,15 @@ export const X_STEPS: readonly QuestId[] = [
 export const ANNOUNCEMENT_STEPS = ["beta_announcement", "final_wave"] as const satisfies readonly QuestId[];
 export type AnnouncementId = (typeof ANNOUNCEMENT_STEPS)[number];
 export const isAnnouncementId = (id: unknown): id is AnnouncementId => ANNOUNCEMENT_STEPS.some((s) => s === id);
+
+/**
+ * What a Sign in with X is for when it reads a like instead of linking an
+ * account: the like step, the article step, an announcement step, the Friday
+ * settlement step (like and reply), or the December settlements step (like only).
+ */
+export const X_CHECKS = ["like", "article", "announce", "reply", "settled"] as const;
+export type XCheck = (typeof X_CHECKS)[number];
+export const isXCheck = (v: unknown): v is XCheck => X_CHECKS.some((c) => c === v);
 
 /**
  * The article step's question. Its answer is checked on the server and kept
@@ -209,6 +228,11 @@ export interface OpenSteps {
    * (EARLY_FRIDAY_SETTLEMENT_POST). Until then its step is not listed and cannot be done.
    */
   fridayPost: string | null;
+  /**
+   * The December settlements post on X, once the server has its link
+   * (EARLY_DECEMBER_SETTLEMENTS_POST). Until then its step is not listed and cannot be done.
+   */
+  settledPost: string | null;
   /** The X contest, once its challenge post is set in /early/admin; null until then. */
   contest: { post: string; closesAt: string | null; open: boolean } | null;
 }
@@ -224,6 +248,7 @@ export function listedQuests(open: OpenSteps, done: readonly string[]): readonly
     if (done.includes(q.id)) return true;
     if (q.id === "final_wave") return !!open.finalWavePost;
     if (q.id === "friday_settlement") return !!open.fridayPost;
+    if (q.id === "december_settlements") return !!open.settledPost;
     // The contest shows once its challenge post is set, and stays (closed) after it closes.
     if (q.id === "explain_option") return !!open.contest;
     return true;
@@ -240,6 +265,8 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   if (id === "final_wave") return open.connect && open.post && !!open.finalWavePost;
   // The like is read by signing in to X; the reply, from its pasted link, with the site's own X keys.
   if (id === "friday_settlement") return open.connect && open.post && !!open.fridayPost;
+  // Only a like, read by signing in to X: nothing is searched with the site's own X keys.
+  if (id === "december_settlements") return open.connect && !!open.settledPost;
   // An entry needs a linked X account; nothing is read from X.
   if (id === "explain_option") return open.connect && !!open.contest?.open;
   return true;
