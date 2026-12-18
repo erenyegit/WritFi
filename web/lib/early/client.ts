@@ -310,8 +310,8 @@ export function completeQuest(id: QuestId, body?: { url?: string; answer?: strin
 export function syncTrades(tx?: string) {
   return api<{
     account: Account;
-    /** capped: positions counted past the day's limit, with no WP. */
-    added: { points: number; positions: { position: string; points: number }[]; capped: number };
+    /** capped: positions counted past the day's limit, with no WP. held: this account earns no WP for now. */
+    added: { points: number; positions: { position: string; points: number }[]; capped: number; held?: boolean };
   }>("/api/early/trades", {
     method: "POST",
     body: JSON.stringify(tx ? { tx } : {}),
@@ -325,6 +325,7 @@ export interface GiftPlan {
   credit: string[];
   already: string[];
   missing: string[];
+  held?: string[];
 }
 
 /** Previews a gift of Writ Points, or with `apply` gives it: once per wallet per gift id. Admin only. */

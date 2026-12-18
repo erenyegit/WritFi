@@ -35,6 +35,7 @@ import {
 } from "./quests";
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
 import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
+import { wpHeld } from "./wpHold";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
 import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
@@ -148,8 +149,9 @@ function newCode() {
 
 const isUniqueViolation = (err: unknown) => (err as { code?: unknown })?.code === "23505";
 
-/** Credits a step once. Returns false when it was already done. */
+/** Credits a step once. Returns false when it was already done, or the wallet's WP is held (wpHold.ts). */
 async function award(q: Query, address: string, quest: QuestId, detail: string | null) {
+  if (await wpHeld(q, address)) return false;
   const added = await q(
     `insert into early_quests (address, quest, points, detail) values ($1, $2, $3, $4)
      on conflict do nothing returning quest`,
@@ -299,6 +301,8 @@ export interface GiftPlan {
   already: string[];
   /** No Early access account, so nothing to credit. */
   missing: string[];
+  /** WP held after a review (wpHold.ts), so nothing to credit. */
+  held: string[];
 }
 
 const GIFT_ID = /^[a-z0-9][a-z0-9_-]{2,40}$/;
@@ -332,10 +336,14 @@ export async function giftPoints(input: { id?: unknown; points?: unknown; wallet
   const apply = input.apply === true;
 
   const run = async (q: Query): Promise<GiftPlan> => {
-    const plan: GiftPlan = { id, points, credit: [], already: [], missing: [] };
+    const plan: GiftPlan = { id, points, credit: [], already: [], missing: [], held: [] };
     for (const w of wallets) {
       if (!(await q(`select 1 from early_users where address = $1`, [w])).length) {
         plan.missing.push(getAddress(w));
+        continue;
+      }
+      if (await wpHeld(q, w)) {
+        plan.held.push(getAddress(w));
         continue;
       }
       if (!apply) {
@@ -1033,6 +1041,11 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
       return "too_new";
     }
 
+    // An inviter whose WP is held (wpHold.ts) earns nothing for it, then or later.
+    if (await wpHeld(q, inviter.address)) {
+      if ((await write("inviter_held", 0, 0, 0)).length) await lock();
+      return null;
+    }
     const base = inviter.referrals < REFERRAL_BASE_LIMIT ? REFERRAL_BASE_WP : 0;
     const audience = audienceTier(me.x_followers ?? 0)?.wp ?? 0;
     const verified = me.x_verified ? VERIFIED_BONUS_WP : 0;
@@ -1112,13 +1125,14 @@ export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): P
   }
   const tx = isTxHash(opts.tx) ? { hash: opts.tx, ids: (await writtenIn(opts.tx, address)).map(String) } : null;
 
-  return db.tx((q) =>
+  return db.tx(async (q) =>
     countTrades(q, {
       address,
       chainId: deployment.chainId,
       contract: deployment.core.toLowerCase(),
       ids: [...listed.map(String), ...(tx?.ids ?? [])],
       tx,
+      held: await wpHeld(q, address),
       firstStep: async (q, first) => ((await award(q, address, "testnet", `position #${first}`)) ? pointsFor("testnet") : 0),
     }),
   );
