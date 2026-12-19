@@ -16,7 +16,10 @@ COPY web web
 # Read while building: the splash at / and the public RPC baked into the page.
 ARG COMING_SOON
 ARG NEXT_PUBLIC_RPC_URL
-ENV COMING_SOON=$COMING_SOON NEXT_PUBLIC_RPC_URL=$NEXT_PUBLIC_RPC_URL
+# Optional: the extra-position WP tiers and their start day (lib/early/tradePoints.ts); unset keeps the defaults.
+ARG NEXT_PUBLIC_EARLY_TRADE_TIERS
+ARG NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM
+ENV COMING_SOON=$COMING_SOON NEXT_PUBLIC_RPC_URL=$NEXT_PUBLIC_RPC_URL NEXT_PUBLIC_EARLY_TRADE_TIERS=$NEXT_PUBLIC_EARLY_TRADE_TIERS NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM=$NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM
 RUN pnpm --filter @writ-giwa/web build
 
 FROM node:22-bookworm-slim AS run

@@ -7,7 +7,14 @@ import { CheckIcon, ChevronDownIcon, XIcon } from "@/components/Icons";
 import { completeQuest, submitContestEntry, type SignIn } from "@/lib/early/client";
 import { safeHref } from "@/lib/early/entryLink";
 import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type OpenSteps, type Quest } from "@/lib/early/quests";
-import { EXTRA_POSITION_WP, EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
+import {
+  BEFORE_TIERS,
+  describeTradeTiers,
+  MAX_EXTRA_WP_PER_DAY,
+  maxWpPerDay,
+  TRADE_TIERS_FROM,
+  tiersStartLabel,
+} from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
 
@@ -66,6 +73,8 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
   const done = state === "done";
   const closed = state === "closed";
   const panel = `step-${quest.id}`;
+  // Until the tiers start the page shows both rules, and the new one on the closed row too.
+  const tiersAhead = Date.now() < TRADE_TIERS_FROM;
 
   return (
     <li className="relative">
@@ -99,6 +108,11 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
             {quest.prize && (
               <span className="basis-full text-[13px] font-normal leading-snug text-brand">{quest.prize}</span>
             )}
+            {quest.id === "testnet" && tiersAhead && (
+              <span className="basis-full text-[13px] font-normal leading-snug text-brand">
+                From {tiersStartLabel()} (00:00 UTC), extra positions earn {describeTradeTiers()}.
+              </span>
+            )}
           </span>
           {quest.prize ? (
             <span className={`label whitespace-nowrap ${done || (closed && !loading) ? "text-ink-400" : "text-ink-700"}`}>
@@ -126,10 +140,18 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
             </p>
             {quest.id === "testnet" && (
               <>
-                <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
-                  First position: {quest.points} WP. Every additional position: +{EXTRA_POSITION_WP} WP, for up to{" "}
-                  {EXTRA_POSITIONS_PER_DAY} a day (UTC).
-                </p>
+                {tiersAhead ? (
+                  <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
+                    First position: {quest.points} WP. Additional positions each day (UTC):{" "}
+                    {describeTradeTiers(BEFORE_TIERS)}, up to {maxWpPerDay(BEFORE_TIERS)} WP a day. From{" "}
+                    {tiersStartLabel()} (00:00 UTC): {describeTradeTiers()}, up to {MAX_EXTRA_WP_PER_DAY} WP a day.
+                  </p>
+                ) : (
+                  <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
+                    First position: {quest.points} WP. Additional positions each day (UTC): {describeTradeTiers()}, up
+                    to {MAX_EXTRA_WP_PER_DAY} WP a day.
+                  </p>
+                )}
                 <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
                   A position counts on the day it is checked, not the day it was opened: right after you open it on the
                   desk while signed in here, or when you press Check my wallet. Positions checked together all count on

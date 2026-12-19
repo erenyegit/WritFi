@@ -1,28 +1,144 @@
 /**
  * Writ Points for positions written on the desk. The first position is the
  * "Write your first option" step (its 200 WP, quests.ts); every position after
- * it adds EXTRA_POSITION_WP, puts and calls alike, for up to
- * EXTRA_POSITIONS_PER_DAY of them a UTC day (by the day each one is counted).
- * Past that a position is still counted, as not credited, and never brings WP
- * later. A position counts once, by chain, contract and position id
- * (early_trades), so these numbers follow from how many positions are counted,
- * never from how often anyone asked.
+ * it is an extra position, puts and calls alike, and earns by how many extra
+ * positions the wallet has had credited that UTC day (by the day each one is
+ * counted): TRADE_TIERS, 2 at 50 WP and then 8 at 40 WP unless the build sets
+ * NEXT_PUBLIC_EARLY_TRADE_TIERS, from the UTC day TRADE_TIERS_FROM; before it,
+ * BEFORE_TIERS (10 at 50 WP). Past the last tier a position is still
+ * counted, as not credited, and never brings WP later. A position counts once,
+ * by chain, contract and position id (early_trades), and keeps the WP it was
+ * credited with (early_trades.wp), so a later change of tiers never changes
+ * points already given.
  *
  * No imports on purpose: the tests run this file directly, database part
  * included (tests/trade-count.test.mjs runs it on PGlite).
  */
 
-export const EXTRA_POSITION_WP = 50;
+/** `positions` extra positions in a day, each worth `wp`, after the tiers before it. */
+export interface TradeTier {
+  positions: number;
+  wp: number;
+}
 
-/** Extra positions a wallet is credited for in one UTC day; the rest are counted with no WP. */
-export const EXTRA_POSITIONS_PER_DAY = 10;
+/** The day's extra positions: the first 2 at 50 WP each, the next 8 at 40 WP each (420 WP at most). */
+export const DEFAULT_TRADE_TIERS: readonly TradeTier[] = [
+  { positions: 2, wp: 50 },
+  { positions: 8, wp: 40 },
+];
 
-/** WP beyond the first-position step for a wallet with `credited` positions credited. */
-export const extraTradePoints = (credited: number) => EXTRA_POSITION_WP * Math.max(0, credited - 1);
+/**
+ * Reads tiers written as "2x50,8x40": count x WP, in the order a day's extra
+ * positions reach them. Anything else (an empty part, a zero count, a
+ * non-integer, more than 100 positions or 10,000 WP a position) is null, and
+ * the defaults hold.
+ */
+export function parseTradeTiers(raw: string | undefined | null): TradeTier[] | null {
+  if (!raw || !raw.trim()) return null;
+  const tiers: TradeTier[] = [];
+  for (const part of raw.split(",")) {
+    const m = /^\s*(\d{1,3})\s*x\s*(\d{1,5})\s*$/i.exec(part);
+    if (!m) return null;
+    const positions = Number(m[1]);
+    const wp = Number(m[2]);
+    if (positions < 1 || wp > 10_000) return null;
+    tiers.push({ positions, wp });
+  }
+  return tiers.reduce((n, t) => n + t.positions, 0) <= 100 ? tiers : null;
+}
 
-/** What crediting `added` more positions, on top of `before` already credited, adds. */
-export const extraTradeDelta = (before: number, added: number) =>
-  extraTradePoints(before + added) - extraTradePoints(before);
+/**
+ * NEXT_PUBLIC_ so the page and the server read the same value: Next writes it
+ * into both at build time, so a change takes a rebuild (a redeploy on Coolify,
+ * with the variable available at build time).
+ */
+export const TRADE_TIERS: readonly TradeTier[] =
+  parseTradeTiers(process.env.NEXT_PUBLIC_EARLY_TRADE_TIERS) ?? DEFAULT_TRADE_TIERS;
+
+/** Extra positions a wallet is credited for in one UTC day under the tiers; the rest are counted with no WP. */
+export const EXTRA_POSITIONS_PER_DAY = TRADE_TIERS.reduce((n, t) => n + t.positions, 0);
+
+/** The most extra positions can bring in one UTC day under the tiers. */
+export const MAX_EXTRA_WP_PER_DAY = TRADE_TIERS.reduce((n, t) => n + t.positions * t.wp, 0);
+
+/**
+ * What every extra position was worth before tiers, and so before each row
+ * kept its own WP: rows with no `wp` that were credited brought this much,
+ * except the wallet's first, which was the step's.
+ */
+export const LEGACY_EXTRA_POSITION_WP = 50;
+
+/** The rule until TRADE_TIERS_FROM: 10 extra positions a day at 50 WP each. */
+export const BEFORE_TIERS: readonly TradeTier[] = [{ positions: 10, wp: LEGACY_EXTRA_POSITION_WP }];
+
+/** The UTC day the tiers start, unless the build sets NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM. */
+export const DEFAULT_TRADE_TIERS_FROM = "2026-12-21";
+
+/**
+ * Reads a start day written "YYYY-MM-DD" (00:00 UTC that day) as epoch ms.
+ * Anything else is null, and the default holds: tiers start at the start of a
+ * UTC day, never part way through one.
+ */
+export function parseTiersFrom(raw: string | undefined | null): number | null {
+  const m = /^\s*(\d{4})-(\d{2})-(\d{2})\s*$/.exec(raw ?? "");
+  if (!m) return null;
+  const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return new Date(ms).toISOString().slice(0, 10) === `${m[1]}-${m[2]}-${m[3]}` ? ms : null;
+}
+
+/** 00:00 UTC of the day the tiers start, as epoch ms. */
+export const TRADE_TIERS_FROM: number =
+  parseTiersFrom(process.env.NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM) ?? (parseTiersFrom(DEFAULT_TRADE_TIERS_FROM) as number);
+
+/** The tiers in force at `ms` (epoch ms). */
+export const tradeTiersAt = (ms: number): readonly TradeTier[] => (ms >= TRADE_TIERS_FROM ? TRADE_TIERS : BEFORE_TIERS);
+
+/** Extra positions credited a day under `tiers`. */
+export const positionsPerDay = (tiers: readonly TradeTier[]) => tiers.reduce((n, t) => n + t.positions, 0);
+
+/** The most extra positions bring in a day under `tiers`. */
+export const maxWpPerDay = (tiers: readonly TradeTier[]) => tiers.reduce((n, t) => n + t.positions * t.wp, 0);
+
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** "21 December": the tiers' start day as the page says it (UTC, the same on the server and the page). */
+export function tiersStartLabel(ms: number = TRADE_TIERS_FROM): string {
+  const d = new Date(ms);
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`;
+}
+
+/** WP for the day's extra position number `index` (0 = the day's first extra position); 0 past the tiers. */
+export function extraPositionWp(index: number, tiers: readonly TradeTier[] = TRADE_TIERS): number {
+  let left = index;
+  for (const t of tiers) {
+    if (left < t.positions) return t.wp;
+    left -= t.positions;
+  }
+  return 0;
+}
+
+/** "+50 WP each for the first 2, then +40 WP each for the next 8": the tiers as the page says them. */
+export function describeTradeTiers(tiers: readonly TradeTier[] = TRADE_TIERS): string {
+  if (tiers.length === 1) return `+${tiers[0].wp} WP each, for up to ${tiers[0].positions}`;
+  return tiers
+    .map((t, i) => `${i === 0 ? "" : "then "}+${t.wp} WP each for the ${i === 0 ? "first" : "next"} ${t.positions}`)
+    .join(", ");
+}
+
+/**
+ * WP beyond the first-position step, from the wallet's rows: `legacyCredited`
+ * credited rows with no `wp` (counted before rows kept their WP; the first of
+ * them was the step) and `wp`, the sum of the rows that kept theirs. A wallet
+ * with rows of both kinds had its first row before any that kept a WP.
+ */
+export const extraTradePoints = ({ legacyCredited, wp }: { legacyCredited: number; wp: number }) =>
+  LEGACY_EXTRA_POSITION_WP * Math.max(0, legacyCredited - 1) + wp;
+
+/** One wallet's positions on one contract ($1 address, $2 chain, $3 contract), as extraTradePoints reads them. */
+export const TRADE_TOTALS_SQL = `select count(*)::int as counted,
+       (count(*) filter (where credited and wp is null))::int as legacy_credited,
+       coalesce(sum(wp), 0)::int as wp
+  from early_trades where address = $1 and chain_id = $2 and contract = $3`;
 
 /**
  * The positions table, part of lib/early/db.ts's schema. Creating it is a
@@ -44,6 +160,10 @@ export const TRADE_SCHEMA = [
   // false: counted past the day's EXTRA_POSITIONS_PER_DAY, with no WP. Rows from
   // before the daily limit were all credited, which the default keeps.
   `alter table early_trades add column if not exists credited boolean not null default true`,
+  // The extra WP this position brought: 0 for the first position (its WP is the
+  // step's) and for one not credited. Null on rows counted before rows kept
+  // their WP; those that were credited brought LEGACY_EXTRA_POSITION_WP.
+  `alter table early_trades add column if not exists wp integer`,
 ];
 
 /** 00:00 UTC today, on the database's clock, the same one counted_at is set with. */
@@ -58,7 +178,7 @@ export interface TradeCount {
   added: { position: string; points: number }[];
   /** WP this call added in all, the first-position step's included. */
   points: number;
-  /** Of the positions this call counted, those past the day's EXTRA_POSITIONS_PER_DAY, with no WP. */
+  /** Of the positions this call counted, those past the day's limit, with no WP. */
   capped: number;
   /** Set when the wallet's WP is held (wpHold.ts): its positions are counted with no WP. */
   held?: true;
@@ -74,9 +194,11 @@ export interface TradeCount {
  * `firstStep` credits the first-position step once and returns the WP it
  * added (0 when it was already credited, as for a wallet that took it before
  * positions were counted here). Of the positions counted now, the wallet's
- * first ever brings that step; every other brings EXTRA_POSITION_WP while the
- * wallet has fewer than EXTRA_POSITIONS_PER_DAY extra positions credited today
- * (UTC, by the database's clock), and nothing after that.
+ * first ever brings that step; every other brings extraPositionWp(n), n being
+ * how many extra positions the wallet has had credited today (UTC, by the
+ * database's clock, rows counted before tiers included), and nothing once n
+ * reaches the day's limit. The tiers are those in force on the database's
+ * clock (tradeTiersAt), so the switch happens at 00:00 UTC on TRADE_TIERS_FROM.
  */
 export async function countTrades(
   q: Q,
@@ -102,30 +224,34 @@ export async function countTrades(
   // What the wallet has so far, and its extra positions credited today: the
   // credited rows counted since 00:00 UTC, less the first-position step's own
   // row when that was counted today too.
-  const [had] = await q<{ before: number; extra_today: number }>(
+  const [had] = await q<{ before: number; extra_today: number; now_ms: number }>(
     `select count(*)::int as before,
+            (extract(epoch from now()) * 1000)::float8 as now_ms,
             (count(*) filter (where credited and counted_at >= ${DAY_START}))::int
               - (case when min(counted_at) >= ${DAY_START} then 1 else 0 end) as extra_today
        from early_trades where address = $1 and chain_id = $2 and contract = $3`,
     [address, chainId, contract],
   );
   const before = had?.before ?? 0;
-  let extraLeft = Math.max(0, EXTRA_POSITIONS_PER_DAY - (had?.extra_today ?? 0));
+  let extraToday = Math.max(0, had?.extra_today ?? 0);
+  const tiers = tradeTiersAt(Number(had?.now_ms ?? Date.now()));
+  const perDay = positionsPerDay(tiers);
 
-  const added: { position: string; first: boolean; credited: boolean }[] = [];
+  const added: { position: string; first: boolean; credited: boolean; wp: number }[] = [];
   for (const id of ids) {
     const first = before + added.length === 0;
-    const credited = !input.held && (first || extraLeft > 0);
+    const wp = first || input.held ? 0 : extraPositionWp(extraToday, tiers);
+    const credited = !input.held && (first || extraToday < perDay);
     const fromTx = input.tx && input.tx.ids.includes(id) ? input.tx.hash : null;
     const rows = await q(
-      `insert into early_trades (chain_id, contract, position, address, tx_hash, credited)
-       values ($1, $2, $3, $4, $5, $6)
+      `insert into early_trades (chain_id, contract, position, address, tx_hash, credited, wp)
+       values ($1, $2, $3, $4, $5, $6, $7)
        on conflict do nothing returning position`,
-      [chainId, contract, id, address, fromTx, credited],
+      [chainId, contract, id, address, fromTx, credited, credited ? wp : 0],
     );
     if (!rows.length) continue;
-    if (!first && credited) extraLeft--;
-    added.push({ position: id, first, credited });
+    if (!first && credited) extraToday++;
+    added.push({ position: id, first, credited, wp: credited ? wp : 0 });
   }
 
   const mine = await q<{ position: string }>(
@@ -135,12 +261,12 @@ export async function countTrades(
   );
   const counted = mine.length;
   const step = counted > 0 && !input.held ? await input.firstStep(q, mine[0].position) : 0;
-  const extra = EXTRA_POSITION_WP * added.filter((a) => !a.first && a.credited).length;
+  const extra = added.reduce((n, a) => n + (a.first ? 0 : a.wp), 0);
   if (extra > 0) await q(`update early_users set points = points + $2 where address = $1`, [address, extra]);
 
   return {
     counted,
-    added: added.map((a) => ({ position: a.position, points: a.first ? step : a.credited ? EXTRA_POSITION_WP : 0 })),
+    added: added.map((a) => ({ position: a.position, points: a.first ? step : a.wp })),
     points: step + extra,
     capped: input.held ? 0 : added.filter((a) => !a.credited).length,
     ...(input.held ? { held: true as const } : {}),

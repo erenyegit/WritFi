@@ -171,6 +171,16 @@ set `hidden = true` on its `early_users` row.
 
 - `EARLY_TESTNET_QUEST=on` enables position WP. Current daily limits and counting
   rules are in the [public campaign document](EARLY-ACCESS-CAMPAIGNS.md).
+- `NEXT_PUBLIC_EARLY_TRADE_TIERS` (build time, optional) changes the extra-position
+  tiers, written as count x WP in order: the default is `2x50,8x40`. The daily cap
+  is the sum of the counts. An invalid value is ignored and the default holds.
+  The page and the server read it at build, so a change takes a redeploy with the
+  variable available at build time; positions already counted keep their WP.
+  Update the campaign document with it.
+- `NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM` (build time, optional, `YYYY-MM-DD`) is the
+  UTC day the tiers start, at 00:00 UTC; the default is in `tradePoints.ts`
+  (`DEFAULT_TRADE_TIERS_FROM`). Before it, extra positions earn 50 WP each, 10 a
+  day, and the page shows both rules with the start day. Deploy before that day.
 - `EARLY_FINAL_WAVE_POST` selects the final-wave announcement at runtime. Until
   configured, the task is hidden and verification is disabled. It accepts the
   @Writ_Fi status URL, an `x.com/i/status/` URL, or a post id; another task's post
