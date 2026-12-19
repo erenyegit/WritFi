@@ -34,7 +34,7 @@ import {
   type QuestId,
 } from "./quests";
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
-import { countTrades, extraTradePoints, type TradeCount } from "./tradePoints";
+import { countTrades, extraTradePoints, TRADE_TOTALS_SQL, type TradeCount } from "./tradePoints";
 import { wpHeld } from "./wpHold";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
@@ -261,9 +261,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
         order by created_at desc limit 5`,
       [address],
     ),
-    db.query<{ counted: number; credited: number }>(
-      `select count(*)::int as counted, (count(*) filter (where credited))::int as credited
-         from early_trades where address = $1 and chain_id = $2 and contract = $3`,
+    db.query<{ counted: number; legacy_credited: number; wp: number }>(TRADE_TOTALS_SQL,
       [address, deployment.chainId, deployment.core.toLowerCase()],
     ),
     db.query<{ points: number }>(
@@ -285,7 +283,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     done: [...quests.map((r) => r.quest), ...(entry ? [CONTEST_QUEST as QuestId] : [])],
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
-    trades: { counted: trades.counted, extra: extraTradePoints(trades.credited) },
+    trades: { counted: trades.counted, extra: extraTradePoints({ legacyCredited: trades.legacy_credited, wp: trades.wp }) },
     gifts: gifts.points,
     contest: entry ? { url: entry.url, submittedAt: entry.submittedAt.toISOString() } : null,
   };
@@ -1094,8 +1092,8 @@ async function writtenIn(hash: `0x${string}`, address: string): Promise<bigint[]
 
 /**
  * Counts the wallet's positions on this desk for Writ Points (tradePoints.ts)
- * and credits what is new: the first-position step once, then
- * EXTRA_POSITION_WP for every position after the first, puts and calls alike.
+ * and credits what is new: the first-position step once, then the day's
+ * tiers (TRADE_TIERS) for every position after the first, puts and calls alike.
  * The positions are the contract's own list of the wallet's positions, plus
  * the opening's OptionWritten log when the ticket passes its transaction (the
  * list can lag a block on this server's node). Only a successful writeOption

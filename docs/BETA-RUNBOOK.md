@@ -52,7 +52,7 @@ view and can be settled. Nothing here can hide a position or stop a settlement.
 | `EARN_WALLET_CAP_USDC` | 2000 | Most notional (strike × size) one wallet may have in open positions plus live quotes, cohort and public alike; the smallest ticket has no exception. The ticket shows the room before quoting (`/api/wallet-room`). |
 | `KEEPER_OVERDUE_MIN` | 30 | Minutes after a fixing before /api/health calls a position overdue. |
 | `TEST_QUOTE_TTL_SEC` | 60 | Seconds a quote for a short test expiry stays valid; long enough for a slow wallet to confirm. Friday quotes keep `QUOTE_TTL_SEC` (20). |
-| `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP for the wallet's first position, then +50 WP for every position after it, puts and calls alike, open or settled (a reverted transaction writes none). Each position counts once, by chain, contract and position id (`early_trades`): right after the ticket opens it, from its `OptionWritten` log, and when Early access opens. Counts for one wallet take its `early_users` row lock, so they run one after the other. Wallets outside the cohort see the step as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
+| `EARLY_TESTNET_QUEST` | off | `on` opens "Write your first option" on Early access: 200 WP for the wallet's first position, then the day's tiers for every position after it (`TRADE_TIERS` in `web/lib/early/tradePoints.ts`: +50 WP each for the day's first 2, +40 WP each for the next 8, from `TRADE_TIERS_FROM`; +50 WP each before it), puts and calls alike, open or settled (a reverted transaction writes none). Each position counts once, by chain, contract and position id (`early_trades`): right after the ticket opens it, from its `OptionWritten` log, and when Early access opens. Counts for one wallet take its `early_users` row lock, so they run one after the other. Wallets outside the cohort see the step as open to the beta group. Points never change `BETA_WRITERS`: the cohort stays the snapshot it was taken from. |
 
 The first deploy with position points writes to the production database: when
 the app first connects, it creates the `early_trades` table and its index
@@ -296,11 +296,13 @@ Portfolio after the fixing, which always works.
   different minute sent to the API gets no quote. One slot's positions settle
   together. `PUBLIC_SHORT_TESTS=off` (runtime, no rebuild) stops them for the
   public; the team keeps its own, on any minute.
-- **Writ Points.** The first position is still the 200 WP step, and every extra
-  position +50 WP, for up to 10 a UTC day per wallet, by the day each position
-  is counted (checked: right after the opening, when Early access opens, or on
+- **Writ Points.** The first position is still the 200 WP step. Extra positions
+  earn by tiers (from `TRADE_TIERS_FROM`, 21 Dec 2026), per wallet and UTC day: +50 WP each for the day's first 2, +40
+  WP each for the next 8 (420 WP a day at most), by the day each position is
+  counted (checked: right after the opening, when Early access opens, or on
   Check my wallet), not the day it was opened. Past that a position is counted
-  with no WP, and never earns later.
+  with no WP, and never earns later. Each position keeps the WP it was credited
+  with (`early_trades.wp`).
 - Early access says the desk is open to everyone, and shows how to start.
 
 Before turning it off:

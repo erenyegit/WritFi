@@ -34,7 +34,7 @@ export interface Account {
   trades: {
     /** Positions counted, those past a day's limit included. */
     counted: number;
-    /** WP beyond the first-position step: EXTRA_POSITION_WP for each credited position after the first. */
+    /** WP beyond the first-position step: what each credited position after the first brought (tradePoints.ts). */
     extra: number;
   };
   /** This wallet's entry in the X contest (contest.ts), as sent; null before it sends one. */

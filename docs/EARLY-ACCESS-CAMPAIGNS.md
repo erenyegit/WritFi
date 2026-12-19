@@ -34,7 +34,7 @@ The public leaderboard shows shortened wallet addresses.
 | The Final 200 Are In | 50, once | Same three actions, on the final-wave announcement rather than the first-wave post. |
 | Explain a BTC option to a friend | Contest | Quote the challenge with an answer and invite link, then submit the quote-post link before the displayed deadline. One entry per wallet and X account, no edits or deletion. Submission awards no automatic WP; winners are reviewed by the team. |
 | Write your first option | 200, once | Any successful position written by that wallet on the configured Earn contract, including a position opened earlier and already settled. The task must be enabled. |
-| Every additional position | +50 each, at most 10 per UTC day | Successful Earn openings only, with the counting rules below. |
+| Every additional position | From 21 December 2026: +50 each for the day's first 2, +40 each for the next 8 (at most 10 and 420 WP per UTC day). Before: +50 each, at most 10 per UTC day | Successful Earn openings only, with the counting rules below. |
 | Bring the Signal | Variable | Qualified referrals, described below. |
 
 Past-wave task names describe their announcements, not access restrictions on
@@ -65,13 +65,15 @@ or call. Approvals, faucet requests, settlements and reverted transactions are
 not new positions. Counting happens after opening and when the wallet opens
 Early access, so historical positions can be picked up later.
 
-The first position gives 200 WP. Additional positions give 50 WP each, capped at
-10 credited additional positions per wallet per UTC day. The day is the day the
-position is **counted**, not opened: positions from different opening days checked
-together share that day's cap. Beyond the cap, a position remains counted with
-no WP and cannot earn later. Positions credited before this cap was introduced
-keep their existing credit. Re-checking or reloading never awards the same
-position again.
+The first position gives 200 WP. From 21 December 2026 (00:00 UTC), additional
+positions earn by their place in the wallet's UTC day: the day's first 2 credited additional positions give 50 WP each
+and the next 8 give 40 WP each, so at most 10 credited additional positions and
+420 WP per wallet per UTC day. The day is the day the position is **counted**, not
+opened: positions from different opening days checked together share that day's
+tiers and cap. Beyond the cap, a position remains counted with no WP and cannot
+earn later. Until then, additional positions give 50 WP each, at most 10 per UTC
+day. Each position keeps the WP it was credited with: positions credited before
+the tiers (50 WP each) or before the daily cap keep their existing credit. Re-checking or reloading never awards the same position again.
 
 ## Bring the Signal
 
