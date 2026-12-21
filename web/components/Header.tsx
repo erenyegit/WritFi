@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 
 import { MarkGlyph } from "@/components/Logo";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { deployment } from "@/lib/deployments";
 
 import { TestFunds, TestFundsPanel } from "./TestFunds";
 import { WalletButton } from "./WalletButton";
@@ -29,7 +30,7 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
   const early = { href: "/early", label: "Writ Points", soon: false };
   const nav: { href: string; label: string; soon: boolean; external?: boolean }[] = [
     // Pre-launch, the one open part of the site leads.
-    ...(soon ? [early, ...desk] : [...desk, early]),
+    ...(!deployment.points ? desk : soon ? [early, ...desk] : [...desk, early]),
     // While the splash holds "/", the explainer is not reachable; skip the link.
     { href: "https://demo.writ.fi", label: "Trader ↗", soon: false, external: true },
   ];

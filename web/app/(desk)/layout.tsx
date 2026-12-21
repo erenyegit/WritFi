@@ -4,12 +4,16 @@ import { Footer } from "@/components/Footer";
 import { Header } from "@/components/Header";
 import { Backdrop } from "@/components/motion/Backdrop";
 import { deskLocked } from "@/lib/beta";
+import { deployment } from "@/lib/deployments";
 
 import { Providers } from "./providers";
 
-/** While the public site shows the splash, keep the working desk out of search. */
+/**
+ * While the public site shows the splash, keep the working desk out of search;
+ * a preview deployment (no Points) stays out of it too.
+ */
 export const metadata: Metadata =
-  process.env.COMING_SOON === "true" ? { robots: { index: false, follow: false } } : {};
+  process.env.COMING_SOON === "true" || !deployment.points ? { robots: { index: false, follow: false } } : {};
 
 export default function DeskLayout({ children }: { children: React.ReactNode }) {
   // A beta tester's browser gets the desk's own header and footer.

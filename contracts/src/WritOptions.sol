@@ -56,6 +56,17 @@ import {OptionMath} from "./libraries/OptionMath.sol";
 ///    ORACLE_DELAY, so nobody can swap the price source under open positions.
 ///  - After `fallbackDelay` (at least a day) past expiry the owner may settle
 ///    with a manual price, as an oracle-outage escape hatch.
+///
+/// Early close. Before expiry a writer may buy the option back from the maker
+/// it was sold to, at a price that maker's signer quotes (`CloseQuote`). One
+/// transaction pays the maker, ends the delivery obligation on both sides and
+/// returns the collateral. Only the whole position closes. Each maker decides
+/// whether it quotes closes and when (`setCloseTerms`): a close opens a
+/// minimum delay after the write and stops a cutoff before expiry, so it never
+/// races the fixing. The delay also bounds a leaked signer: without it, a
+/// position written at a high premium and closed at once would hand the
+/// reserve straight back for the next write. A close is refused while the
+/// market is paused; settlement is not.
 contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
     using SafeERC20 for IERC20;
 
@@ -64,7 +75,9 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
     enum PositionState {
         None,
         Open,
-        Settled
+        Settled,
+        /// @dev Bought back by the writer before expiry: never settled.
+        Closed
     }
 
     struct Position {
@@ -100,6 +113,54 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
         "Quote(address writer,address maker,bool isPut,uint64 strike,uint64 qty,uint64 expiry,uint128 premium,uint64 quoteDeadline,uint256 nonce)"
     );
 
+    /// @notice A maker's price to buy one open position back from its writer,
+    /// EIP-712 signed by the signer of the maker the position was written against.
+    /// @dev Paid in USDC (a put: out of its cash collateral; a call: from the
+    /// writer's wallet), or for a covered call in BTC out of its collateral. In
+    /// BTC, `costUsdc` is still the price, and `costBtc` is it converted at
+    /// `btcPrice`, rounded up: both are kept with the close.
+    struct CloseQuote {
+        uint256 positionId;
+        address writer;
+        address maker;
+        bool payInBtc;
+        uint128 costUsdc; // USDC (1e6): paid, or the USDC value of the BTC paid
+        uint64 costBtc; // underlying (1e8) taken from a call's collateral; 0 in USDC
+        uint64 btcPrice; // USD (1e8) per BTC the BTC amount was converted at; 0 in USDC
+        uint64 quoteDeadline; // quote is invalid after this timestamp
+        uint256 nonce; // single-use, shared with the maker's write quotes
+    }
+
+    bytes32 public constant CLOSE_QUOTE_TYPEHASH = keccak256(
+        "CloseQuote(uint256 positionId,address writer,address maker,bool payInBtc,uint128 costUsdc,uint64 costBtc,uint64 btcPrice,uint64 quoteDeadline,uint256 nonce)"
+    );
+
+    /// @notice What a close cost, kept with the position it closed.
+    struct CloseRecord {
+        uint64 closedAt;
+        bool paidInBtc;
+        uint128 costUsdc;
+        uint64 costBtc;
+        uint64 btcPrice;
+    }
+
+    /// @notice When a maker's positions may close: from `minDelay` after the
+    /// write until `cutoff` before expiry.
+    struct CloseWindow {
+        uint64 minDelay;
+        uint64 cutoff;
+    }
+
+    /// @notice A maker's own close terms. A position whose tenor at the write
+    /// (expiry - write time) is under `shortTenor` uses the `short` window, the
+    /// rest the `normal` one; a `shortTenor` of 0 puts every position on `normal`.
+    struct CloseTerms {
+        bool enabled;
+        uint64 shortTenor;
+        CloseWindow normal;
+        CloseWindow short_;
+    }
+
     // ---------------------------------------------------------------- state
 
     IERC20 public immutable usdc;
@@ -133,6 +194,9 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
 
     uint64 public minTenor = 20 minutes;
     uint64 public maxTenor = 30 days;
+    /// @notice The longest close delay, cutoff or short tenor a maker may set:
+    /// a mistyped value cannot push a window past any position's life.
+    uint64 public constant MAX_CLOSE_PERIOD = 30 days;
     uint64 public fallbackDelay = 3 days;
     /// @dev Both products are sized by their cash leg, so one set of caps covers
     /// them and the numbers stay comparable between them.
@@ -161,6 +225,13 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
     /// @dev Scoped per maker, so one maker can never burn another's quote nonce.
     mapping(address => mapping(uint256 => bool)) public usedNonces;
 
+    /// @notice When each position was written, unix seconds. Kept outside
+    /// `Position` so its ABI stays the same as the previous deployment's.
+    mapping(uint256 => uint64) public openedAt;
+    /// @notice The terms of each closed position's close.
+    mapping(uint256 => CloseRecord) public closes;
+    mapping(address => CloseTerms) private _closeTerms;
+
     // ---------------------------------------------------------------- events
 
     event MakerRegistered(address indexed maker, address indexed signer);
@@ -187,6 +258,24 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
         bool assigned,
         uint128 intrinsicUsdc,
         bool viaFallback
+    );
+    event OptionClosed(
+        uint256 indexed id,
+        address indexed writer,
+        address indexed maker,
+        bool paidInBtc,
+        uint128 costUsdc,
+        uint64 costBtc,
+        uint64 btcPrice
+    );
+    event MakerCloseTermsUpdated(
+        address indexed maker,
+        bool enabled,
+        uint64 shortTenor,
+        uint64 minDelay,
+        uint64 cutoff,
+        uint64 shortMinDelay,
+        uint64 shortCutoff
     );
     event OracleProposed(address indexed oracle, uint64 readyAt);
     event OracleProposalCancelled(address indexed oracle);
@@ -226,11 +315,17 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
     error UnsupportedToken();
     error NoPendingOracle();
     error OracleNotReady();
+    error CloseNotOffered();
+    error CloseNotYetOpen();
+    error CloseWindowEnded();
+    error CloseMakerMismatch();
+    error InvalidCloseCost();
+    error InvalidCloseTerms();
 
     // ---------------------------------------------------------------- setup
 
     constructor(address usdc_, address btc_, address oracle_)
-        EIP712("WritOptions", "2")
+        EIP712("WritOptions", "3")
         Ownable(msg.sender)
     {
         if (usdc_ == address(0) || btc_ == address(0) || oracle_ == address(0)) {
@@ -305,6 +400,7 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
             state: PositionState.Open
         });
         _writerPositionIds[msg.sender].push(id);
+        openedAt[id] = uint64(block.timestamp);
 
         usdc.safeTransfer(msg.sender, q.premium);
 
@@ -434,6 +530,148 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
         }
 
         emit OptionSettled(id, pos.writer, price, assigned, intrinsic, viaFallback);
+    }
+
+    // ---------------------------------------------------------------- close
+
+    /// @notice Buy an open position back before expiry at its maker's signed
+    /// price. In one transaction the maker is paid, neither side owes delivery
+    /// any more, the maker's reserve is freed and the collateral returns.
+    /// @param q The close quote exactly as the maker's signer signed it.
+    /// @param signature EIP-712 signature over `q` by `makers[pos.maker].signer`.
+    function closeEarly(CloseQuote calldata q, bytes calldata signature)
+        external
+        nonReentrant
+        whenNotPaused
+    {
+        Position storage pos = _positions[q.positionId];
+        if (pos.state != PositionState.Open) revert PositionNotOpen();
+        if (q.writer != msg.sender || pos.writer != msg.sender) revert NotQuoteWriter();
+        if (q.maker != pos.maker) revert CloseMakerMismatch();
+        if (block.timestamp > q.quoteDeadline) revert QuoteExpired();
+        if (usedNonces[q.maker][q.nonce]) revert NonceAlreadyUsed();
+
+        MakerAccount storage m = makers[pos.maker];
+        // The owner's lever on a maker stops its closes as well as its writes.
+        if (!m.active) revert MakerNotActive();
+        if (!_closeTerms[pos.maker].enabled) revert CloseNotOffered();
+        (uint64 opensAt, uint64 endsAt) = _closeWindow(q.positionId, pos);
+        if (block.timestamp < opensAt) revert CloseNotYetOpen();
+        if (block.timestamp >= endsAt) revert CloseWindowEnded();
+        if (ECDSA.recover(hashCloseQuote(q), signature) != m.signer) revert InvalidQuoteSignature();
+        _checkCloseCost(q, pos);
+
+        usedNonces[q.maker][q.nonce] = true;
+        pos.state = PositionState.Closed;
+        totalOpenNotional -= OptionMath.notionalUsdc(pos.strike, pos.qty);
+        closes[q.positionId] = CloseRecord({
+            closedAt: uint64(block.timestamp),
+            paidInBtc: q.payInBtc,
+            costUsdc: q.costUsdc,
+            costBtc: q.costBtc,
+            btcPrice: q.btcPrice
+        });
+
+        if (pos.isPut) _closePut(pos, m, q.costUsdc);
+        else _closeCall(pos, m, q);
+
+        emit OptionClosed(
+            q.positionId, pos.writer, pos.maker, q.payInBtc, q.costUsdc, q.costBtc, q.btcPrice
+        );
+    }
+
+    /// @dev A put pays out of its own cash: the maker's BTC reserve is freed, the
+    /// price joins the maker's free USDC, the rest of the collateral goes back.
+    function _closePut(Position storage pos, MakerAccount storage m, uint128 cost) internal {
+        writerUsdcCollateral -= pos.collateral;
+        m.btcReserved -= pos.qty;
+        makerBtcReserved -= pos.qty;
+        m.btcFree += pos.qty;
+        makerBtcFree += pos.qty;
+        m.usdcFree += cost;
+        makerUsdcFree += cost;
+        usdc.safeTransfer(pos.writer, pos.collateral - cost);
+    }
+
+    /// @dev A call frees the maker's USDC reserve and returns the BTC: all of it
+    /// when the price comes from the wallet in USDC, less the BTC price otherwise.
+    function _closeCall(Position storage pos, MakerAccount storage m, CloseQuote calldata q)
+        internal
+    {
+        uint128 notional = OptionMath.notionalUsdc(pos.strike, pos.qty);
+        writerBtcCollateral -= pos.collateral;
+        m.usdcReserved -= notional;
+        makerUsdcReserved -= notional;
+        m.usdcFree += notional;
+        makerUsdcFree += notional;
+        if (q.payInBtc) {
+            m.btcFree += q.costBtc;
+            makerBtcFree += q.costBtc;
+            btc.safeTransfer(pos.writer, pos.collateral - q.costBtc);
+        } else {
+            m.usdcFree += q.costUsdc;
+            makerUsdcFree += q.costUsdc;
+            usdc.safeTransferFrom(pos.writer, address(this), q.costUsdc);
+            btc.safeTransfer(pos.writer, pos.collateral);
+        }
+    }
+
+    /// @dev A put pays in USDC below its collateral. A call pays in USDC, or in
+    /// BTC below its collateral, converted from the USDC price at the quoted
+    /// rate and rounded up, so the two amounts kept always agree.
+    function _checkCloseCost(CloseQuote calldata q, Position storage pos) internal view {
+        if (q.costUsdc == 0) revert InvalidCloseCost();
+        if (!q.payInBtc) {
+            if (q.costBtc != 0 || q.btcPrice != 0) revert InvalidCloseCost();
+            if (pos.isPut && q.costUsdc >= pos.collateral) revert InvalidCloseCost();
+            return;
+        }
+        if (pos.isPut || q.btcPrice == 0) revert InvalidCloseCost();
+        uint256 btcDue = (uint256(q.costUsdc) * 1e10 + q.btcPrice - 1) / q.btcPrice;
+        if (q.costBtc != btcDue || q.costBtc >= pos.collateral) revert InvalidCloseCost();
+    }
+
+    function _closeWindow(uint256 id, Position storage pos)
+        internal
+        view
+        returns (uint64 opensAt, uint64 endsAt)
+    {
+        CloseTerms storage t = _closeTerms[pos.maker];
+        uint64 written = openedAt[id];
+        CloseWindow storage w =
+            t.shortTenor != 0 && pos.expiry - written < t.shortTenor ? t.short_ : t.normal;
+        opensAt = written + w.minDelay;
+        endsAt = pos.expiry - w.cutoff;
+    }
+
+    /// @notice Offer closes on your positions, or stop, and set when they may
+    /// happen. Applies to every open position of yours, already written or not.
+    /// @param shortTenor Positions written with less than this to expiry use the
+    /// short window; 0 puts every position on the normal one.
+    function setCloseTerms(
+        bool enabled,
+        uint64 shortTenor,
+        uint64 minDelay,
+        uint64 cutoff,
+        uint64 shortMinDelay,
+        uint64 shortCutoff
+    ) external {
+        if (makers[msg.sender].signer == address(0)) revert NotMaker();
+        if (
+            shortTenor > MAX_CLOSE_PERIOD || minDelay > MAX_CLOSE_PERIOD || cutoff > MAX_CLOSE_PERIOD
+                || shortMinDelay > MAX_CLOSE_PERIOD || shortCutoff > MAX_CLOSE_PERIOD
+        ) revert InvalidCloseTerms();
+        // A close never runs into the fixing: some cutoff is always kept.
+        if (enabled && (cutoff == 0 || (shortTenor != 0 && shortCutoff == 0))) revert InvalidCloseTerms();
+        _closeTerms[msg.sender] = CloseTerms({
+            enabled: enabled,
+            shortTenor: shortTenor,
+            normal: CloseWindow(minDelay, cutoff),
+            short_: CloseWindow(shortMinDelay, shortCutoff)
+        });
+        emit MakerCloseTermsUpdated(
+            msg.sender, enabled, shortTenor, minDelay, cutoff, shortMinDelay, shortCutoff
+        );
     }
 
     // --------------------------------------------------------------- makers
@@ -605,6 +843,47 @@ contract WritOptions is EIP712, Ownable, Pausable, ReentrancyGuard {
                 )
             )
         );
+    }
+
+    /// @notice EIP-712 digest of a close quote; sign this off-chain, verify anywhere.
+    function hashCloseQuote(CloseQuote calldata q) public view returns (bytes32) {
+        return _hashTypedDataV4(
+            keccak256(
+                abi.encode(
+                    CLOSE_QUOTE_TYPEHASH,
+                    q.positionId,
+                    q.writer,
+                    q.maker,
+                    q.payInBtc,
+                    q.costUsdc,
+                    q.costBtc,
+                    q.btcPrice,
+                    q.quoteDeadline,
+                    q.nonce
+                )
+            )
+        );
+    }
+
+    /// @notice A maker's close terms.
+    function closeTerms(address maker) external view returns (CloseTerms memory) {
+        return _closeTerms[maker];
+    }
+
+    /// @notice When a position may close: from `opensAt` until just before
+    /// `endsAt`. `enabled` is false when it is not open, its maker does not
+    /// quote closes, or its window is empty (a tenor shorter than the delay and
+    /// the cutoff together); the times are still given in that last case.
+    /// Pause is separate: `paused()`.
+    function closeWindow(uint256 id)
+        external
+        view
+        returns (bool enabled, uint64 opensAt, uint64 endsAt)
+    {
+        Position storage pos = _positions[id];
+        if (pos.state != PositionState.Open) return (false, 0, 0);
+        (opensAt, endsAt) = _closeWindow(id, pos);
+        enabled = _closeTerms[pos.maker].enabled && makers[pos.maker].active && opensAt < endsAt;
     }
 
     function getPosition(uint256 id) external view returns (Position memory) {

@@ -8,6 +8,7 @@ import { useSwitchChain } from "wagmi";
 import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
 import { ApiError, getQuote, getWalletRoom, type Market, type SignedQuote, type WalletCap, type WalletRoom } from "@/lib/api";
+import { deployment } from "@/lib/deployments";
 import { giwaSepolia } from "@/lib/chain";
 import { syncTrades } from "@/lib/early/client";
 import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
@@ -372,6 +373,8 @@ export function Ticket({
     // not signed in to Early access, or points not open, answers with an error:
     // the screen then just says nothing about points.
     setEarned(null);
+    // The preview counts nothing: no Points, no usage stats.
+    if (!deployment.points) return;
     syncTrades(receipt.transactionHash)
       .then((r) =>
         setEarned({

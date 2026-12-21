@@ -10,6 +10,8 @@ export enum PositionState {
   None = 0,
   Open = 1,
   Settled = 2,
+  /** Bought back before expiry (WritOptions v3); never settles. */
+  Closed = 3,
 }
 
 export interface OnchainPosition {
