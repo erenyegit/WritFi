@@ -32,7 +32,14 @@ import {
   PAGE,
   TEST_MESSAGE,
   capacityFromHealth,
+  capacityLevels,
   capacityLine,
+  capacityLowLine,
+  capacityRate,
+  decideCapacityLow,
+  nextSamples,
+  DEFAULT_CAPACITY_WARN,
+  SAMPLE_SEC,
   decide,
   decideCapacity,
   isWeeklyFixing,
@@ -1721,6 +1728,162 @@ describe("capacity watch (ALERT_CAPACITY)", () => {
   });
 });
 
+describe("capacity early warning (puts and calls apart)", () => {
+  const T0 = FIX + 3600;
+  const WARN = { ...DEFAULT_CAPACITY_WARN, afterSec: 600 };
+  const health = (putBtc: string, callUsdc: string, sides = { put: "open", call: "open" }) => ({
+    json: {
+      ok: true,
+      checks: {
+        capacity: {
+          ok: true,
+          roomUsdc: String(Number(callUsdc) + 1200),
+          roomBtc: putBtc,
+          callRoomUsdc: callUsdc,
+          put: { state: sides.put, maxBtcEveryCell: "0.4000" },
+          call: { state: sides.call, maxBtcEveryCell: "1.9600" },
+        },
+      },
+    },
+  });
+  const view = (h: any) => capacityFromHealth(h);
+  // Six hours of samples, one every SAMPLE_SEC, falling linearly to the given rooms.
+  const history = (now: number, put: [number, number], call: [number, number]) => {
+    const out: { at: number; putBtc: number; callUsdc: number }[] = [];
+    for (let at = now - 6 * 3600; at < now; at += SAMPLE_SEC) {
+      const f = (at - (now - 6 * 3600)) / (6 * 3600);
+      out.push({ at, putBtc: put[0] + (put[1] - put[0]) * f, callUsdc: call[0] + (call[1] - call[0]) * f });
+    }
+    return out;
+  };
+
+  test("levels: puts on the BTC room, calls on callRoomUsdc (the room less the put reserve); none when unknown", () => {
+    assert.deepEqual(capacityLevels(health("12.9644", "1029571.47")), { putBtc: 12.9644, callUsdc: 1029571.47, putMaxBtc: 0.4, callMaxBtc: 1.96 });
+    // An older desk without callRoomUsdc: the whole USDC room.
+    assert.equal(capacityLevels({ json: { checks: { capacity: { roomUsdc: "500", roomBtc: "1", put: { state: "open" }, call: { state: "open" } } } } })!.callUsdc, 500);
+    assert.equal(capacityLevels({ error: "HTTP 502" }), null);
+    assert.equal(capacityLevels({ json: { checks: { capacity: { state: "unknown" } } } }), null);
+    assert.equal(capacityLevels({ json: { checks: { capacity: { roomUsdc: "?", roomBtc: "1" } } } }), null);
+    assert.equal(capacityLevels({ json: { checks: {} } }), null);
+  });
+
+  test("samples: one per SAMPLE_SEC, only as far back as the window needs", () => {
+    const lv = capacityLevels(health("5", "200000"))!;
+    let s = nextSamples(undefined, lv, T0, WARN.rateSec);
+    assert.equal(s.length, 1);
+    s = nextSamples(s, lv, T0 + 60, WARN.rateSec);
+    assert.equal(s.length, 1, "a minute later: not yet");
+    s = nextSamples(s, lv, T0 + SAMPLE_SEC, WARN.rateSec);
+    assert.equal(s.length, 2);
+    s = nextSamples(s, null, T0 + 2 * SAMPLE_SEC, WARN.rateSec);
+    assert.equal(s.length, 2, "nothing read, nothing added");
+    s = nextSamples(s, lv, T0 + WARN.rateSec + 2 * SAMPLE_SEC, WARN.rateSec);
+    assert.deepEqual(s.map((x) => x.at), [T0 + SAMPLE_SEC, T0 + WARN.rateSec + 2 * SAMPLE_SEC], "the oldest one dropped");
+  });
+
+  test("rate: net fall over the window, hours left at it; unknown until half the window is covered; none when it grows", () => {
+    const now = T0 + 7 * 3600;
+    const s = history(now, [8, 5], [400_000, 340_000]);
+    const put = capacityRate(s, "put", now, 5, WARN.rateSec);
+    assert.ok(Math.abs(put.perHour! - 0.5) < 1e-9);
+    assert.ok(Math.abs(put.hours! - 10) < 1e-9);
+    assert.equal(put.span, 6 * 3600);
+    const call = capacityRate(s, "call", now, 340_000, WARN.rateSec);
+    assert.ok(Math.abs(call.hours! - 34) < 1e-9);
+    // Funded since: grew, no estimate.
+    assert.deepEqual({ ...capacityRate(s, "put", now, 9, WARN.rateSec), span: 0 }, { perHour: -1 / 6, hours: null, span: 0 });
+    // Two hours of samples only: not known yet.
+    const short = s.filter((x) => x.at >= now - 2 * 3600);
+    assert.deepEqual(capacityRate(short, "put", now, 5, WARN.rateSec).perHour, null);
+  });
+
+  test("a side under its level: said after ALERT_AFTER_MIN, apart from the other side, repeated, and over once", () => {
+    const h = health("1.5", "500000");
+    const lv = capacityLevels(h)!;
+    const rates = { put: capacityRate([], "put", T0, lv.putBtc, WARN.rateSec), call: capacityRate([], "call", T0, lv.callUsdc, WARN.rateSec) };
+    let r = decideCapacityLow(null, lv, rates, view(h), T0, WARN);
+    assert.deepEqual(r.events, []);
+    assert.deepEqual(Object.keys(r.next!), ["put"], "calls are fine, only puts are low");
+    r = decideCapacityLow(r.next, lv, rates, view(h), T0 + 600, WARN);
+    assert.equal(r.events.length, 1);
+    assert.deepEqual(r.events[0], { kind: "capacity_low", side: "put", room: 1.5, warnAt: 2, rate: rates.put, maxBtc: 0.4, age: 600, repeat: false });
+    r = decideCapacityLow(r.next, lv, rates, view(h), T0 + 1200, WARN);
+    assert.deepEqual(r.events, [], "no repeat within ALERT_CAPACITY_WARN_REPEAT_MIN");
+    r = decideCapacityLow(r.next, lv, rates, view(h), T0 + 600 + WARN.repeatSec, WARN);
+    assert.equal(r.events.length, 1);
+    assert.equal((r.events[0] as any).repeat, true);
+    // Funded: fine, but said over only once that has lasted ALERT_AFTER_MIN.
+    const ok = health("6", "500000");
+    const okLv = capacityLevels(ok)!;
+    const okRates = { put: capacityRate([], "put", T0, 6, WARN.rateSec), call: rates.call };
+    const t1 = T0 + 600 + WARN.repeatSec + 60;
+    r = decideCapacityLow(r.next, okLv, okRates, view(ok), t1, WARN);
+    assert.deepEqual(r.events, []);
+    r = decideCapacityLow(r.next, okLv, okRates, view(ok), t1 + 600, WARN);
+    assert.deepEqual(r.events, [{ kind: "capacity_low_over", side: "put", room: 6, age: t1 - T0 }]);
+    assert.equal(r.next, null);
+  });
+
+  test("low by the clock: a room above its level that would run out within ALERT_CAPACITY_WARN_HOURS", () => {
+    const now = T0 + 7 * 3600;
+    const s = history(now, [10, 10], [580_000, 400_000]);
+    const h = health("10", "400000");
+    const lv = capacityLevels(h)!;
+    const rates = { put: capacityRate(s, "put", now, 10, WARN.rateSec), call: capacityRate(s, "call", now, 400_000, WARN.rateSec) };
+    assert.ok(Math.abs(rates.call.hours! - 400_000 / 30_000) < 1e-6, "about 13.3 h");
+    assert.equal(decideCapacityLow(null, lv, rates, view(h), now, WARN).next, null, "13 h left: over the 12 h line");
+    const lv2 = { ...lv, callUsdc: 300_000 };
+    const rates2 = { ...rates, call: capacityRate(s, "call", now, 300_000, WARN.rateSec) };
+    let r = decideCapacityLow(null, lv2, rates2, view(h), now, WARN);
+    assert.deepEqual(Object.keys(r.next!), ["call"]);
+    r = decideCapacityLow(r.next, lv2, rates2, view(h), now + 600, WARN);
+    assert.equal(r.events.length, 1);
+    assert.match(capacityLowLine(r.events[0] as any), /^Writ Earn capacity warning \(calls\): the USDC room for calls is 300,000\.00 USDC\. Over the last 6 h 00 min it fell 46,666\.67 USDC an hour: about 6 h 25 min left at that rate\. Every Friday cell still takes up to 1\.9600 BTC\. Fund the maker \(depositMakerUsdc\) before it closes\.$/);
+    // A level of 0 and hours of 0 turn the warning off.
+    assert.equal(decideCapacityLow(null, lv2, rates2, view(h), now, { ...WARN, callUsdc: 0, hours: 0 }).next, null);
+  });
+
+  test("a side already closed is left to the capacity_out alert; an unreadable health changes nothing", () => {
+    const h = health("0", "500000", { put: "closed", call: "open" });
+    const lv = capacityLevels(h)!;
+    const rates = { put: capacityRate([], "put", T0, 0, WARN.rateSec), call: capacityRate([], "call", T0, lv.callUsdc, WARN.rateSec) };
+    let r = decideCapacityLow(null, lv, rates, view(h), T0, WARN);
+    r = decideCapacityLow(r.next, lv, rates, view(h), T0 + 1200, WARN);
+    assert.deepEqual(r.events, []);
+    assert.equal(r.next!.put!.since, T0, "kept, so it is said if the side opens and is still low");
+    const same = decideCapacityLow(r.next, null, null, view({ error: "HTTP 502" }), T0 + 1300, WARN);
+    assert.deepEqual(same, { events: [], next: r.next });
+  });
+
+  test("lines: under the level with no rate yet, and over", () => {
+    const rate = { perHour: null, hours: null, span: 3600 };
+    assert.equal(
+      capacityLowLine({ kind: "capacity_low", side: "put", room: 1.5, warnAt: 2, rate, maxBtc: 0.4, age: 600, repeat: false }),
+      "Writ Earn capacity warning (puts): the BTC room for puts is 1.5000 BTC, under the 2.0000 BTC warning level. How fast it falls is not known yet. Every Friday cell still takes up to 0.4000 BTC. Fund the maker (depositMakerBtc) before it closes.",
+    );
+    assert.match(eventLine({ kind: "capacity_low", side: "put", room: 1.5, warnAt: 2, rate: { perHour: -0.1, hours: null, span: 7200 }, maxBtc: null, age: 600, repeat: true }), /\(still low\)\. It has not fallen over the last 2 h 00 min\. Fund the maker/);
+    assert.equal(eventLine({ kind: "capacity_low_over", side: "call", room: 250000, age: 7200 }), "Writ Earn capacity (calls): the USDC room for calls is no longer low after 2 h 00 min: 250,000.00 USDC left.");
+  });
+
+  test("config and state: defaults, limits, and the state file keeps samples and low sides", () => {
+    assert.deepEqual(readConfig({}, { needTarget: false }).capacityWarn, DEFAULT_CAPACITY_WARN);
+    const c = readConfig({ ALERT_CAPACITY_WARN_BTC: "0.5", ALERT_CAPACITY_WARN_USDC: "0", ALERT_CAPACITY_WARN_HOURS: "24", ALERT_CAPACITY_RATE_HOURS: "3", ALERT_CAPACITY_WARN_REPEAT_MIN: "60" }, { needTarget: false }).capacityWarn;
+    assert.deepEqual(c, { putBtc: 0.5, callUsdc: 0, hours: 24, rateSec: 3 * 3600, repeatSec: 3600 });
+    assert.throws(() => readConfig({ ALERT_CAPACITY_WARN_BTC: "-1" }, { needTarget: false }), /ALERT_CAPACITY_WARN_BTC must be a number/);
+    assert.throws(() => readConfig({ ALERT_CAPACITY_RATE_HOURS: "0" }, { needTarget: false }), /ALERT_CAPACITY_RATE_HOURS must be a number/);
+    mkdirSync(DIR, { recursive: true });
+    const file = resolve(DIR, "capacity-low-state.json");
+    const st: AlertState = { ...emptyState(CORE), capacitySamples: [{ at: T0, putBtc: 3, callUsdc: 9 }], capacityLow: { put: { since: T0, lastSentAt: null, okSince: null } } };
+    writeState(file, st);
+    const back = readState(file, CORE).state;
+    assert.deepEqual(back.capacitySamples, st.capacitySamples);
+    assert.deepEqual(back.capacityLow, st.capacityLow);
+    writeFileSync(file, JSON.stringify({ ...st, capacitySamples: [{ at: "x" }, { at: T0, putBtc: 1, callUsdc: 2 }] }));
+    assert.deepEqual(readState(file, CORE).state.capacitySamples, [{ at: T0, putBtc: 1, callUsdc: 2 }], "a malformed sample is dropped");
+    rmSync(file);
+  });
+});
+
 describe("capacity watch end to end (stand-in chain, health and webhook)", () => {
   let rpc: Awaited<ReturnType<typeof chain>>;
   let hook: Awaited<ReturnType<typeof webhook>>;
@@ -1816,6 +1979,31 @@ describe("capacity watch end to end (stand-in chain, health and webhook)", () =>
     r = await cli([], env());
     assert.equal(hook.hits.length, 1);
     assert.match(hook.hits[0].body.content, /^Writ Earn capacity: whether new positions can open could not be read for 10 min: health unavailable \(HTTP 502\)\. Treat it as unknown, not as open\.$/);
+    rmSync(state, { force: true });
+  });
+
+  test("early warning: puts low and falling, sent with the hours left; calls fine and quiet", async () => {
+    rmSync(state, { force: true });
+    hook.hits.length = 0;
+    capacity = { ok: true, roomUsdc: "501200.00", roomBtc: "1.50000000", callRoomUsdc: "500000.00", put: { state: "open", maxBtcEveryCell: "0.3000" }, call: { state: "open", maxBtcEveryCell: "2.0000" } };
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /capacity warning: puts 1\.5000 BTC \(rate not known yet\), calls 500,000\.00 USDC \(rate not known yet\); low: put/);
+    assert.equal(hook.hits.length, 0, "not yet ALERT_AFTER_MIN");
+    // Six hours of history in which puts fell from 4.5 BTC, and ten minutes of low.
+    const st = JSON.parse(readFileSync(state, "utf8"));
+    const t = st.capacitySamples[0].at;
+    st.capacitySamples = [{ at: t - 6 * 3600 + 60, putBtc: 4.5, callUsdc: 500000 }, ...st.capacitySamples.map((x: any) => ({ ...x, at: x.at - 1 }))];
+    st.capacityLow.put.since -= 600;
+    writeFileSync(state, JSON.stringify(st));
+    r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.content, /^Writ Earn capacity warning \(puts\): the BTC room for puts is 1\.5000 BTC, under the 2\.0000 BTC warning level\. Over the last (5 h 59|6 h 00) min it fell 0\.50\d\d BTC an hour: about (2 h 59 min|3 h 00 min) left at that rate\. Every Friday cell still takes up to 0\.3000 BTC\. Fund the maker \(depositMakerBtc\) before it closes\.$/);
+    assert.ok(!(r.stdout + r.stderr).includes("CAP-TOKEN"));
+    hook.hits.length = 0;
+    r = await cli([], env());
+    assert.equal(hook.hits.length, 0, "no repeat within ALERT_CAPACITY_WARN_REPEAT_MIN");
     rmSync(state, { force: true });
   });
 

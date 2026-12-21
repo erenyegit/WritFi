@@ -22,7 +22,15 @@
  *     minutes that new puts or calls cannot open (the desk's room above its
  *     floors is used up), or that the capacity cannot be read; again about
  *     every ALERT_REPEAT_MIN, at once when the sides change, and once when new
- *     positions have been able to open for ALERT_AFTER_MIN again.
+ *     positions have been able to open for ALERT_AFTER_MIN again;
+ *   - with ALERT_CAPACITY=on, early, before a side closes: puts and calls are
+ *     watched apart, puts on the maker's BTC room and calls on its USDC room
+ *     for calls. A side is low when its room is under ALERT_CAPACITY_WARN_BTC
+ *     or ALERT_CAPACITY_WARN_USDC, or when at the rate it fell over the last
+ *     ALERT_CAPACITY_RATE_HOURS it would be used up within
+ *     ALERT_CAPACITY_WARN_HOURS. Said once it has lasted ALERT_AFTER_MIN, again
+ *     every ALERT_CAPACITY_WARN_REPEAT_MIN, and once when it is over; a side
+ *     that is already closed is left to the alert above.
  *
  * The count comes from the chain alone. https://writ.fi/api/health only adds
  * the keeper's ETH and the Pyth status to a message, when it answers; it is
@@ -51,6 +59,11 @@
  *   ALERT_RPC_URL             default RPC_URL, else the public GIWA Sepolia RPC
  *   ALERT_HEALTH_URL          default https://writ.fi/api/health; "off" to skip it
  *   ALERT_CAPACITY            on | off (default off): watch checks.capacity on ALERT_HEALTH_URL
+ *   ALERT_CAPACITY_WARN_BTC   default 2: warn when the BTC room for puts is below this (0: off)
+ *   ALERT_CAPACITY_WARN_USDC  default 100000: warn when the USDC room for calls is below this (0: off)
+ *   ALERT_CAPACITY_WARN_HOURS default 12: warn when a side would run out within this at its recent rate (0: off)
+ *   ALERT_CAPACITY_RATE_HOURS default 6: the window the rate is measured over
+ *   ALERT_CAPACITY_WARN_REPEAT_MIN default 180
  *   ALERT_REPORT              weekly (default: Friday 08:00 UTC fixings) | all | off
  *   ALERT_KEEPER_ADDRESSES    the keeper's sender(s), comma separated (default the desk keeper)
  *   ALERT_EXPLORER_URL        default https://sepolia-explorer.giwa.io
@@ -222,6 +235,43 @@ export interface CapacityState {
   unknownSince?: number | null;
 }
 
+/** The room each side draws on, from /api/health's checks.capacity. */
+export interface CapacityLevels {
+  /** BTC room above the floor, held quotes counted: what puts draw on. */
+  putBtc: number;
+  /** USDC room above the floor and the put reserve (callRoomUsdc): what calls draw on. */
+  callUsdc: number;
+  /** The largest size every listed Friday cell still takes, per side, when the desk says it. */
+  putMaxBtc: number | null;
+  callMaxBtc: number | null;
+}
+
+/** One reading of the rooms, kept to measure how fast they fall. */
+export interface CapacitySample {
+  at: number;
+  putBtc: number;
+  callUsdc: number;
+}
+
+/** How fast a side's room fell over the window, and how long it lasts at that rate. */
+export interface CapacityRate {
+  /** Units per hour it fell (negative: it grew); null until the window is half covered. */
+  perHour: number | null;
+  /** Hours left at that rate; null when it is not falling or the rate is not known. */
+  hours: number | null;
+  /** Seconds the rate was measured over. */
+  span: number;
+}
+
+/** A side under its warning level, seen and not yet over. */
+export interface CapacityLowSide {
+  since: number;
+  lastSentAt: number | null;
+  okSince?: number | null;
+}
+
+export type CapacityLowState = Partial<Record<"put" | "call", CapacityLowSide>>;
+
 export interface AlertState {
   version: 1;
   /** Lowercased core address the state belongs to. */
@@ -259,6 +309,10 @@ export interface AlertState {
   failure: FailureState | null;
   /** ALERT_CAPACITY: the capacity problem being watched, if any. */
   capacity?: CapacityState | null;
+  /** ALERT_CAPACITY: the rooms every few minutes over the rate window, oldest first. */
+  capacitySamples?: CapacitySample[];
+  /** ALERT_CAPACITY: the sides under their warning level. */
+  capacityLow?: CapacityLowState | null;
 }
 
 /** What a check knows of the positions so far: see AlertState.scannedTo and openIds. */
@@ -312,7 +366,9 @@ export type AlertEvent =
   | { kind: "check_restored"; since: number; checks: number; age: number }
   | { kind: "capacity_out"; closed: string[]; partial: string[]; age: number; repeat: boolean; roomUsdc: string; roomBtc: string; siteOk: boolean | null }
   | { kind: "capacity_unknown"; age: number; repeat: boolean; reason: string }
-  | { kind: "capacity_back"; was: "closed" | "unknown"; age: number; put: CapacitySide; call: CapacitySide; roomUsdc: string; roomBtc: string };
+  | { kind: "capacity_back"; was: "closed" | "unknown"; age: number; put: CapacitySide; call: CapacitySide; roomUsdc: string; roomBtc: string }
+  | { kind: "capacity_low"; side: "put" | "call"; room: number; warnAt: number; rate: CapacityRate; maxBtc: number | null; age: number; repeat: boolean }
+  | { kind: "capacity_low_over"; side: "put" | "call"; room: number; age: number };
 
 export type Target =
   | { kind: "discord"; url: string }
@@ -328,6 +384,8 @@ export interface Config {
   healthUrl: string | null;
   /** ALERT_CAPACITY=on: watch the desk's capacity on healthUrl. */
   capacity?: boolean;
+  /** The early warning's levels (0 turns one off), its rate window and its repeat. */
+  capacityWarn?: CapacityWarn;
   core: Address;
   /** Values never to print. */
   secrets: string[];
@@ -634,6 +692,106 @@ export function decideCapacity(
   return { events, next };
 }
 
+export interface CapacityWarn {
+  putBtc: number;
+  callUsdc: number;
+  hours: number;
+  rateSec: number;
+  repeatSec: number;
+}
+
+export const DEFAULT_CAPACITY_WARN: CapacityWarn = { putBtc: 2, callUsdc: 100_000, hours: 12, rateSec: 6 * 3600, repeatSec: 180 * 60 };
+
+/** A sample at most this often: a minute schedule keeps about 80 over a 6 h window. */
+export const SAMPLE_SEC = 5 * 60;
+
+const num = (v: unknown): number | null => {
+  if (v == null || v === "") return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
+};
+
+/** The rooms each side draws on, or null when the desk did not say them (then nothing is sampled). */
+export function capacityLevels(h: { json: any } | { error: string } | null): CapacityLevels | null {
+  if (!h || "error" in h) return null;
+  const c = h.json?.checks?.capacity;
+  if (c == null || c.state === "unknown") return null;
+  const putBtc = num(c.roomBtc);
+  const callUsdc = num(c.callRoomUsdc ?? c.roomUsdc);
+  if (putBtc == null || callUsdc == null) return null;
+  return { putBtc, callUsdc, putMaxBtc: num(c.put?.maxBtcEveryCell), callMaxBtc: num(c.call?.maxBtcEveryCell) };
+}
+
+/** The samples with this run's added (at most one per SAMPLE_SEC), and only as far back as the window needs. */
+export function nextSamples(prev: CapacitySample[] | undefined, levels: CapacityLevels | null, now: number, rateSec: number): CapacitySample[] {
+  const kept = (prev ?? []).filter((s) => s.at <= now && s.at >= now - rateSec - SAMPLE_SEC);
+  const last = kept[kept.length - 1];
+  if (levels && (!last || now - last.at >= SAMPLE_SEC)) kept.push({ at: now, putBtc: levels.putBtc, callUsdc: levels.callUsdc });
+  return kept;
+}
+
+/**
+ * How fast a side's room fell: from the oldest sample in the window to now,
+ * net. A deposit or a settlement in the window shows as a slower fall (or a
+ * rise, and then no estimate); a burst of new positions as a faster one. Not
+ * known until the samples cover half the window.
+ */
+export function capacityRate(samples: CapacitySample[], side: "put" | "call", now: number, room: number, rateSec: number): CapacityRate {
+  const first = samples.find((s) => s.at >= now - rateSec && s.at < now);
+  const span = first ? now - first.at : 0;
+  if (!first || span < rateSec / 2) return { perHour: null, hours: null, span };
+  const perHour = ((side === "put" ? first.putBtc : first.callUsdc) - room) / (span / 3600);
+  return { perHour, hours: perHour > 0 ? Math.max(0, room) / perHour : null, span };
+}
+
+/**
+ * The early warning, per side and apart: low when the room is under its level
+ * or would run out within cfg.hours at its recent rate. Said once it has
+ * lasted afterSec, again every repeatSec, and over once it has been fine for
+ * afterSec (said only if it was said). A side the desk reports closed is the
+ * capacity_out alert's: nothing is said here meanwhile, and its state is kept.
+ * Without levels (health unreadable) nothing changes.
+ */
+export function decideCapacityLow(
+  prev: CapacityLowState | null | undefined,
+  levels: CapacityLevels | null,
+  rates: Record<"put" | "call", CapacityRate> | null,
+  view: CapacityView,
+  now: number,
+  cfg: CapacityWarn & { afterSec: number },
+): { events: AlertEvent[]; next: CapacityLowState | null } {
+  const state: CapacityLowState = { ...(prev ?? {}) };
+  if (!levels || !rates) return { events: [], next: Object.keys(state).length ? state : null };
+  const hold = cfg.afterSec - SLACK_SEC;
+  const events: AlertEvent[] = [];
+  for (const side of ["put", "call"] as const) {
+    const room = side === "put" ? levels.putBtc : levels.callUsdc;
+    const warnAt = side === "put" ? cfg.putBtc : cfg.callUsdc;
+    const rate = rates[side];
+    const low = (warnAt > 0 && room < warnAt) || (cfg.hours > 0 && rate.hours != null && rate.hours < cfg.hours);
+    const was = state[side];
+    if (!low) {
+      if (!was) continue;
+      const okSince = was.okSince ?? now;
+      if (now - okSince < hold) {
+        state[side] = { ...was, okSince };
+        continue;
+      }
+      if (was.lastSentAt != null) events.push({ kind: "capacity_low_over", side, room, age: okSince - was.since });
+      delete state[side];
+      continue;
+    }
+    const cur: CapacityLowSide = { since: was?.since ?? now, lastSentAt: was?.lastSentAt ?? null, okSince: null };
+    state[side] = cur;
+    if ("known" in view && view.known && view[side] === "closed") continue;
+    if (now - cur.since < hold) continue;
+    if (cur.lastSentAt != null && now - cur.lastSentAt < cfg.repeatSec - SLACK_SEC) continue;
+    events.push({ kind: "capacity_low", side, room, warnAt, rate, maxBtc: side === "put" ? levels.putMaxBtc : levels.callMaxBtc, age: now - cur.since, repeat: cur.lastSentAt != null });
+    cur.lastSentAt = now;
+  }
+  return { events, next: Object.keys(state).length ? state : null };
+}
+
 // ----------------------------------------------------------------- formatting
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -679,6 +837,30 @@ export function reportLine(e: Extract<AlertEvent, { kind: "report" }>, explorer:
 const amount = (v: string, digits: number) => (Number.isFinite(Number(v)) ? Number(v).toFixed(digits) : "?");
 const sideName = (k: string) => (k === "put" ? "puts" : "calls");
 
+const roomText = (side: "put" | "call", v: number) =>
+  side === "put"
+    ? `${v.toFixed(4)} BTC`
+    : `${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })} USDC`;
+
+/** One early-warning event as a line. */
+export function capacityLowLine(e: Extract<AlertEvent, { kind: "capacity_low" | "capacity_low_over" }>): string {
+  const what = e.side === "put" ? "BTC room for puts" : "USDC room for calls";
+  if (e.kind === "capacity_low_over") {
+    return `Writ Earn capacity (${sideName(e.side)}): the ${what} is no longer low after ${fmtAge(e.age)}: ${roomText(e.side, e.room)} left.`;
+  }
+  const level = e.warnAt > 0 && e.room < e.warnAt ? `, under the ${roomText(e.side, e.warnAt)} warning level` : "";
+  const r = e.rate;
+  const pace =
+    r.perHour == null
+      ? " How fast it falls is not known yet."
+      : r.hours != null
+        ? ` Over the last ${fmtAge(r.span)} it fell ${roomText(e.side, r.perHour)} an hour: about ${fmtAge(Math.round(r.hours * 3600))} left at that rate.`
+        : ` It has not fallen over the last ${fmtAge(r.span)}.`;
+  const cell = e.maxBtc != null ? ` Every Friday cell still takes up to ${e.maxBtc.toFixed(4)} BTC.` : "";
+  const fund = e.side === "put" ? "depositMakerBtc" : "depositMakerUsdc";
+  return `Writ Earn capacity warning (${sideName(e.side)}): the ${what} is ${roomText(e.side, e.room)}${level}${e.repeat ? " (still low)" : ""}.${pace}${cell} Fund the maker (${fund}) before it closes.`;
+}
+
 /** One capacity event as a line. */
 export function capacityLine(e: Extract<AlertEvent, { kind: "capacity_out" | "capacity_unknown" | "capacity_back" }>): string {
   if (e.kind === "capacity_unknown") {
@@ -703,6 +885,9 @@ export function eventLine(e: AlertEvent): string {
     case "capacity_unknown":
     case "capacity_back":
       return capacityLine(e);
+    case "capacity_low":
+    case "capacity_low_over":
+      return capacityLowLine(e);
     case "first":
       return `Writ Earn: ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} still unsettled ${fmtAge(e.age)} after expiry.`;
     case "changed":
@@ -889,6 +1074,13 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
     rpcUrl: httpUrl("ALERT_RPC_URL", env.ALERT_RPC_URL || env.RPC_URL || PUBLIC_RPC),
     healthUrl,
     capacity: capacityRaw === "on",
+    capacityWarn: {
+      putBtc: number(env, "ALERT_CAPACITY_WARN_BTC", DEFAULT_CAPACITY_WARN.putBtc, 0, 1_000_000),
+      callUsdc: number(env, "ALERT_CAPACITY_WARN_USDC", DEFAULT_CAPACITY_WARN.callUsdc, 0, 1e12),
+      hours: number(env, "ALERT_CAPACITY_WARN_HOURS", DEFAULT_CAPACITY_WARN.hours, 0, 24 * 30),
+      rateSec: number(env, "ALERT_CAPACITY_RATE_HOURS", DEFAULT_CAPACITY_WARN.rateSec / 3600, 1, 7 * 24) * 3600,
+      repeatSec: number(env, "ALERT_CAPACITY_WARN_REPEAT_MIN", DEFAULT_CAPACITY_WARN.repeatSec / 60, 1, 7 * 24 * 60) * 60,
+    },
     core,
     secrets,
     heartbeatUrl: env.ALERT_HEARTBEAT_URL ? httpUrl("ALERT_HEARTBEAT_URL", env.ALERT_HEARTBEAT_URL) : null,
@@ -922,11 +1114,15 @@ export function readState(file: string, core: string): { state: AlertState; warn
     if (s?.version !== 1 || typeof s.core !== "string" || typeof s.expiries !== "object" || s.expiries == null) throw new Error("unknown shape");
     const watch = typeof s.watch === "object" && s.watch != null ? s.watch : {};
     const capacity = typeof s.capacity === "object" && s.capacity != null && typeof s.capacity.since === "number" ? s.capacity : null;
+    const samples = Array.isArray(s.capacitySamples)
+      ? s.capacitySamples.filter((x: any) => typeof x?.at === "number" && typeof x.putBtc === "number" && typeof x.callUsdc === "number")
+      : [];
+    const low = typeof s.capacityLow === "object" && s.capacityLow != null ? s.capacityLow : null;
     const progress =
       typeof s.scannedTo === "string" && typeof s.openIds === "object" && s.openIds != null
         ? { scannedTo: s.scannedTo, openIds: s.openIds, recheck: typeof s.recheck === "object" && s.recheck != null ? s.recheck : null }
         : {};
-    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, ...progress, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}) }, warning: null };
+    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, ...progress, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}), ...(samples.length ? { capacitySamples: samples } : {}), ...(low ? { capacityLow: low } : {}) }, warning: null };
   } catch (err) {
     return { state: emptyState(core), warning: `state file unreadable (${(err as Error).message}); starting from an empty state` };
   }
@@ -1417,6 +1613,22 @@ export async function main(argv: string[], env: Record<string, string | undefine
       const cap = decideCapacity(prevCap, view, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec });
       events = [...events, ...cap.events];
       next.capacity = cap.next;
+      // The early warning: each side's room, how fast it fell, and when it runs out at that rate.
+      const warn = cfg.capacityWarn ?? DEFAULT_CAPACITY_WARN;
+      const levels = capacityLevels(health);
+      const samples = nextSamples(prev.core === cfg.core.toLowerCase() ? prev.capacitySamples : [], levels, now, warn.rateSec);
+      const rates = levels
+        ? { put: capacityRate(samples, "put", now, levels.putBtc, warn.rateSec), call: capacityRate(samples, "call", now, levels.callUsdc, warn.rateSec) }
+        : null;
+      const low = decideCapacityLow(prev.core === cfg.core.toLowerCase() ? prev.capacityLow : null, levels, rates, view, now, { ...warn, afterSec: cfg.afterSec });
+      events = [...events, ...low.events];
+      next.capacitySamples = samples;
+      next.capacityLow = low.next;
+      const left = (side: "put" | "call") => {
+        const r = rates?.[side];
+        return !r || r.perHour == null ? "rate not known yet" : r.hours != null ? `~${fmtAge(Math.round(r.hours * 3600))} left` : "not falling";
+      };
+      if (levels) out(`capacity warning: puts ${roomText("put", levels.putBtc)} (${left("put")}), calls ${roomText("call", levels.callUsdc)} (${left("call")})${low.next ? `; low: ${Object.keys(low.next).join(", ")}` : ""}`);
       const said =
         "unsupported" in view
           ? "the desk does not report it"
