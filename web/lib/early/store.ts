@@ -35,6 +35,7 @@ import {
 } from "./quests";
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
 import { countTrades, extraTradePoints, TRADE_TOTALS_SQL, type TradeCount } from "./tradePoints";
+import { accountView, stepOutcome } from "./heldView";
 import { wpHeld } from "./wpHold";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { followCheckReady, followsUs } from "./xfollow";
@@ -165,6 +166,10 @@ async function award(q: Query, address: string, quest: QuestId, detail: string |
 const credited = async (q: Query, address: string, quest: QuestId) =>
   (await q(`select 1 from early_quests where address = $1 and quest = $2`, [address, quest])).length > 0;
 
+/** A step's outcome after its check passed: `done` names the WP, so only when they are on the pass (heldView.ts). */
+const outcomeOf = async <T>(q: Query, address: string, quest: QuestId, done: T, plain: T) =>
+  stepOutcome(await credited(q, address, quest), await wpHeld(q, address), done, plain);
+
 async function xStepCredited(q: Query, address: string) {
   for (const quest of X_STEPS) if (await credited(q, address, quest)) return true;
   return false;
@@ -238,7 +243,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   );
   if (!user) return null;
 
-  const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry] = await Promise.all([
+  const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry, held] = await Promise.all([
     db.query<{ quest: QuestId }>(`select quest from early_quests where address = $1 order by done_at`, [address]),
     db.query<{ rank: number; total: number }>(
       `select
@@ -269,9 +274,10 @@ export async function getAccount(wallet: string): Promise<Account | null> {
       [address],
     ),
     entryOf(db.query, address),
+    wpHeld(db.query, address),
   ]);
 
-  return {
+  const account: Account = {
     address: getAddress(address),
     code: user.code,
     points: user.points,
@@ -286,7 +292,9 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     trades: { counted: trades.counted, extra: extraTradePoints({ legacyCredited: trades.legacy_credited, wp: trades.wp }) },
     gifts: gifts.points,
     contest: entry ? { url: entry.url, submittedAt: entry.submittedAt.toISOString() } : null,
+    breakdown: true,
   };
+  return accountView(account, held);
 }
 
 /** What a gift of Writ Points does, or would do in a preview. Wallets are checksummed. */
@@ -506,7 +514,7 @@ async function confirmRepost(address: string) {
 }
 
 /** How a like check came out; the page shows it from ?x=. */
-export type LikeOutcome = "liked" | "notliked" | "likeother" | "likenox" | "likelimit" | "likefailed";
+export type LikeOutcome = "liked" | "likeseen" | "notliked" | "likeother" | "likenox" | "likelimit" | "likefailed";
 
 /** A like read from X, or why there is none: the day's checks are spent, or X did not answer. */
 type LikeCheck = LikeRead | "limit" | "failed";
@@ -556,7 +564,7 @@ export async function confirmLike(
 ): Promise<LikeOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, "like_x")) return "liked";
+  if (await credited(db.query, address, "like_x")) return outcomeOf(db.query, address, "like_x", "liked", "likeseen");
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
     `select x_handle, x_id from early_users where address = $1`,
     [address],
@@ -566,7 +574,7 @@ export async function confirmLike(
   const read = await checkLike(db.query, address, me.x_id, X_POST_ID, code, verifier, redirect);
   if (read !== "yes") return LIKE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "like_x", `@${me.x_handle ?? ""}`));
-  return "liked";
+  return outcomeOf(db.query, address, "like_x", "liked", "likeseen");
 }
 
 /** The article step's answer. Kept here, on the server, so the page never carries it. */
@@ -605,6 +613,7 @@ async function checkArticleAnswer(address: string, answer: unknown) {
 /** How the article step came out; the page shows it from ?x=. */
 export type ArticleOutcome =
   | "articledone"
+  | "articleseen"
   | "articlenolike"
   | "articlenox"
   | "articleopen"
@@ -635,7 +644,9 @@ export async function confirmArticle(
 ): Promise<ArticleOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, "read_options_rewritten")) return "articledone";
+  if (await credited(db.query, address, "read_options_rewritten")) {
+    return outcomeOf(db.query, address, "read_options_rewritten", "articledone", "articleseen");
+  }
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null; article_opened_at: Date | string | null }>(
     `select x_handle, x_id, article_opened_at from early_users where address = $1`,
     [address],
@@ -647,12 +658,14 @@ export async function confirmArticle(
   const read = await checkLike(db.query, address, me.x_id, ARTICLE_POST_ID, code, verifier, redirect);
   if (read !== "yes") return ARTICLE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "read_options_rewritten", `@${me.x_handle ?? ""}`));
-  return "articledone";
+  return outcomeOf(db.query, address, "read_options_rewritten", "articledone", "articleseen");
 }
 
 export type AnnouncementOutcome =
   | "announcedone"
+  | "announceseen"
   | "finalwavedone"
+  | "finalwaveseen"
   | "announcenolike"
   | "announcenorepost"
   | "announcenoreply"
@@ -673,10 +686,17 @@ const ANNOUNCE_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, AnnouncementOutc
   failed: "likefailed",
 };
 
-/** Each announcement step's post on X (null while it is not set), and the outcome that says the step is done. */
-const ANNOUNCEMENTS: Record<AnnouncementId, { post: () => string | null; done: AnnouncementOutcome }> = {
-  beta_announcement: { post: () => BETA_POST_ID, done: "announcedone" },
-  final_wave: { post: finalWavePostId, done: "finalwavedone" },
+/**
+ * Each announcement step's post on X (null while it is not set), the outcome
+ * that says the step is done and its WP added, and the one that says it was
+ * checked, naming no WP (heldView.ts stepOutcome).
+ */
+const ANNOUNCEMENTS: Record<
+  AnnouncementId,
+  { post: () => string | null; done: AnnouncementOutcome; plain: AnnouncementOutcome }
+> = {
+  beta_announcement: { post: () => BETA_POST_ID, done: "announcedone", plain: "announceseen" },
+  final_wave: { post: finalWavePostId, done: "finalwavedone", plain: "finalwaveseen" },
 };
 
 /**
@@ -697,10 +717,10 @@ export async function confirmAnnouncement(
   verifier: string,
   redirect: string,
 ): Promise<AnnouncementOutcome> {
-  const { post, done } = ANNOUNCEMENTS[step];
+  const { post, done, plain } = ANNOUNCEMENTS[step];
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, step)) return done;
+  if (await credited(db.query, address, step)) return outcomeOf(db.query, address, step, done, plain);
   const postId = post();
   if (!postQuestOpen() || !postId) return "off";
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
@@ -729,10 +749,10 @@ export async function confirmAnnouncement(
   if (!reposted) return "announcenorepost";
   if (replied === "no") return "announcenoreply";
   await db.tx((q) => award(q, address, step, `@${me.x_handle}`));
-  return done;
+  return outcomeOf(db.query, address, step, done, plain);
 }
 
-export type SettledOutcome = "settleddone" | "settlednolike" | "off" | "likenox" | "likeother" | "likelimit" | "likefailed";
+export type SettledOutcome = "settleddone" | "settledseen" | "settlednolike" | "off" | "likenox" | "likeother" | "likelimit" | "likefailed";
 
 const SETTLED_LIKE_OUTCOMES: Record<Exclude<LikeCheck, "yes">, SettledOutcome> = {
   no: "settlednolike",
@@ -755,7 +775,9 @@ export async function confirmSettledLike(
 ): Promise<SettledOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, "december_settlements")) return "settleddone";
+  if (await credited(db.query, address, "december_settlements")) {
+    return outcomeOf(db.query, address, "december_settlements", "settleddone", "settledseen");
+  }
   const postId = settledPostId();
   if (!xConnectOpen() || !postId) return "off";
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
@@ -767,11 +789,12 @@ export async function confirmSettledLike(
   const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
   if (read !== "yes") return SETTLED_LIKE_OUTCOMES[read];
   await db.tx((q) => award(q, address, "december_settlements", `@${me.x_handle ?? ""}`));
-  return "settleddone";
+  return outcomeOf(db.query, address, "december_settlements", "settleddone", "settledseen");
 }
 
 export type ReplyOutcome =
   | "fridaydone"
+  | "fridayseen"
   | "replytaken"
   | "replygone"
   | "replyother"
@@ -811,7 +834,7 @@ export async function confirmFridayReply(
 ): Promise<ReplyOutcome> {
   const address = wallet.toLowerCase();
   const db = await getDb();
-  if (await credited(db.query, address, REPLY_QUEST)) return "fridaydone";
+  if (await credited(db.query, address, REPLY_QUEST)) return outcomeOf(db.query, address, REPLY_QUEST, "fridaydone", "fridayseen");
   const postId = fridayPostId();
   if (!postQuestOpen() || !postId) return "off";
   const [me] = await db.query<{ x_handle: string | null; x_id: string | null }>(
@@ -841,9 +864,11 @@ export async function confirmFridayReply(
     await award(q, address, REPLY_QUEST, `@${me.x_handle ?? ""} ${replyId}`);
     return true;
   });
-  if (claimed) return "fridaydone";
+  if (claimed) return outcomeOf(db.query, address, REPLY_QUEST, "fridaydone", "fridayseen");
   // Lost a race: this wallet was credited meanwhile, or another wallet claimed the same reply.
-  return (await credited(db.query, address, REPLY_QUEST)) ? "fridaydone" : "replytaken";
+  return (await credited(db.query, address, REPLY_QUEST))
+    ? outcomeOf(db.query, address, REPLY_QUEST, "fridaydone", "fridayseen")
+    : "replytaken";
 }
 
 /**

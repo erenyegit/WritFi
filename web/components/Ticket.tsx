@@ -207,7 +207,7 @@ export function Ticket({
    * (null when its id did not decode), and all the call added, which takes in
    * earlier positions counted at the same time.
    */
-  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean; held: boolean } | null>(null);
+  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean } | null>(null);
   const requestId = useRef(0);
   const completedFor = useRef<string | null>(null);
   /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
@@ -379,7 +379,6 @@ export function Ticket({
           total: r.added.points,
           // Counted past the day's limit of extra positions: no WP for it.
           capped: (r.added.capped ?? 0) > 0,
-          held: r.added.held === true,
         }),
       )
       .catch(() => setEarned(null));
@@ -439,9 +438,6 @@ export function Ticket({
             ? "Settlement happens by itself shortly after the fixing."
             : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
         </p>
-        {earned && earned.total === 0 && earned.held && (
-          <p className="mt-3 text-[14.5px] text-ink">This position earns no WP for this account at the moment.</p>
-        )}
         {earned && earned.total === 0 && earned.capped && (
           <p className="mt-3 text-[14.5px] text-ink">
             Counted, with no WP: today&apos;s {EXTRA_POSITIONS_PER_DAY} extra positions have earned theirs. The limit

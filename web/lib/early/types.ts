@@ -39,6 +39,12 @@ export interface Account {
   };
   /** This wallet's entry in the X contest (contest.ts), as sent; null before it sends one. */
   contest: { url: string; submittedAt: string } | null;
+  /**
+   * False when the pass shows its total alone (heldView.ts): the WP figures
+   * above (referrals.points, trades.extra, gifts) are then 0, and the page
+   * shows no breakdown of the total.
+   */
+  breakdown: boolean;
 }
 
 /** One qualified referral as its inviter sees it. */
