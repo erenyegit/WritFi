@@ -128,6 +128,15 @@ file out; runtime values come from the platform.
   12 December 2026 restart the Flashblocks endpoint refused these reads with
   `over rate limit` from 13:30 to 13:36 UTC, and quote checks and wallet-room
   polls failed in that window while the keeper kept settling.
+- `RPC_READ_URL` (server-only, comma-separated) puts a provider for these reads
+  in front of that list, role `dedicated` in `checks.chain.reads`. GIWA's public
+  endpoints limit requests per client IP, and every server read leaves from
+  one shared IP; on 20 December 2026 about 15% of health checks failed with
+  `No RPC endpoint free.` A dedicated endpoint is never budgeted, and when it
+  refuses or runs out of quota it rests while GIWA's endpoints answer, as
+  before. The keeper's own sends and reads keep `RPC_URL` and
+  `RPC_FALLBACK_URL`; only its position scan, which goes through these reads,
+  uses it too. Unset, nothing changes.
 - Historical proof availability depends on the Hermes service and the adapter's
   pinned guardian set. Do not assume indefinite retention or compatibility;
   fetch and settle promptly, and monitor failures.

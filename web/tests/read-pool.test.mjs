@@ -24,7 +24,7 @@ registerHooks({
     return next(specifier, context);
   },
 });
-const { failure, meteredAt, meteredPerMinFromEnv, ReadPool } = await import("../lib/desk/readPool.ts");
+const { failure, meteredAt, meteredPerMinFromEnv, ReadPool, readPoolUrls, readUrlsFromEnv } = await import("../lib/desk/readPool.ts");
 
 const CORE = "0xca0470B69c5fb9f28C64d65228f3e4879b85b4F2";
 const abi = parseAbi(["function nextPositionId() view returns (uint256)"]);
@@ -202,4 +202,74 @@ test("failure: what each answer means for the endpoint", async () => {
   assert.equal(failure(await one("revert")), "final");
   assert.equal(failure(await one("behind")), "behind");
   assert.equal(failure(new Error("fetch failed")), "refused");
+});
+
+// RPC_READ_URL: a provider for the server's reads only, asked first, never budgeted.
+
+function dedicatedSetup(modes, { meteredPerMin = 0 } = {}) {
+  all.forEach((s, i) => {
+    s.mode = modes[i] ?? "answer";
+    s.calls = 0;
+  });
+  const clock = { t: 1_000_000 };
+  // keyed stands in for the dedicated provider, then flash and standard as GIWA's hosts.
+  const urls = readPoolUrls([keyed.url], flash.url, standard.url);
+  const pool = new ReadPool(urls, {
+    timeout: 2_000,
+    meteredPerMin,
+    dedicated: [keyed.url],
+    metered: (url) => !url.includes("127.0.0.1"),
+    now: () => clock.t,
+  });
+  const client = createPublicClient({ transport: pool.transport() });
+  const read = () => client.readContract({ abi, address: CORE, functionName: "nextPositionId" });
+  return { pool, clock, read, calls: () => [keyed.calls, flash.calls, standard.calls] };
+}
+
+test("a dedicated read endpoint is asked first; GIWA's hosts are not asked while it answers", async () => {
+  const { read, calls, pool } = dedicatedSetup(["answer", "answer", "answer"]);
+  assert.equal(await read(), 3n);
+  assert.equal(await read(), 3n);
+  assert.deepEqual(calls(), [2, 0, 0]);
+  assert.deepEqual(pool.stats().endpoints.map((e) => e.role), ["dedicated", "primary", "fallback"]);
+});
+
+test("a dedicated endpoint out of quota rests, and the reads go on to GIWA's hosts as before", async () => {
+  // all = [flash, standard, keyed]; keyed is the dedicated one here.
+  const { read, calls, clock, pool } = dedicatedSetup(["answer", "answer", "rate-limited"]);
+  assert.equal(await read(), 1n);
+  assert.equal(await read(), 1n);
+  assert.deepEqual(calls(), [1, 2, 0], "asked once, then left alone while it rests");
+  assert.equal(pool.stats().endpoints[0].refused, 1);
+  clock.t += 5_001;
+  keyed.mode = "answer";
+  assert.equal(await read(), 3n, "after its rest it is asked first again");
+});
+
+test("a dedicated endpoint is never budgeted, even at budget 0", async () => {
+  const { read, calls } = dedicatedSetup(["rate-limited", "rate-limited", "answer"], { meteredPerMin: 0 });
+  assert.equal(await read(), 3n);
+  assert.deepEqual(calls(), [1, 0, 0]);
+});
+
+test("RPC_READ_URL: which endpoints, in which order", () => {
+  assert.deepEqual(readUrlsFromEnv(undefined), []);
+  assert.deepEqual(readUrlsFromEnv(""), []);
+  assert.deepEqual(readUrlsFromEnv(" https://a.example/k , https://b.example/k,,https://a.example/k "), ["https://a.example/k", "https://b.example/k"]);
+  const flashUrl = "https://sepolia-rpc-flashblocks.giwa.io";
+  // Unset: the same list as the keeper's, as before.
+  assert.deepEqual(readPoolUrls([], flashUrl, undefined), [flashUrl, "https://sepolia-rpc.giwa.io"]);
+  assert.deepEqual(readPoolUrls(["https://giwa-sepolia.nodit.io/KEY"], flashUrl, "https://sepolia-rpc.giwa.io,https://giwa-sepolia.g.alchemy.com/v2/KEY"), [
+    "https://giwa-sepolia.nodit.io/KEY",
+    flashUrl,
+    "https://sepolia-rpc.giwa.io",
+    "https://giwa-sepolia.g.alchemy.com/v2/KEY",
+  ]);
+  // With the default metered rule: the dedicated one is not metered, RPC_URL is primary, the keeper's keyed provider stays budgeted.
+  const urls = readPoolUrls(["https://giwa-sepolia.nodit.io/KEY"], flashUrl, "https://sepolia-rpc.giwa.io,https://giwa-sepolia.g.alchemy.com/v2/KEY");
+  const pool = new ReadPool(urls, { timeout: 1_000, meteredPerMin: 1, dedicated: ["https://giwa-sepolia.nodit.io/KEY"] });
+  assert.deepEqual(pool.stats().endpoints.map((e) => e.role), ["dedicated", "primary", "fallback", "metered"]);
+  assert.doesNotMatch(JSON.stringify(pool.stats()), /KEY|nodit|alchemy/, "stats carry no URL or key");
+  const off = new ReadPool(urls, { timeout: 1_000, dedicated: ["https://giwa-sepolia.nodit.io/KEY"] });
+  assert.deepEqual(off.stats().endpoints.map((e) => e.role), ["dedicated", "primary", "fallback"], "budget 0 still leaves the keeper's provider out");
 });

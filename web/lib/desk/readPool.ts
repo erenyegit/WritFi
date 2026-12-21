@@ -22,6 +22,13 @@
  *   The default is 0: reads never reach it, and users' traffic cannot spend
  *   the keeper's provider quota unless an operator allows it.
  *
+ * RPC_READ_URL puts endpoints of the server's own in front of that list
+ * ("dedicated": a provider for reads only, e.g. its own quota at Nodit). They
+ * are never budgeted and the keeper does not send through them: its list
+ * (rpcUrls) stays RPC_URL and RPC_FALLBACK_URL. When a dedicated endpoint
+ * refuses or runs out of quota it rests like any other, and the reads go on to
+ * the list behind it, as before.
+ *
  * No request is retried on the endpoint that refused it; the next endpoint is
  * the retry. When every endpoint is resting or out of budget the read fails at
  * once, without a request, with the reasons (no URLs: an RPC key can sit in one).
@@ -29,9 +36,9 @@
 
 import { BaseError, custom, http, HttpRequestError, TimeoutError, type Transport } from "viem";
 
-import { errorLine } from "./rpcFallback";
+import { errorLine, rpcUrls } from "./rpcFallback";
 
-export type Role = "primary" | "fallback" | "metered";
+export type Role = "dedicated" | "primary" | "fallback" | "metered";
 
 /** What a failed request says about its endpoint. */
 export type Failure =
@@ -73,8 +80,10 @@ export interface ReadPoolOptions {
   restMs?: number;
   /** Requests a minute this process may send to metered endpoints; 0 leaves them out. */
   meteredPerMin?: number;
-  /** Which endpoints are metered; the default is meteredAt. */
+  /** Which endpoints are metered; the default is meteredAt. The index counts the endpoints after the dedicated ones. */
   metered?: (url: string, index: number) => boolean;
+  /** Endpoints for these reads only (RPC_READ_URL): never metered, asked first. */
+  dedicated?: readonly string[];
   now?: () => number;
 }
 
@@ -119,8 +128,14 @@ export class ReadPool {
     this.tokens = this.perMin;
     this.tokensAt = this.now();
     const isMetered = opts.metered ?? meteredAt;
+    const dedicated = new Set(opts.dedicated ?? []);
+    let next = 0;
     this.endpoints = urls
-      .map((url, i) => ({ url, role: (i === 0 ? "primary" : isMetered(url, i) ? "metered" : "fallback") as Role }))
+      .map((url) => {
+        if (dedicated.has(url)) return { url, role: "dedicated" as Role };
+        const i = next++;
+        return { url, role: (i === 0 ? "primary" : isMetered(url, i) ? "metered" : "fallback") as Role };
+      })
       .filter((e) => e.role !== "metered" || this.perMin > 0)
       .map(({ url, role }) => ({
         role,
@@ -192,6 +207,19 @@ export class ReadPool {
       })),
     };
   }
+}
+
+/** RPC_READ_URL: the dedicated read endpoints, comma-separated; none when unset or empty. */
+export function readUrlsFromEnv(value = process.env.RPC_READ_URL): string[] {
+  return [...new Set((value ?? "").split(",").map((u) => u.trim()).filter(Boolean))];
+}
+
+/**
+ * The read pool's endpoints: the dedicated ones first, then the keeper's list
+ * (RPC_URL, RPC_FALLBACK_URL), without repeats.
+ */
+export function readPoolUrls(dedicated: readonly string[], primary: string, extra?: string): string[] {
+  return [...new Set([...dedicated, ...rpcUrls(primary, extra)])];
 }
 
 /** RPC_READ_METERED_PER_MIN: a whole number of requests a minute, 0 (the default) for none. */
