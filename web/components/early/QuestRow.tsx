@@ -73,6 +73,8 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
   const done = state === "done";
   const closed = state === "closed";
   const panel = `step-${quest.id}`;
+  // A pass shown by its total alone (Account.breakdown) names no WP on a step done.
+  const hideWp = done && rest.account?.breakdown === false;
   // Until the tiers start the page shows both rules, and the new one on the closed row too.
   const tiersAhead = Date.now() < TRADE_TIERS_FROM;
 
@@ -118,6 +120,8 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
             <span className={`label whitespace-nowrap ${done || (closed && !loading) ? "text-ink-400" : "text-ink-700"}`}>
               Contest
             </span>
+          ) : hideWp ? (
+            <span />
           ) : (
             <span
               className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
@@ -198,14 +202,18 @@ function Controls({
     );
   }
   if (state === "done") {
+    // A pass shown by its total alone (Account.breakdown) says the step is done, not what it added.
+    const totalOnly = account?.breakdown === false;
     return (
       <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
         <CheckIcon className="h-4 w-4 text-good" />
         {quest.id === "post_x" && account?.x
           ? `Post verified from @${account.x}`
           : quest.id === "testnet" && account && account.trades.counted > 0
-            ? `${account.trades.counted} position${account.trades.counted === 1 ? "" : "s"} counted · ${quest.points + account.trades.extra} WP from positions`
-            : "Added to your pass"}
+            ? `${account.trades.counted} position${account.trades.counted === 1 ? "" : "s"} counted${totalOnly ? "" : ` · ${quest.points + account.trades.extra} WP from positions`}`
+            : totalOnly
+              ? "Completed"
+              : "Added to your pass"}
         {quest.id === "testnet" && (
           <Link href="/earn#test-positions" className="link text-ink-500">
             Open the desk

@@ -96,6 +96,8 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   const fromFriends = account?.referrals.points ?? 0;
   const fromPositions = account?.trades.extra ?? 0;
   const fromGifts = account?.gifts ?? 0;
+  // A pass shown by its total alone (Account.breakdown): no dial and no WP by source, only the total.
+  const breakdown = account?.breakdown !== false;
 
   return (
     <div
@@ -112,17 +114,19 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
           </p>
         </div>
 
-        <div className="mx-auto w-[184px] sm:w-auto lg:mt-10">
-          <ProgressDial
-            // A contest credits nothing itself, so it has no arc.
-            segments={quests.flatMap((q, i) => (q.points > 0 ? [{ id: q.id, points: q.points, state: states[i] }] : []))}
-            earned={earned}
-            total={total}
-            caption="Base quests"
-          />
-        </div>
+        {breakdown && (
+          <div className="mx-auto w-[184px] sm:w-auto lg:mt-10">
+            <ProgressDial
+              // A contest credits nothing itself, so it has no arc.
+              segments={quests.flatMap((q, i) => (q.points > 0 ? [{ id: q.id, points: q.points, state: states[i] }] : []))}
+              earned={earned}
+              total={total}
+              caption="Base quests"
+            />
+          </div>
+        )}
 
-        <div className="space-y-2.5 text-[14px] lg:mt-10">
+        <div className={`space-y-2.5 text-[14px] lg:mt-10 ${breakdown ? "" : "sm:col-span-2"}`}>
           <div className="dotted-row">
             <span className="text-ink-500">Steps done</span>
             <span className="leader" />
@@ -130,20 +134,22 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
               {steps} / {quests.length}
             </span>
           </div>
-          <div className="dotted-row">
-            <span className="text-ink-500">From friends</span>
-            <span className="leader" />
-            <span className="num text-ink">{fmt(fromFriends)} WP</span>
-          </div>
+          {breakdown && (
+            <div className="dotted-row">
+              <span className="text-ink-500">From friends</span>
+              <span className="leader" />
+              <span className="num text-ink">{fmt(fromFriends)} WP</span>
+            </div>
+          )}
           {/* The first position is a step above; every one after it adds here. */}
-          {fromPositions > 0 && (
+          {breakdown && fromPositions > 0 && (
             <div className="dotted-row">
               <span className="text-ink-500">More positions</span>
               <span className="leader" />
               <span className="num text-ink">{fmt(fromPositions)} WP</span>
             </div>
           )}
-          {fromGifts > 0 && (
+          {breakdown && fromGifts > 0 && (
             <div className="dotted-row">
               <span className="text-ink-500">Gifts</span>
               <span className="leader" />

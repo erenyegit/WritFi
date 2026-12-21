@@ -36,6 +36,8 @@ const X_NOTICES: Record<string, XNotice> = {
   busy: { text: "We could not connect X. Try again in a minute.", tone: "error" },
   off: { text: "Connecting X is not open yet.", tone: "error" },
   liked: { text: "We found your like. It's on your pass.", tone: "info" },
+  // The *seen outcomes: the step's check passed but no WP were added, so they name none (heldView.ts).
+  likeseen: { text: "We found your like.", tone: "info" },
   notliked: {
     text: "We do not see the like among your 5 latest likes. Like the post, or unlike it and like it again if you liked it a while ago, then check right away.",
     tone: "error",
@@ -48,6 +50,7 @@ const X_NOTICES: Record<string, XNotice> = {
     text: `Article mission completed. +${questById("read_options_rewritten")?.points ?? 0} WP added to your pass.`,
     tone: "info",
   },
+  articleseen: { text: "Article mission completed.", tone: "info" },
   articlenolike: {
     text: "We couldn't verify your like yet. Like the article on X, then verify right away. If you liked it a while ago, unlike it and like it again.",
     tone: "error",
@@ -63,6 +66,8 @@ const X_NOTICES: Record<string, XNotice> = {
     text: `Final wave mission completed. +${questById("final_wave")?.points ?? 0} WP added to your pass.`,
     tone: "info",
   },
+  announceseen: { text: "Beta announcement mission completed.", tone: "info" },
+  finalwaveseen: { text: "Final wave mission completed.", tone: "info" },
   announcenolike: {
     text: "We do not see your like among your 5 latest likes. Like the announcement, then verify right away.",
     tone: "error",
@@ -92,6 +97,8 @@ const X_NOTICES: Record<string, XNotice> = {
     text: `Friday settlement mission completed. +${questById("friday_settlement")?.points ?? 0} WP added to your pass.`,
     tone: "info",
   },
+  fridayseen: { text: "Friday settlement mission completed.", tone: "info" },
+  settledseen: { text: "December settlements mission completed.", tone: "info" },
   settleddone: {
     text: `December settlements mission completed. +${questById("december_settlements")?.points ?? 0} WP added to your pass.`,
     tone: "info",
