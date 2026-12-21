@@ -588,6 +588,21 @@ and posts to the team's chat:
   compute, or a health answer that cannot be had, is its own message ("could
   not be read … Treat it as unknown, not as open"), never counted as open.
   A desk that does not report `checks.capacity` yet sends nothing.
+- with `ALERT_CAPACITY=on`, early, before a side closes. Puts and calls are
+  watched apart: puts on the maker's BTC room (`roomBtc`), calls on its USDC
+  room for calls (`callRoomUsdc`, the room less the put reserve). A side is
+  low when its room is under `ALERT_CAPACITY_WARN_BTC` or
+  `ALERT_CAPACITY_WARN_USDC`, or when, at the rate it fell over the last
+  `ALERT_CAPACITY_RATE_HOURS`, it would be used up within
+  `ALERT_CAPACITY_WARN_HOURS`. For example
+  `Writ Earn capacity warning (puts): the BTC room for puts is 1.5000 BTC, under the 2.0000 BTC warning level. Over the last 6 h 00 min it fell 0.5000 BTC an hour: about 3 h 00 min left at that rate. Every Friday cell still takes up to 0.3000 BTC. Fund the maker (depositMakerBtc) before it closes.`
+  It is said once it has lasted `ALERT_AFTER_MIN`, again every
+  `ALERT_CAPACITY_WARN_REPEAT_MIN`, and once when the side has been fine for
+  `ALERT_AFTER_MIN`. The rate is the net fall from the oldest reading in the
+  window (one is kept every 5 minutes in the state file) to now, so a deposit
+  or a settlement in the window slows it, and it is not known until the
+  readings cover half the window. A side that is already closed is left to
+  the alert above.
 
 A fixing is watched from the first check that sees it Open. If that check
 comes after its expiry (the task started late, or the state was lost), the
@@ -620,6 +635,11 @@ The script never prints a webhook URL, bot token, chat id or heartbeat URL.
 | `ALERT_RPC_URL` | optional; default `RPC_URL`, else `https://sepolia-rpc.giwa.io` |
 | `ALERT_HEALTH_URL` | optional; default `https://writ.fi/api/health`, `off` to skip it |
 | `ALERT_CAPACITY` | optional; `on` watches `checks.capacity` on `ALERT_HEALTH_URL` (needs it on), default `off` |
+| `ALERT_CAPACITY_WARN_BTC` | optional, default `2`; early warning when the BTC room for puts is below this; `0` turns this check off |
+| `ALERT_CAPACITY_WARN_USDC` | optional, default `100000`; early warning when the USDC room for calls is below this; `0` turns this check off |
+| `ALERT_CAPACITY_WARN_HOURS` | optional, default `12`; early warning when a side would run out within this at its recent rate; `0` turns this check off |
+| `ALERT_CAPACITY_RATE_HOURS` | optional, default `6`; the window the rate is measured over |
+| `ALERT_CAPACITY_WARN_REPEAT_MIN` | optional, default `180` |
 | `EARN_CORE_ADDRESS` | optional; default the address above (`web/lib/deployments.ts`) |
 | `ALERT_REPORT` | optional; `weekly` (default, Friday 08:00 UTC fixings), `all` or `off` |
 | `ALERT_KEEPER_ADDRESSES` | optional; the keeper's sender(s), comma separated; default `0xFCCFf4324BE8cB6c42eC1a382942E715EdbeA788` |
