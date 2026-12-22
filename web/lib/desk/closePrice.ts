@@ -107,7 +107,9 @@ export type ClosePrice =
 
 export function priceClose(i: CloseInput, p: CloseParams = DEFAULT_CLOSE_PARAMS): ClosePrice {
   if (i.isPut && i.payInBtc) return { ok: false, reason: "A put pays its close from its USDC collateral." };
-  if (!(i.spotUsd > 0) || !Number.isFinite(i.fairPerBtc) || i.fairPerBtc < 0) {
+  // The normal CDF in bs.ts is good to 1.5e-7, so a worthless option can come out
+  // a hair below zero. That is a value of zero, not a missing price.
+  if (!(i.spotUsd > 0) || !Number.isFinite(i.fairPerBtc) || i.fairPerBtc < -1e-6 * i.spotUsd) {
     return { ok: false, reason: "No price for this position right now." };
   }
   const spot1e8 = BigInt(Math.round(i.spotUsd * 1e8));
@@ -116,7 +118,7 @@ export function priceClose(i: CloseInput, p: CloseParams = DEFAULT_CLOSE_PARAMS)
   const intrinsicUsdc = inTheMoney > 0n ? ceilDiv(inTheMoney * i.qty, 10n ** 10n) : 0n;
 
   const spread = closeSpread(i.openSpread, p);
-  const fairUsd = (i.fairPerBtc * Number(i.qty)) / 1e8;
+  const fairUsd = (Math.max(i.fairPerBtc, 0) * Number(i.qty)) / 1e8;
   const asked = usdcUp(fairUsd * (1 + spread));
   let costUsdc = (asked > intrinsicUsdc ? asked : intrinsicUsdc) + p.feeUsdc;
   // The contract takes no zero price; a worthless option still costs one unit.

@@ -99,6 +99,19 @@ test("a covered call pays in BTC at the quoted price, rounded up like the contra
   assert.equal(usdc.collateralReturned, i.qty, "paid from the wallet: all the BTC back");
 });
 
+test("a worthless option costs one unit, also when rounding puts its value a hair below zero", () => {
+  // Seen on the preview: a call about 1.3% out of the money with 407 s left.
+  const call = input({ isPut: false, strike: 45_800, qtyBtc: 0.001, spot: 45_198.25, days: 407 / 86_400, iv: 0.47398647569071656 });
+  assert.ok(call.fairPerBtc < 0 && call.fairPerBtc > -1e-9, `the case is real: ${call.fairPerBtc}`);
+  const p = priceClose(call);
+  assert.ok(p.ok);
+  assert.equal(p.costUsdc, 1n);
+  assert.equal(p.fairUsd, 0);
+  // A value that is really negative is still no price.
+  assert.equal(priceClose({ ...call, fairPerBtc: -1 }).ok, false);
+  assert.equal(priceClose({ ...call, fairPerBtc: Number.NaN }).ok, false);
+});
+
 test("refusals: a put in BTC, a price at or above the collateral", () => {
   const put = input({ isPut: true, strike: 42_500, qtyBtc: 0.01, spot: 44_624, days: 6.5 });
   assert.equal(priceClose({ ...put, payInBtc: true }).ok, false);
