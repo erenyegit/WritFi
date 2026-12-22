@@ -13,7 +13,9 @@
  * rounded up, never to the cent.
  *
  * A covered call may pay from its BTC collateral instead: the price converted
- * at the quoted BTC price, rounded up the way the contract checks it.
+ * at the quoted BTC price, rounded up to a whole satoshi the way the contract
+ * checks it. What leaves the collateral is then worth a little more than the
+ * price, and the net counts what really left (`paidUsdc`), not the price.
  *
  * No imports on purpose: the tests run this file directly.
  */
@@ -63,6 +65,23 @@ const usdcUp = (usd: number) => BigInt(Math.max(0, Math.ceil(usd * 1e6 - 1e-6)))
 /** Mirror of the contract's conversion: BTC (1e8) for a USDC (1e6) price at a BTC price (1e8), rounded up. */
 export const btcForUsdc = (costUsdc: bigint, btcPrice1e8: bigint) => ceilDiv(costUsdc * 10n ** 10n, btcPrice1e8);
 
+/**
+ * What satoshis taken from the collateral are worth in USDC (1e6) at a BTC
+ * price (1e8), rounded up: a cost is never shown smaller than it was.
+ */
+export const usdcForBtc = (costBtc: bigint, btcPrice1e8: bigint) => ceilDiv(costBtc * btcPrice1e8, 10n ** 10n);
+
+/**
+ * What a close really costs the writer, USDC (1e6), and what that leaves of the
+ * premium: the price when paid in USDC, the value of the satoshis taken when
+ * paid in BTC. The quote, the panel and the closed position's record all take
+ * both from here, so they cannot disagree.
+ */
+export function closeResult(premium: bigint, c: { payInBtc: boolean; costUsdc: bigint; costBtc: bigint; btcPrice: bigint }) {
+  const paidUsdc = c.payInBtc ? usdcForBtc(c.costBtc, c.btcPrice) : c.costUsdc;
+  return { paidUsdc, netUsdc: premium - paidUsdc };
+}
+
 export interface CloseInput {
   isPut: boolean;
   /** USD (1e8). */
@@ -86,13 +105,15 @@ export interface CloseInput {
 export type ClosePrice =
   | {
       ok: true;
-      /** The price, USDC (1e6): paid in USDC, or the USDC value of the BTC paid. */
+      /** The price, USDC (1e6): what is paid in USDC, or converted to BTC. */
       costUsdc: bigint;
       /** BTC (1e8) taken from a call's collateral; 0 when paid in USDC. */
       costBtc: bigint;
       /** USD (1e8) per BTC the BTC amount was converted at; 0 when paid in USDC. */
       btcPrice: bigint;
-      /** Premium less the price, USDC (1e6): what the writer keeps (or, below 0, loses). */
+      /** What the writer really pays, USDC (1e6): the price, or the value of the satoshis taken. */
+      paidUsdc: bigint;
+      /** Premium less what was really paid, USDC (1e6): what the writer keeps (or, below 0, loses). */
       netUsdc: bigint;
       /** USDC (1e6) for a put, BTC (1e8) for a call: what stops being locked. */
       collateralReleased: bigint;
@@ -144,7 +165,7 @@ export function priceClose(i: CloseInput, p: CloseParams = DEFAULT_CLOSE_PARAMS)
     costUsdc,
     costBtc,
     btcPrice,
-    netUsdc: i.premium - costUsdc,
+    ...closeResult(i.premium, { payInBtc: i.payInBtc, costUsdc, costBtc, btcPrice }),
     collateralReleased: i.collateral,
     collateralReturned,
     fairUsd,

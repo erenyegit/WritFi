@@ -18,7 +18,7 @@ import { coreAbi, type OnchainPosition } from "@/lib/abi";
 import { CORE_ADDRESS, txUrl, USDC_ADDRESS } from "@/lib/addresses";
 import { giwaSepolia } from "@/lib/chain";
 import { fmtBtc8, fmtDateTime, fmtPrice8, fmtRelative, fmtUsdcExact } from "@/lib/format";
-import { closeSendableMs as sendableMs } from "@/lib/desk/closePrice";
+import { closeResult, closeSendableMs as sendableMs } from "@/lib/desk/closePrice";
 import { txLine, useTx, useWallet } from "@/lib/hooks";
 
 // A price is only offered for sending while at least CLOSE_SIGN_SEC of it is
@@ -49,6 +49,8 @@ interface CloseQuoteJson {
     costUsdc: string;
     costBtc: string;
     btcPrice: string;
+    /** What the writer really pays: the price, or the value of the satoshis taken. */
+    paidUsdc: string;
     netUsdc: string;
     collateralReleased: string;
     collateralReturned: string;
@@ -371,7 +373,7 @@ function ClosePanel({
               <>
                 {fmtBtc8(costBtc)} BTC
                 <div className="text-[12px] text-ink-400">
-                  ≈ {fmtUsdcExact(costUsdc)} USDC at {fmtPrice8(BigInt(quote.view.btcPrice), 2)}
+                  ≈ {fmtUsdcExact(BigInt(quote.view.paidUsdc))} USDC at {fmtPrice8(BigInt(quote.view.btcPrice), 2)}
                 </div>
               </>
             ) : (
@@ -466,13 +468,13 @@ export function ClosedLine({ id, pos }: { id: bigint; pos: OnchainPosition }) {
   }, [client, id]);
   if (!rec) return <>Closed early.</>;
   const [closedAt, inBtc, costUsdc, costBtc, btcPrice] = rec;
-  const net = pos.premium - costUsdc;
+  const { paidUsdc: paid, netUsdc: net } = closeResult(pos.premium, { payInBtc: inBtc, costUsdc, costBtc, btcPrice });
   return (
     <>
       Closed early {fmtDateTime(closedAt)}.{" "}
       {inBtc ? (
         <>
-          Paid {fmtBtc8(costBtc)} BTC from the collateral (≈ {fmtUsdcExact(costUsdc)} USDC at {fmtPrice8(btcPrice, 2)}).
+          Paid {fmtBtc8(costBtc)} BTC from the collateral (≈ {fmtUsdcExact(paid)} USDC at {fmtPrice8(btcPrice, 2)}).
         </>
       ) : (
         <>Paid {fmtUsdcExact(costUsdc)} USDC.</>

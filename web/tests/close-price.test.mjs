@@ -4,7 +4,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { bsCall, bsPut } from "../lib/desk/bs.ts";
-import { btcForUsdc, CLOSE_SIGN_SEC, closeSendableMs, closeSpread, DEFAULT_CLOSE_PARAMS, priceClose } from "../lib/desk/closePrice.ts";
+import {
+  btcForUsdc,
+  CLOSE_SIGN_SEC,
+  closeResult,
+  closeSendableMs,
+  closeSpread,
+  DEFAULT_CLOSE_PARAMS,
+  priceClose,
+  usdcForBtc,
+} from "../lib/desk/closePrice.ts";
 import { deskSpread } from "../lib/desk/surface.ts";
 
 const YEAR = 365 * 86_400;
@@ -90,13 +99,44 @@ test("a covered call pays in BTC at the quoted price, rounded up like the contra
   assert.ok(p.costBtc * p.btcPrice >= p.costUsdc * 10n ** 10n, "never short of the price");
   assert.ok((p.costBtc - 1n) * p.btcPrice < p.costUsdc * 10n ** 10n, "one satoshi less would be");
   assert.equal(p.collateralReturned, i.collateral - p.costBtc);
-  assert.equal(p.netUsdc, i.premium - p.costUsdc, "the net is in USDC either way");
+  assert.equal(p.paidUsdc, usdcForBtc(p.costBtc, p.btcPrice), "what the satoshis taken are worth");
+  assert.equal(p.netUsdc, i.premium - p.paidUsdc, "the net is in USDC either way");
 
   const usdc = priceClose({ ...i, payInBtc: false });
   assert.ok(usdc.ok);
   assert.equal(usdc.costUsdc, p.costUsdc, "same price either way");
   assert.equal(usdc.costBtc, 0n);
+  assert.equal(usdc.paidUsdc, usdc.costUsdc, "paid in USDC: the price itself");
+  assert.equal(usdc.netUsdc, i.premium - usdc.costUsdc);
   assert.equal(usdc.collateralReturned, i.qty, "paid from the wallet: all the BTC back");
+});
+
+test("a BTC payment's net counts the whole satoshis taken, not the price before rounding", () => {
+  // Position #2 of the preview's acceptance test: 0.002042 USDC became 5 satoshis at 45,356.67.
+  const real = { payInBtc: true, costUsdc: 2_042n, costBtc: 5n, btcPrice: 4_535_667_000_000n };
+  assert.equal(btcForUsdc(real.costUsdc, real.btcPrice), 5n);
+  assert.deepEqual(closeResult(3_656n, real), { paidUsdc: 2_268n, netUsdc: 1_388n }, "net 0.001388, not 0.001614");
+  const inUsdc = { payInBtc: false, costUsdc: 2_042n, costBtc: 0n, btcPrice: 0n };
+  assert.deepEqual(closeResult(3_656n, inUsdc), { paidUsdc: 2_042n, netUsdc: 1_614n });
+
+  // The same through priceClose: a fair value and spread that ask 0.002042 USDC.
+  const base = input({ isPut: false, strike: 45_600, qtyBtc: 0.001, spot: 45_356.67, days: 0.015, premium: 3_656n, payInBtc: true });
+  const p = priceClose({ ...base, fairPerBtc: 2.0415 / 1.05, openSpread: 0.1 });
+  assert.ok(p.ok);
+  assert.deepEqual([p.costUsdc, p.costBtc, p.paidUsdc, p.netUsdc], [2_042n, 5n, 2_268n, 1_388n]);
+
+  // Any size: never less than the price, and less than a satoshi (plus a unit) above it.
+  for (const qtyBtc of [0.0003, 0.001, 0.01, 0.1]) {
+    for (const spot of [30_000.01, 45_356.67, 119_999.99]) {
+      const q = priceClose(input({ isPut: false, strike: spot * 1.03, qtyBtc, spot, days: 2, payInBtc: true }));
+      assert.ok(q.ok);
+      assert.ok(q.paidUsdc >= q.costUsdc, `${qtyBtc} at ${spot}: covers the price`);
+      assert.ok(q.paidUsdc - q.costUsdc <= usdcForBtc(1n, q.btcPrice) + 1n, `${qtyBtc} at ${spot}: under one satoshi more`);
+      // The history line works from what the contract keeps, and gets the panel's numbers.
+      const record = { payInBtc: true, costUsdc: q.costUsdc, costBtc: q.costBtc, btcPrice: q.btcPrice };
+      assert.deepEqual(closeResult(50_000_000n, record), { paidUsdc: q.paidUsdc, netUsdc: q.netUsdc });
+    }
+  }
 });
 
 test("a worthless option costs one unit, also when rounding puts its value a hair below zero", () => {

@@ -223,6 +223,7 @@ export async function buildCloseQuote(req: CloseRequest) {
       costUsdc: price.costUsdc.toString(),
       costBtc: price.costBtc.toString(),
       btcPrice: price.btcPrice.toString(),
+      paidUsdc: price.paidUsdc.toString(),
       netUsdc: price.netUsdc.toString(),
       collateralReleased: price.collateralReleased.toString(),
       collateralReturned: price.collateralReturned.toString(),
