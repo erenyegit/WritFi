@@ -51,17 +51,17 @@ const ZERO = "0x0000000000000000000000000000000000000000" as Address;
 /**
  * The early-close preview (earn-preview.writ.fi): its own WritOptions v3, maker
  * and signer on GIWA Sepolia, with the faucet tokens and Pyth adapter of the
- * deployment above. Not deployed yet: the addresses go here in the commit after
- * the deployment, and the app refuses to start on zeros.
+ * deployment above. Deployed 2026-12-22; testnet limits of 1,000 USDC a position
+ * and 50,000 USDC in total.
  */
 export const earnPreviewDeployment: Deployment = {
   chainId: 91342,
-  core: ZERO,
+  core: "0x015F9759b9c6B9b18452e118a5B6754364FD64D3",
   oracle: giwaSepoliaDeployment.oracle,
   usdc: giwaSepoliaDeployment.usdc,
   btc: giwaSepoliaDeployment.btc,
-  maker: ZERO,
-  deployBlock: 0n,
+  maker: "0xFc412415322727166B649D90E45d02ba3AAb9dfC",
+  deployBlock: 44610895n,
   eip712: { name: "WritOptions", version: "3" },
   earlyClose: true,
   points: false,
