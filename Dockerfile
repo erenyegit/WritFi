@@ -19,6 +19,10 @@ ARG NEXT_PUBLIC_RPC_URL
 # Optional: the extra-position WP tiers and their start day (lib/early/tradePoints.ts); unset keeps the defaults.
 ARG NEXT_PUBLIC_EARLY_TRADE_TIERS
 ARG NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM
+# Which contract the build talks to (web/lib/deployments.ts): unset is the live
+# one, earn-preview is the early-close preview.
+ARG NEXT_PUBLIC_WRIT_DEPLOYMENT
+ENV NEXT_PUBLIC_WRIT_DEPLOYMENT=$NEXT_PUBLIC_WRIT_DEPLOYMENT
 ENV COMING_SOON=$COMING_SOON NEXT_PUBLIC_RPC_URL=$NEXT_PUBLIC_RPC_URL NEXT_PUBLIC_EARLY_TRADE_TIERS=$NEXT_PUBLIC_EARLY_TRADE_TIERS NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM=$NEXT_PUBLIC_EARLY_TRADE_TIERS_FROM
 RUN pnpm --filter @writ-giwa/web build
 
