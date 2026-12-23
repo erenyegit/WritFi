@@ -37,6 +37,19 @@ export interface Account {
     /** WP beyond the first-position step: what each credited position after the first brought (tradePoints.ts). */
     extra: number;
   };
+  /**
+   * WP that are not on the pass yet: the first position's, until its UTC day has
+   * been checked (wpPending.ts), and those of friends whose own are waiting. In
+   * no balance and in no rank. Null when nothing waits.
+   */
+  pending: {
+    /** The first position's; 0 when only friends' wait. */
+    firstOption: number;
+    /** When the first position's day ends (ISO); they are added some time after it. */
+    after: string | null;
+    friends: number;
+    friendsPoints: number;
+  } | null;
   /** This wallet's entry in the X contest (contest.ts), as sent; null before it sends one. */
   contest: { url: string; submittedAt: string } | null;
   /**
@@ -90,7 +103,7 @@ export interface ExportRow {
   xFollowers: number | null;
   xVerified: boolean | null;
   xCreatedAt: string | null;
-  /** How this account's own referral was scored: qualified, account_too_new, self_referral. */
+  /** How this account's own referral was scored: qualified, pending, account_too_new, self_referral, or why it pays nothing. */
   referralStatus: string | null;
   /** WP this account earned from its referrals. */
   referralWp: number;

@@ -34,6 +34,7 @@ function arc(r: number, from: number, to: number) {
 
 /** How a step still to do is dotted onto the ring. */
 const DOTS: Record<Exclude<QuestState, "done">, string> = {
+  pending: "text-brand-600",
   current: "text-brand",
   open: "text-ink-300",
   closed: "text-ink-300 opacity-40",

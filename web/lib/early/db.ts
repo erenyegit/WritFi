@@ -7,6 +7,8 @@ import { EarlyUnavailable } from "./errors";
 import { CONTEST_SCHEMA } from "./contest";
 import { REPLY_SCHEMA } from "./replyQuest";
 import { TRADE_SCHEMA } from "./tradePoints";
+import { PENDING_SCHEMA } from "./wpPending";
+import { STOP_SCHEMA } from "./wpStop";
 
 /**
  * Storage for early access.
@@ -147,6 +149,10 @@ const SCHEMA = [
   ...CONTEST_SCHEMA,
   // "Friday settlement on X": one reply per wallet, and a reply claimed by one wallet only (replyQuest.ts).
   ...REPLY_SCHEMA,
+  // Wallets that earn no new WP, by rule, with the reason and every release (wpStop.ts).
+  ...STOP_SCHEMA,
+  // The first position's WP while its day is still to be checked (wpPending.ts).
+  ...PENDING_SCHEMA,
   // Posts read from X once each: who wrote them and which invite codes they carry (see xpost.ts).
   `create table if not exists early_x_posts (
     post_id     text primary key,

@@ -80,7 +80,8 @@ function SignedIn({ account, open, auth }: { account: Account; open: OpenSteps; 
   const listed = listedQuests(open, account.done);
   const available = listed.filter((q) => isStepOpen(q.id, open) || account.done.includes(q.id));
   const done = listed.filter((q) => account.done.includes(q.id)).length;
-  const progress = done < available.length ? "Keep going" : done < listed.length ? "Next step soon" : "All done";
+  const toDo = available.filter((q) => !account.done.includes(q.id) && !(q.id === "testnet" && account.pending?.firstOption)).length;
+  const progress = toDo > 0 ? "Keep going" : done < listed.length ? "Next step soon" : "All done";
 
   return (
     <div>

@@ -36,8 +36,9 @@ import {
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
 import { countTrades, extraTradePoints, TRADE_TOTALS_SQL, type TradeCount } from "./tradePoints";
 import { accountView, stepOutcome } from "./heldView";
-import { wpHeld } from "./wpHold";
+import { creditOnce, lockWpState, referralBlock, stopsEnforced, wpState } from "./wpStop";
 import type { Account, Board, ExportRow, Signal } from "./types";
+import { dueFirstOptions, holdFirstOption, markSettled, readChecked, recordChecked, waiting } from "./wpPending";
 import { followCheckReady, followsUs } from "./xfollow";
 import { likeFromCode, xConnectReady, type LikeRead, type XProfile } from "./xoauth";
 import {
@@ -150,25 +151,18 @@ function newCode() {
 
 const isUniqueViolation = (err: unknown) => (err as { code?: unknown })?.code === "23505";
 
-/** Credits a step once. Returns false when it was already done, or the wallet's WP is held (wpHold.ts). */
-async function award(q: Query, address: string, quest: QuestId, detail: string | null) {
-  if (await wpHeld(q, address)) return false;
-  const added = await q(
-    `insert into early_quests (address, quest, points, detail) values ($1, $2, $3, $4)
-     on conflict do nothing returning quest`,
-    [address, quest, pointsFor(quest), detail],
-  );
-  if (added.length === 0) return false;
-  await q(`update early_users set points = points + $2 where address = $1`, [address, pointsFor(quest)]);
-  return true;
-}
+/** Credits a step once. Returns false when it was already done, or the wallet earns no WP (wpStop.ts). */
+const award = async (q: Query, address: string, quest: QuestId, detail: string | null) =>
+  (await creditOnce(q, { address, quest, points: pointsFor(quest), detail })) === "credited";
 
 const credited = async (q: Query, address: string, quest: QuestId) =>
   (await q(`select 1 from early_quests where address = $1 and quest = $2`, [address, quest])).length > 0;
 
 /** A step's outcome after its check passed: `done` names the WP, so only when they are on the pass (heldView.ts). */
-const outcomeOf = async <T>(q: Query, address: string, quest: QuestId, done: T, plain: T) =>
-  stepOutcome(await credited(q, address, quest), await wpHeld(q, address), done, plain);
+const outcomeOf = async <T>(q: Query, address: string, quest: QuestId, done: T, plain: T) => {
+  const paid = await q(`select 1 from early_quests where address = $1 and quest = $2 and points > 0`, [address, quest]);
+  return stepOutcome(paid.length > 0, (await wpState(q, address)).blocked, done, plain);
+};
 
 async function xStepCredited(q: Query, address: string) {
   for (const quest of X_STEPS) if (await credited(q, address, quest)) return true;
@@ -243,8 +237,11 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   );
   if (!user) return null;
 
-  const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry, held] = await Promise.all([
-    db.query<{ quest: QuestId }>(`select quest from early_quests where address = $1 order by done_at`, [address]),
+  const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry, wp, first, [friends]] = await Promise.all([
+    db.query<{ quest: QuestId; points: number }>(
+      `select quest, points from early_quests where address = $1 order by done_at`,
+      [address],
+    ),
     db.query<{ rank: number; total: number }>(
       `select
          (select count(*)::int from early_users o
@@ -274,8 +271,18 @@ export async function getAccount(wallet: string): Promise<Account | null> {
       [address],
     ),
     entryOf(db.query, address),
-    wpHeld(db.query, address),
+    wpState(db.query, address),
+    waiting(db.query, address),
+    // A friend stopped or held since then will not pay, so it is not shown as waiting.
+    db.query<{ n: number; bonus: number }>(
+      `select count(*)::int as n, coalesce(sum(r.audience_wp + r.verified_wp), 0)::int as bonus
+         from early_referral_rewards r
+        where r.referrer = $1 and r.status = 'pending'
+          and not ($2 and exists (select 1 from early_wp_stops s where s.address = r.referred and s.released_at is null))`,
+      [address, stopsEnforced()],
+    ),
   ]);
+  const freeBase = Math.min(friends.n, Math.max(0, REFERRAL_BASE_LIMIT - user.referrals));
 
   const account: Account = {
     address: getAddress(address),
@@ -291,10 +298,16 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     articleOpened: user.article_opened_at !== null,
     trades: { counted: trades.counted, extra: extraTradePoints({ legacyCredited: trades.legacy_credited, wp: trades.wp }) },
     gifts: gifts.points,
+    pending:
+      first || friends.n
+        ? { firstOption: first?.points ?? 0, after: first?.due ?? null, friends: friends.n, friendsPoints: freeBase * REFERRAL_BASE_WP + friends.bonus }
+        : null,
     contest: entry ? { url: entry.url, submittedAt: entry.submittedAt.toISOString() } : null,
     breakdown: true,
   };
-  return accountView(account, held);
+  // A step done while the wallet was stopped is on record at 0 WP: the page would name its usual WP.
+  const unpaid = quests.some((r) => r.points === 0 && (questById(r.quest)?.points ?? 0) > 0);
+  return accountView(account, wp.blocked || unpaid);
 }
 
 /** What a gift of Writ Points does, or would do in a preview. Wallets are checksummed. */
@@ -309,6 +322,8 @@ export interface GiftPlan {
   missing: string[];
   /** WP held after a review (wpHold.ts), so nothing to credit. */
   held: string[];
+  /** Stopped by a rule (wpStop.ts): given, the gift is on record at 0 WP and never brings any later. */
+  stopped: string[];
 }
 
 const GIFT_ID = /^[a-z0-9][a-z0-9_-]{2,40}$/;
@@ -342,30 +357,22 @@ export async function giftPoints(input: { id?: unknown; points?: unknown; wallet
   const apply = input.apply === true;
 
   const run = async (q: Query): Promise<GiftPlan> => {
-    const plan: GiftPlan = { id, points, credit: [], already: [], missing: [], held: [] };
-    for (const w of wallets) {
+    const plan: GiftPlan = { id, points, credit: [], already: [], missing: [], held: [], stopped: [] };
+    // All at once, before the first credit (wpStop.ts, lock order).
+    const states = await lockWpState(q, ...wallets);
+    for (const [i, w] of wallets.entries()) {
       if (!(await q(`select 1 from early_users where address = $1`, [w])).length) {
         plan.missing.push(getAddress(w));
         continue;
       }
-      if (await wpHeld(q, w)) {
-        plan.held.push(getAddress(w));
-        continue;
-      }
+      const { held, stopped } = states[i];
       if (!apply) {
         const had = (await q(`select 1 from early_quests where address = $1 and quest = $2`, [w, quest])).length > 0;
-        (had ? plan.already : plan.credit).push(getAddress(w));
+        (held ? plan.held : had ? plan.already : stopped ? plan.stopped : plan.credit).push(getAddress(w));
         continue;
       }
-      const added = await q(
-        `insert into early_quests (address, quest, points, detail) values ($1, $2, $3, 'gift')
-         on conflict do nothing returning address`,
-        [w, quest, points],
-      );
-      if (added.length) {
-        await q(`update early_users set points = points + $2 where address = $1`, [w, points]);
-        plan.credit.push(getAddress(w));
-      } else plan.already.push(getAddress(w));
+      const done = await creditOnce(q, { address: w, quest, points, detail: "gift" }, states[i]);
+      (held ? plan.held : done === "credited" ? plan.credit : done === "already" ? plan.already : plan.stopped).push(getAddress(w));
     }
     return plan;
   };
@@ -448,6 +455,7 @@ async function confirmPost(address: string, url: string) {
 
   try {
     await db.tx(async (q) => {
+      await lockWpState(q, address);
       await q(`update early_users set x_post_id = $2 where address = $1`, [address, id]);
       await award(q, address, "post_x", `https://x.com/i/status/${id}`);
     });
@@ -860,6 +868,7 @@ export async function confirmFridayReply(
 
   const xId = me.x_id;
   const claimed = await db.tx(async (q) => {
+    await lockWpState(q, address);
     if (!(await recordReply(q, { address, xId, replyId }))) return false;
     await award(q, address, REPLY_QUEST, `@${me.x_handle ?? ""} ${replyId}`);
     return true;
@@ -1005,11 +1014,17 @@ export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | 
  * the friend linked X. The outcome is written once (the friend's row is the
  * key), together with what it was scored from, and the friend's inviter and X
  * account are fixed from then on. A young account or a self-referral is
- * written as such and pays nothing.
+ * written as such and pays nothing. While the friend's first position waits for
+ * its check (wpPending.ts), so does this: written as pending, and paid or not
+ * with it.
  */
 async function qualifyReferral(address: string): Promise<"qualified" | "too_new" | null> {
   const db = await getDb();
   return db.tx(async (q) => {
+    // Before any row lock, for both sides at once (wpStop.ts, lock order). referred_by never changes.
+    const [link] = await q<{ referred_by: string | null }>(`select referred_by from early_users where address = $1`, [address]);
+    if (!link?.referred_by) return null;
+    const [friendWp, inviterWp] = await lockWpState(q, address, link.referred_by);
     const [me] = await q<{
       referred_by: string | null;
       x_id: string | null;
@@ -1030,7 +1045,7 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
     );
     if (!inviter) return null;
 
-    const write = (status: string, base: number, audience: number, verified: number) =>
+    const write = (status: string, base: number, audience: number, verified: number, total = base + audience + verified) =>
       q(
         `insert into early_referral_rewards
            (referred, referrer, status, base_wp, audience_wp, verified_wp, total_wp,
@@ -1044,7 +1059,7 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
           base,
           audience,
           verified,
-          base + audience + verified,
+          total,
           me.x_id,
           me.x_handle,
           me.x_followers,
@@ -1064,14 +1079,20 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
       return "too_new";
     }
 
-    // An inviter whose WP is held (wpHold.ts) earns nothing for it, then or later.
-    if (await wpHeld(q, inviter.address)) {
-      if ((await write("inviter_held", 0, 0, 0)).length) await lock();
+    // A held or stopped wallet on either side: the referral is decided now, pays nothing and never will.
+    const block = referralBlock(friendWp, inviterWp, stopsEnforced());
+    if (block) {
+      if ((await write(block, 0, 0, 0)).length) await lock();
+      return null;
+    }
+    const audience = audienceTier(me.x_followers ?? 0)?.wp ?? 0;
+    const verified = me.x_verified ? VERIFIED_BONUS_WP : 0;
+    // The friend's own first position is still waiting for its check: this is decided with it (settleFirstOption).
+    if (await waiting(q, address)) {
+      if ((await write("pending", 0, audience, verified, 0)).length) await lock();
       return null;
     }
     const base = inviter.referrals < REFERRAL_BASE_LIMIT ? REFERRAL_BASE_WP : 0;
-    const audience = audienceTier(me.x_followers ?? 0)?.wp ?? 0;
-    const verified = me.x_verified ? VERIFIED_BONUS_WP : 0;
     if (!(await write("qualified", base, audience, verified)).length) return null;
     await q(`update early_users set points = points + $2, referrals = referrals + 1 where address = $1`, [
       inviter.address,
@@ -1080,6 +1101,86 @@ async function qualifyReferral(address: string): Promise<"qualified" | "too_new"
     await lock();
     return "qualified";
   });
+}
+
+/**
+ * Settles one wallet's waiting first position, and the referral waiting on it:
+ * paid now, or on record at 0 WP when the wallet (or the inviter, for the
+ * referral) earns none by now.
+ */
+async function settleFirstOption(q: Query, address: string) {
+  const [link] = await q<{ referred_by: string | null }>(`select referred_by from early_users where address = $1`, [address]);
+  // Both sides before any row lock (wpStop.ts, lock order).
+  const [mine, theirs] = await lockWpState(q, address, ...(link?.referred_by ? [link.referred_by] : []));
+  await q(`select 1 from early_users where address = $1 for update`, [address]);
+  const [due] = await q<{ points: number; detail: string | null }>(
+    `select points, detail from early_wp_pending where address = $1 and settled_at is null for update`,
+    [address],
+  );
+  if (!due) return null;
+  const outcome = await creditOnce(q, { address, quest: "testnet", points: due.points, detail: due.detail }, mine);
+  await markSettled(q, address, outcome);
+
+  const [row] = await q<{ referrer: string; audience_wp: number; verified_wp: number }>(
+    `select referrer, audience_wp, verified_wp from early_referral_rewards where referred = $1 and status = 'pending' for update`,
+    [address],
+  );
+  if (!row || !theirs) return { outcome, referral: false };
+  const block = referralBlock(mine, theirs, stopsEnforced());
+  const [inviter] = await q<{ referrals: number }>(`select referrals from early_users where address = $1 for update`, [row.referrer]);
+  const base = !block && inviter.referrals < REFERRAL_BASE_LIMIT ? REFERRAL_BASE_WP : 0;
+  const total = block ? 0 : base + row.audience_wp + row.verified_wp;
+  // created_at: when it was decided, which is when its WP are added.
+  await q(
+    `update early_referral_rewards set status = $2, base_wp = $3, audience_wp = $4, verified_wp = $5, total_wp = $6, created_at = now()
+      where referred = $1`,
+    [address, block ?? "qualified", base, block ? 0 : row.audience_wp, block ? 0 : row.verified_wp, total],
+  );
+  if (!block) await q(`update early_users set points = points + $2, referrals = referrals + 1 where address = $1`, [row.referrer, total]);
+  return { outcome, referral: !block };
+}
+
+const SETTLE_AT_ONCE = 200;
+const SETTLE_MS = 8_000;
+
+export interface SettleReport {
+  credited: number;
+  /** On record at 0 WP: stopped or held by now. */
+  blocked: number;
+  referrals: number;
+  failed: number;
+  /** Still due after this call: the watch asks again. */
+  left: number;
+}
+
+/**
+ * The points watch's word that every position opened before `through` has been
+ * judged and every finding sent: the first positions counted on the days it
+ * covers are settled, one transaction each, one after the other, and a limited
+ * number a call, so the site's own requests keep the database. Saying it again
+ * goes on where the last call stopped, and pays nothing twice.
+ */
+export async function settleFirstOptions(raw: unknown): Promise<SettleReport> {
+  const checked = readChecked(raw);
+  const db = await getDb();
+  await recordChecked(db.query, checked);
+  const report: SettleReport = { credited: 0, blocked: 0, referrals: 0, failed: 0, left: 0 };
+  const until = Date.now() + SETTLE_MS;
+  for (const address of await dueFirstOptions(db.query, SETTLE_AT_ONCE)) {
+    if (Date.now() > until) break;
+    try {
+      const done = await db.tx((q) => settleFirstOption(q, address));
+      if (!done) continue;
+      if (done.outcome === "credited") report.credited++;
+      else report.blocked++;
+      if (done.referral) report.referrals++;
+    } catch (err) {
+      report.failed++;
+      console.error("[early] a first position was not settled:", err instanceof Error ? err.message : err);
+    }
+  }
+  report.left = (await dueFirstOptions(db.query, SETTLE_AT_ONCE + 1)).length;
+  return report;
 }
 
 async function confirmTestnet(address: string) {
@@ -1128,7 +1229,7 @@ async function writtenIn(hash: `0x${string}`, address: string): Promise<bigint[]
  * asking again, or from two tabs, adds nothing. The beta's wallet list is not
  * touched.
  */
-export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): Promise<TradeCount> {
+export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): Promise<TradeCount & { pending: number }> {
   if (!testnetQuestOpen()) throw new EarlyError("This step opens with the next testnet round.", 409);
   const address = wallet.toLowerCase();
   const db = await getDb();
@@ -1148,17 +1249,32 @@ export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): P
   }
   const tx = isTxHash(opts.tx) ? { hash: opts.tx, ids: (await writtenIn(opts.tx, address)).map(String) } : null;
 
-  return db.tx(async (q) =>
-    countTrades(q, {
+  return db.tx(async (q) => {
+    const [wp] = await lockWpState(q, address);
+    let pending = 0;
+    const firstStep = async (q: Query, first: string) => {
+      const detail = `position #${first}`;
+      const held = await holdFirstOption(q, { address, quest: "testnet", points: pointsFor("testnet"), detail });
+      if (held === null) return (await award(q, address, "testnet", detail)) ? pointsFor("testnet") : 0;
+      pending = held;
+      return 0;
+    };
+    const count = await countTrades(q, {
       address,
       chainId: deployment.chainId,
       contract: deployment.core.toLowerCase(),
       ids: [...listed.map(String), ...(tx?.ids ?? [])],
       tx,
-      held: await wpHeld(q, address),
-      firstStep: async (q, first) => ((await award(q, address, "testnet", `position #${first}`)) ? pointsFor("testnet") : 0),
-    }),
-  );
+      held: wp.blocked,
+      firstStep,
+    });
+    // The first-position step goes on record at 0 WP, so a release does not pay for it later.
+    // One counted before the stop and still waiting is settled with its day.
+    if (wp.blocked && stopsEnforced() && count.counted > 0 && !(await waiting(q, address))) {
+      await award(q, address, "testnet", "while stopped");
+    }
+    return { ...count, pending };
+  });
 }
 
 const short = (address: string) => {

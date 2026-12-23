@@ -69,6 +69,8 @@ export function useInviteRef() {
 interface Me {
   account: Account | null;
   testnetOpen: boolean;
+  /** A first position's WP wait for the end of the UTC day (lib/early/wpPending.ts). */
+  firstOptionWaits?: boolean;
   followOpen: boolean;
   postOpen: boolean;
   xConnect: boolean;
@@ -84,6 +86,7 @@ interface Me {
 
 const CLOSED: OpenSteps = {
   testnet: false,
+  firstOptionWaits: false,
   follow: false,
   post: false,
   connect: false,
@@ -154,6 +157,7 @@ export function useEarly() {
     setMe((m) => ({
       account,
       testnetOpen: m?.testnetOpen ?? false,
+      firstOptionWaits: m?.firstOptionWaits ?? false,
       followOpen: m?.followOpen ?? false,
       postOpen: m?.postOpen ?? false,
       xConnect: m?.xConnect ?? false,
@@ -170,6 +174,7 @@ export function useEarly() {
     open: me
       ? {
           testnet: me.testnetOpen,
+          firstOptionWaits: me.firstOptionWaits ?? false,
           follow: me.followOpen,
           post: me.postOpen,
           connect: me.xConnect,
@@ -310,8 +315,8 @@ export function completeQuest(id: QuestId, body?: { url?: string; answer?: strin
 export function syncTrades(tx?: string) {
   return api<{
     account: Account;
-    /** capped: positions counted past the day's limit, with no WP. */
-    added: { points: number; positions: { position: string; points: number }[]; capped: number };
+    /** capped: positions counted past the day's limit, with no WP. pending: the first position's WP, waiting since this call. */
+    added: { points: number; positions: { position: string; points: number }[]; capped: number; pending?: number };
   }>("/api/early/trades", {
     method: "POST",
     body: JSON.stringify(tx ? { tx } : {}),
@@ -326,6 +331,7 @@ export interface GiftPlan {
   already: string[];
   missing: string[];
   held?: string[];
+  stopped?: string[];
 }
 
 /** Previews a gift of Writ Points, or with `apply` gives it: once per wallet per gift id. Admin only. */
@@ -339,6 +345,23 @@ export function giftPoints(token: string, gift: { id: string; points: number; wa
     const body = (await res.json().catch(() => ({}))) as { plan?: GiftPlan; error?: string };
     if (!res.ok || !body.plan) throw new Error(body.error ?? `Request failed (${res.status}).`);
     return body.plan;
+  });
+}
+
+/** One wallet's WP stops, after `action` when one is given (api/early/admin/stops). Admin only. */
+export function walletStops(
+  token: string,
+  body: { address: string; action?: "release" | "reopen" | "exempt" | "unexempt"; by?: string; note?: string },
+) {
+  return fetch("/api/early/admin/stops", {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+    cache: "no-store",
+  }).then(async (res) => {
+    const out = (await res.json().catch(() => ({}))) as { wallet?: import("./wpStop").WalletStops; error?: string };
+    if (!res.ok || !out.wallet) throw new Error(out.error ?? `Request failed (${res.status}).`);
+    return out.wallet;
   });
 }
 
