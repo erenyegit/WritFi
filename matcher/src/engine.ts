@@ -19,6 +19,7 @@ import { withinBand } from "../shared/pricing.ts";
 import type { AccountChain, Chain, SeriesInfo } from "./chain.ts";
 import type { Db } from "./db.ts";
 import type { Feeds } from "./feeds.ts";
+import { RateLimiter } from "./ratelimit.ts";
 
 export type Status = "open" | "filled" | "cancelled" | "expired" | "rejected";
 
@@ -60,7 +61,18 @@ export interface FillRec {
   at: number;
 }
 
-export const LIMITS = { ordersPerSecond: 10, maxOpenOrders: 100, maxLotsPerOrder: 100n, maxLegs: 10 } as const;
+export const LIMITS = {
+  /** Order attempts per account, whatever becomes of them. */
+  ordersPerSecond: 10,
+  maxOpenOrders: 100,
+  maxLotsPerOrder: 100n,
+  maxLegs: 10,
+  /** Rejections kept in the log per account; later ones in that minute are only answered. */
+  recordedRejectionsPerMinute: 30,
+} as const;
+
+/** An account read this long ago, with nothing open, is dropped from memory (read again when next needed). */
+export const ACCOUNT_IDLE_MS = 30 * 60_000;
 
 type Listener = (topic: string, data: unknown) => void;
 
@@ -78,6 +90,17 @@ export class Engine {
   hidden = new Set<number>();
   orders = new Map<string, Rec>();
   fills = new Map<string, FillRec>();
+  /**
+   * Views of `orders` and `fills` kept by apply(): matching, reserves, the book
+   * and the account reads run many times a second, and the full maps only grow.
+   * All are in log order.
+   */
+  private open = new Map<string, Rec>();
+  private pendingFills = new Map<string, FillRec>();
+  private ordersByAccount = new Map<string, Rec[]>();
+  private fillsByAccount = new Map<string, FillRec[]>();
+  private fillsBySeries = new Map<number, FillRec[]>();
+  private orderSeries = new Map<string, Set<number>>();
   accounts = new Map<string, AccountChain>();
   sessions = new Map<string, { expiry: number; revoked: boolean }>();
   revokedKeys = new Set<string>();
@@ -93,7 +116,10 @@ export class Engine {
   seenNonces = new Set<string>();
   seenClientIds = new Set<string>();
   queue: string[] = [];
-  private rate = new Map<string, number[]>();
+  private orderRate = new RateLimiter(LIMITS.ordersPerSecond, 1_000);
+  private rejectionRate = new RateLimiter(LIMITS.recordedRejectionsPerMinute, 60_000);
+  /** When each cached account was last read or asked for (ms). */
+  private accountUsedAt = new Map<string, number>();
   private listeners: Listener[] = [];
   private fillCounter = 0;
   /** Local fault injection for crash tests ("exit_after_order_accepted"). */
@@ -169,12 +195,29 @@ export class Engine {
     }
   }
 
+  /**
+   * Series listed on chain that the engine does not know. Ids are consecutive,
+   * so a count is enough to find one whose SeriesListed event was missed: until
+   * it is known it cannot trade and, worse, the keeper does not settle it.
+   */
+  async syncSeries(): Promise<number[]> {
+    const n = await this.chain.seriesCount();
+    const added: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (this.series.has(i)) continue;
+      await this.admitSeries(await this.chain.getSeries(i));
+      added.push(i);
+    }
+    if (added.length) this.emit("instruments", {});
+    return added;
+  }
+
   async rebuild() {
     const rows = await this.db.readLog();
     for (const r of rows) this.apply(r.kind, r.data, r.seq, r.at.getTime());
     // An IOC accepted just before a crash, with nothing pending, can never trade: close it.
-    for (const r of [...this.orders.values()]) {
-      if (r.status === "open" && r.order.tif === TIF.IOC && r.pending === 0n && this.remaining(r) > 0n) {
+    for (const r of [...this.open.values()]) {
+      if (r.order.tif === TIF.IOC && r.pending === 0n && this.remaining(r) > 0n) {
         await this.record("order_closed", { id: r.id, status: "cancelled", reason: "ioc_remainder" });
       }
     }
@@ -189,7 +232,7 @@ export class Engine {
         const id = key(order.account, order.nonce);
         this.seenNonces.add(id);
         if (d.clientOrderId) this.seenClientIds.add(`${order.account.toLowerCase()}:${d.clientOrderId}`);
-        this.orders.set(id, {
+        const rec: Rec = {
           id,
           order,
           json: d.order,
@@ -204,7 +247,13 @@ export class Engine {
           createdAt: at,
           updatedAt: at,
           clientOrderId: d.clientOrderId,
-        });
+        };
+        this.orders.set(id, rec);
+        this.open.set(id, rec);
+        const acct = order.account.toLowerCase();
+        push(this.ordersByAccount, acct, rec);
+        const traded = this.orderSeries.get(acct) ?? new Set<number>();
+        this.orderSeries.set(acct, traded.add(rec.seriesId));
         break;
       }
       case "order_rejected": {
@@ -212,22 +261,9 @@ export class Engine {
         const id = key(order.account, order.nonce);
         this.seenNonces.add(id);
         if (!this.orders.has(id)) {
-          this.orders.set(id, {
-            id,
-            order,
-            json: d.order,
-            sig: d.sig,
-            instrument: d.instrument,
-            seriesId: Number(order.seriesId),
-            session: order.signer.toLowerCase() !== order.account.toLowerCase(),
-            seq,
-            status: "rejected",
-            reason: d.reason,
-            filled: 0n,
-            pending: 0n,
-            createdAt: at,
-            updatedAt: at,
-          });
+          const rec = rejectedRec(order, d.order, d.sig, d.reason, d.instrument, seq, at);
+          this.orders.set(id, rec);
+          push(this.ordersByAccount, order.account.toLowerCase(), rec);
         }
         break;
       }
@@ -237,6 +273,7 @@ export class Engine {
           r.status = d.status;
           r.reason = d.reason;
           r.updatedAt = at;
+          this.open.delete(r.id);
         }
         break;
       }
@@ -251,18 +288,26 @@ export class Engine {
           at,
         };
         this.fills.set(f.id, f);
+        this.pendingFills.set(f.id, f);
+        push(this.fillsBySeries, f.seriesId, f);
         const t = this.orders.get(f.takerId);
+        const sides = new Set<string>(t ? [t.order.account.toLowerCase()] : []);
         for (const l of f.legs) {
           const m = this.orders.get(l.makerId);
-          if (m) m.pending += l.lots;
+          if (m) {
+            m.pending += l.lots;
+            sides.add(m.order.account.toLowerCase());
+          }
           if (t) t.pending += l.lots;
         }
+        for (const a of sides) push(this.fillsByAccount, a, f);
         break;
       }
       case "fill_confirmed": {
         const f = this.fills.get(d.id);
         if (!f || f.status !== "matched") break;
         f.status = "confirmed";
+        this.pendingFills.delete(f.id);
         f.txHash = d.txHash;
         // Credit what the chain filled (Trade events), not what was planned: a
         // reduce-only taker can be clipped on chain. Unfilled planned lots return.
@@ -278,6 +323,7 @@ export class Engine {
             if (r.filled >= r.order.lots && r.status === "open") {
               r.status = "filled";
               r.updatedAt = at;
+              this.open.delete(r.id);
             }
           }
         }
@@ -288,6 +334,7 @@ export class Engine {
         const f = this.fills.get(d.id);
         if (!f || f.status !== "matched") break;
         f.status = "reverted";
+        this.pendingFills.delete(f.id);
         f.reason = d.reason;
         f.txHash = d.txHash;
         const t = this.orders.get(f.takerId);
@@ -347,6 +394,32 @@ export class Engine {
     t.status = "cancelled";
     t.reason = "ioc_remainder";
     t.updatedAt = at;
+    this.open.delete(t.id);
+  }
+
+  /** Every recorded order of an account, oldest first. */
+  ordersOf(account: string): readonly Rec[] {
+    return this.ordersByAccount.get(account.toLowerCase()) ?? [];
+  }
+
+  /** Every fill an account was matched into, oldest first (a leg dropped later may leave it with none). */
+  fillsOf(account: string): readonly FillRec[] {
+    return this.fillsByAccount.get(account.toLowerCase()) ?? [];
+  }
+
+  fillsIn(seriesId: number): readonly FillRec[] {
+    return this.fillsBySeries.get(seriesId) ?? [];
+  }
+
+  /** Open orders in time priority, all accounts. */
+  openOrders(): Rec[] {
+    return [...this.open.values()];
+  }
+
+  /** The oldest fill without a verdict yet: in flight, waiting behind it, or being recovered. */
+  oldestPendingFill(): FillRec | null {
+    for (const f of this.pendingFills.values()) return f;
+    return null;
   }
 
   /**
@@ -395,22 +468,60 @@ export class Engine {
    */
   seriesIdsFor(account: Address): number[] {
     const k = account.toLowerCase();
-    const ids = new Set<number>(this.tradedSeries.get(k) ?? []);
-    for (const r of this.orders.values()) if (r.order.account.toLowerCase() === k) ids.add(r.seriesId);
+    const ids = new Set<number>([...(this.tradedSeries.get(k) ?? []), ...(this.orderSeries.get(k) ?? [])]);
     const cached = this.accounts.get(k);
     if (cached) for (const [id, p] of cached.positions) if (p !== 0n) ids.add(id);
     return [...ids].filter((id) => this.series.has(id)).sort((x, y) => x - y);
   }
 
   async refreshAccount(account: Address): Promise<AccountChain> {
+    const k = account.toLowerCase();
     const a = await this.chain.readAccount(account, this.seriesIdsFor(account));
-    this.accounts.set(account.toLowerCase(), a);
-    this.emit("balances", { account: account.toLowerCase() });
+    // An epoch only rises. A backend behind the one that showed the bump must not
+    // bring the old one back, or orders it invalidated would be accepted again.
+    const known = this.accounts.get(k)?.epoch ?? 0n;
+    if (a.epoch < known) a.epoch = known;
+    this.accounts.set(k, a);
+    this.accountUsedAt.set(k, Date.now());
+    this.emit("balances", { account: k });
     return a;
   }
 
   async accountState(account: Address): Promise<AccountChain> {
-    return this.accounts.get(account.toLowerCase()) ?? this.refreshAccount(account);
+    const k = account.toLowerCase();
+    const a = this.accounts.get(k);
+    if (!a) return this.refreshAccount(account);
+    this.accountUsedAt.set(k, Date.now());
+    return a;
+  }
+
+  /**
+   * Forget accounts nobody has used for a while, and session keys that ended.
+   * Anyone can log in with a new key, so this cache would otherwise grow without
+   * end. An account stays while it has an open order, a fill without a verdict,
+   * a reserve check to run, a position, or a live connection (`connected`).
+   * What is dropped is only a copy of chain state.
+   */
+  evictIdle(connected: (account: string) => boolean, idleMs = ACCOUNT_IDLE_MS): number {
+    const busy = new Set<string>(this.deferredReserve);
+    const signers = new Set<string>();
+    for (const r of this.open.values()) {
+      busy.add(r.order.account.toLowerCase());
+      signers.add(`${r.order.account}:${r.order.signer}`.toLowerCase());
+    }
+    for (const f of this.pendingFills.values())
+      for (const id of [f.takerId, ...f.legs.map((l) => l.makerId)]) busy.add(id.split(":")[0]);
+    let n = 0;
+    for (const [k, a] of this.accounts) {
+      if (Date.now() - (this.accountUsedAt.get(k) ?? 0) < idleMs || busy.has(k) || connected(k)) continue;
+      if ([...a.positions.values()].some((p) => p !== 0n)) continue;
+      this.accounts.delete(k);
+      this.accountUsedAt.delete(k);
+      n++;
+    }
+    const now = this.now();
+    for (const [k, st] of this.sessions) if (!st.revoked && st.expiry <= now && !signers.has(k)) this.sessions.delete(k);
+    return n;
   }
 
   async sessionOf(account: Address, signer: Address, fresh = false) {
@@ -449,7 +560,7 @@ export class Engine {
 
   openOrdersOf(account: Address): Rec[] {
     const a = account.toLowerCase();
-    return [...this.orders.values()].filter((r) => r.status === "open" && r.order.account.toLowerCase() === a);
+    return [...this.open.values()].filter((r) => r.order.account.toLowerCase() === a);
   }
 
   private signerValid(r: { order: Order; session: boolean }, s?: { expiry: number; revoked: boolean }): boolean {
@@ -470,8 +581,7 @@ export class Engine {
     const acct = account.toLowerCase();
     type Claim = { isBuy: boolean; reduceOnly: boolean; lots: bigint; price: bigint; seriesId: number; id: string };
     const claims: Claim[] = [];
-    for (const f of this.fills.values()) {
-      if (f.status !== "matched") continue;
+    for (const f of this.pendingFills.values()) {
       const t = this.orders.get(f.takerId);
       if (!t) continue;
       for (const l of f.legs) {
@@ -483,10 +593,7 @@ export class Engine {
           claims.push({ isBuy: m.order.isBuy, reduceOnly: false, lots: l.lots, price: l.price, seriesId: m.seriesId, id: m.id });
       }
     }
-    const open = [...this.orders.values()]
-      .filter((r) => r.status === "open" && r.order.account.toLowerCase() === acct)
-      .sort((x, y) => x.seq - y.seq);
-    for (const r of open) {
+    for (const r of this.openOrdersOf(account).sort((x, y) => x.seq - y.seq)) {
       const rem = this.remaining(r);
       if (rem > 0n)
         claims.push({ isBuy: r.order.isBuy, reduceOnly: r.order.reduceOnly, lots: rem, price: r.order.limitPrice, seriesId: r.seriesId, id: r.id });
@@ -546,32 +653,62 @@ export class Engine {
 
   // ------------------------------------------------------------------ orders
 
+  private instrumentOf(order: Order): string {
+    const s = this.series.get(Number(order.seriesId));
+    return s ? instrumentName(s.expiry, s.strike, s.isCall) : `series-${order.seriesId}`;
+  }
+
+  /**
+   * Refuse an order without writing it down: it is over the rate limit, malformed,
+   * or not shown to be signed by its signer. Anyone with a new key can send these
+   * without end, so they must cost no log row and no memory. The nonce is not
+   * used up: the same order can be sent again. `rec` is what the answer shows.
+   */
+  refuse(order: Order, sig: Hex, reason: string) {
+    const rec = rejectedRec(order, orderToJson(order), sig, reason, this.instrumentOf(order), 0, Date.now());
+    return { status: "rejected" as const, reason, order_id: rec.id, rec };
+  }
+
+  /**
+   * Reject a well-formed, correctly signed order. It goes to the log, so the
+   * account's history shows it and its nonce stays used, unless the account has
+   * nothing on the clearing or is over its rejections for the minute (both can be
+   * repeated for free).
+   */
   private async reject(order: Order, sig: Hex, reason: string, instrument: string) {
     const id = key(order.account, order.nonce);
-    // A nonce that was seen stays seen, so a replay cannot slip in later.
-    if (!this.seenNonces.has(id)) await this.record("order_rejected", { order: orderToJson(order), sig, reason, instrument });
+    const acct = order.account.toLowerCase();
+    const a = this.accounts.get(acct);
+    const holds = (!!a && (a.balance > 0n || a.locked > 0n)) || this.orderSeries.has(acct);
+    if (!this.seenNonces.has(id)) {
+      if (!holds || !this.rejectionRate.take(acct)) return this.refuse(order, sig, reason);
+      await this.record("order_rejected", { order: orderToJson(order), sig, reason, instrument });
+    }
     return { status: "rejected" as const, reason, order_id: id };
   }
 
-  async submit(order: Order, sig: Hex, clientOrderId?: string) {
+  /** Every attempt counts against the account's rate, before it waits for the engine or costs a check. */
+  async submit(order: Order, sig: Hex, clientOrderId?: string): Promise<{ status: Status; reason?: string; order_id: string; rec?: Rec }> {
+    if (!this.orderRate.take(order.account.toLowerCase())) return this.refuse(order, sig, "rate_limited");
     return this.serial(() => this.acceptAndMatch(order, sig, clientOrderId));
   }
 
   private async acceptAndMatch(order: Order, sig: Hex, clientOrderId?: string) {
     const now = this.now();
     const s = this.series.get(Number(order.seriesId));
-    const instrument = s ? instrumentName(s.expiry, s.strike, s.isCall) : `series-${order.seriesId}`;
+    const instrument = this.instrumentOf(order);
     const id = key(order.account, order.nonce);
-    if (!s || this.hidden.has(s.id) || s.state !== 0) return this.reject(order, sig, "unknown_instrument", instrument);
-    if (now >= s.expiry - CUTOFF_BEFORE - MATCH_STOP_BEFORE_CUTOFF) return this.reject(order, sig, "trading_closed", instrument);
+    // Until the signature is checked nothing is written down (see refuse).
+    if (!s || this.hidden.has(s.id) || s.state !== 0) return this.refuse(order, sig, "unknown_instrument");
+    if (now >= s.expiry - CUTOFF_BEFORE - MATCH_STOP_BEFORE_CUTOFF) return this.refuse(order, sig, "trading_closed");
     if (this.seenNonces.has(id)) return { status: "rejected" as const, reason: "duplicate_nonce", order_id: id };
     if (clientOrderId && this.seenClientIds.has(`${order.account.toLowerCase()}:${clientOrderId}`))
       return { status: "rejected" as const, reason: "duplicate_client_order_id", order_id: id };
-    if (order.lots < 1n || order.lots > LIMITS.maxLotsPerOrder) return this.reject(order, sig, "bad_amount", instrument);
-    if (order.limitPrice < 1n) return this.reject(order, sig, "bad_price", instrument);
-    if (order.tif !== TIF.GTC && order.tif !== TIF.IOC) return this.reject(order, sig, "unsupported_tif", instrument);
-    if (order.reduceOnly && order.tif !== TIF.IOC) return this.reject(order, sig, "reduce_only_requires_ioc", instrument);
-    if (Number(order.expiry) <= now) return this.reject(order, sig, "order_expired", instrument);
+    if (order.lots < 1n || order.lots > LIMITS.maxLotsPerOrder) return this.refuse(order, sig, "bad_amount");
+    if (order.limitPrice < 1n) return this.refuse(order, sig, "bad_price");
+    if (order.tif !== TIF.GTC && order.tif !== TIF.IOC) return this.refuse(order, sig, "unsupported_tif");
+    if (order.reduceOnly && order.tif !== TIF.IOC) return this.refuse(order, sig, "reduce_only_requires_ioc");
+    if (Number(order.expiry) <= now) return this.refuse(order, sig, "order_expired");
 
     let signer: Address;
     try {
@@ -583,9 +720,9 @@ export class Engine {
         signature: sig,
       });
     } catch {
-      return this.reject(order, sig, "bad_signature", instrument);
+      return this.refuse(order, sig, "bad_signature");
     }
-    if (signer.toLowerCase() !== order.signer.toLowerCase()) return this.reject(order, sig, "bad_signature", instrument);
+    if (signer.toLowerCase() !== order.signer.toLowerCase()) return this.refuse(order, sig, "bad_signature");
     const session = order.signer.toLowerCase() !== order.account.toLowerCase();
     if (session) {
       const st = await this.sessionOf(order.account, order.signer);
@@ -594,12 +731,7 @@ export class Engine {
     const acct = await this.accountState(order.account);
     if (!this.epochLive(order, acct.epoch)) return this.reject(order, sig, "stale_epoch", instrument);
 
-    const stamps = (this.rate.get(order.account.toLowerCase()) ?? []).filter((t) => Date.now() - t < 1000);
-    if (stamps.length >= LIMITS.ordersPerSecond) return this.reject(order, sig, "rate_limited", instrument);
-    stamps.push(Date.now());
-    this.rate.set(order.account.toLowerCase(), stamps);
-    const openCount = [...this.orders.values()].filter((r) => r.status === "open" && r.order.account.toLowerCase() === order.account.toLowerCase()).length;
-    if (openCount >= LIMITS.maxOpenOrders) return this.reject(order, sig, "too_many_open_orders", instrument);
+    if (this.openOrdersOf(order.account).length >= LIMITS.maxOpenOrders) return this.reject(order, sig, "too_many_open_orders", instrument);
 
     if (session) {
       const mv = this.feeds.markFor(s.expiry, s.strike, s.isCall);
@@ -653,10 +785,9 @@ export class Engine {
     if (closable !== undefined && closable < want) want = closable;
     if (want <= 0n) return 0;
     const mv = this.feeds.markFor(s.expiry, s.strike, s.isCall);
-    const makers = [...this.orders.values()]
+    const makers = [...this.open.values()]
       .filter(
         (m) =>
-          m.status === "open" &&
           m.seriesId === taker.seriesId &&
           m.order.isBuy !== taker.order.isBuy &&
           m.order.tif === TIF.GTC &&
@@ -716,11 +847,11 @@ export class Engine {
    */
   async uncross() {
     return this.serial(async () => {
-      for (const id of new Set([...this.orders.values()].filter((r) => r.status === "open").map((r) => r.seriesId))) {
+      for (const id of new Set([...this.open.values()].map((r) => r.seriesId))) {
         const s = this.series.get(id);
         if (!s || s.state !== 0 || this.hidden.has(id) || this.now() >= s.expiry - CUTOFF_BEFORE - MATCH_STOP_BEFORE_CUTOFF) continue;
         for (let i = 0; i < 10; i++) {
-          const live = [...this.orders.values()].filter((r) => r.status === "open" && r.seriesId === id && r.order.tif === TIF.GTC && this.remaining(r) > 0n);
+          const live = [...this.open.values()].filter((r) => r.seriesId === id && r.order.tif === TIF.GTC && this.remaining(r) > 0n);
           const bid = live.filter((r) => r.order.isBuy).sort((a, b) => Number(b.order.limitPrice - a.order.limitPrice) || a.seq - b.seq)[0];
           const ask = live.filter((r) => !r.order.isBuy).sort((a, b) => Number(a.order.limitPrice - b.order.limitPrice) || a.seq - b.seq)[0];
           if (!bid || !ask || bid.order.limitPrice < ask.order.limitPrice) break;
@@ -828,8 +959,8 @@ export class Engine {
     let blockedByOwnOrder: number | null = null;
     // Walk the counter side in matching priority: an exit stops at the user's own
     // order (self-match), so nothing behind it is reachable.
-    const counter = [...this.orders.values()]
-      .filter((m) => m.status === "open" && m.seriesId === seriesId && m.order.tif === TIF.GTC && m.order.isBuy !== exitIsBuy && this.remaining(m) > 0n)
+    const counter = [...this.open.values()]
+      .filter((m) => m.seriesId === seriesId && m.order.tif === TIF.GTC && m.order.isBuy !== exitIsBuy && this.remaining(m) > 0n)
       .sort((x, y) => {
         const p = exitIsBuy ? Number(x.order.limitPrice - y.order.limitPrice) : Number(y.order.limitPrice - x.order.limitPrice);
         return p !== 0 ? p : x.seq - y.seq;
@@ -890,8 +1021,7 @@ export class Engine {
   async cancelAll(account: Address, seriesId?: number) {
     return this.serial(async () => {
       let n = 0;
-      for (const r of [...this.orders.values()]) {
-        if (r.status !== "open" || r.order.account.toLowerCase() !== account.toLowerCase()) continue;
+      for (const r of this.openOrdersOf(account)) {
         if (seriesId !== undefined && r.seriesId !== seriesId) continue;
         await this.close(r, "cancelled", "user");
         n++;
@@ -907,8 +1037,8 @@ export class Engine {
       const k = `${account.toLowerCase()}:${sessionKey.toLowerCase()}`;
       this.sessions.set(k, { expiry: 0, revoked: true });
       if (!this.revokedKeys.has(k)) await this.record("key_revoked", { account, key: sessionKey });
-      for (const r of [...this.orders.values()]) {
-        if (r.status === "open" && r.session && `${r.order.account}:${r.order.signer}`.toLowerCase() === k) {
+      for (const r of [...this.open.values()]) {
+        if (r.session && `${r.order.account}:${r.order.signer}`.toLowerCase() === k) {
           await this.close(r, "cancelled", "session_revoked");
         }
       }
@@ -955,15 +1085,35 @@ export class Engine {
     });
   }
 
-  async onEpoch(account: Address) {
+  /**
+   * The account's epoch was bumped. `epoch` is the one the event carries: a
+   * backend that has not seen that block yet still answers the old one.
+   */
+  async onEpoch(account: Address, epoch: bigint = 0n) {
     return this.serial(async () => {
       const a = await this.refreshAccount(account);
-      for (const r of [...this.orders.values()]) {
-        if (r.status === "open" && r.order.account.toLowerCase() === account.toLowerCase() && r.order.epoch < a.epoch) {
-          await this.close(r, "cancelled", "invalidated");
-        }
+      if (a.epoch < epoch) a.epoch = epoch;
+      for (const r of this.openOrdersOf(account)) {
+        if (r.order.epoch < a.epoch) await this.close(r, "cancelled", "invalidated");
       }
     });
+  }
+
+  /**
+   * Read the session of every open order whose key the engine does not know:
+   * after a restart that is all of them, and sweepExpired can only retire an
+   * order whose session end it knows. Not under the engine lock (chain reads).
+   */
+  async loadOpenSessions(): Promise<void> {
+    const todo = new Map<string, Order>();
+    for (const r of this.open.values()) {
+      const k = `${r.order.account}:${r.order.signer}`.toLowerCase();
+      if (r.session && !this.sessions.has(k)) todo.set(k, r.order);
+    }
+    for (const o of todo.values()) {
+      const st = await this.sessionOf(o.account, o.signer);
+      if (st.revoked) await this.onSessionRevoked(o.account, o.signer);
+    }
   }
 
   async onOrderClosed(account: Address, nonce: bigint) {
@@ -978,8 +1128,7 @@ export class Engine {
   /** Does this account have a fill whose outcome is not known yet? */
   hasPendingFill(account: Address): boolean {
     const a = account.toLowerCase();
-    for (const f of this.fills.values()) {
-      if (f.status !== "matched") continue;
+    for (const f of this.pendingFills.values()) {
       if (this.orders.get(f.takerId)?.order.account.toLowerCase() === a) return true;
       for (const l of f.legs) if (this.orders.get(l.makerId)?.order.account.toLowerCase() === a) return true;
     }
@@ -1012,10 +1161,7 @@ export class Engine {
         return;
       }
       this.deferredReserve.delete(account.toLowerCase());
-      const open = [...this.orders.values()]
-        .filter((r) => r.status === "open" && r.order.account.toLowerCase() === account.toLowerCase())
-        .sort((x, y) => y.seq - x.seq);
-      for (const r of open) {
+      for (const r of this.openOrdersOf(account).sort((x, y) => y.seq - x.seq)) {
         const res = this.reserveOf(account);
         if (res.cash <= a.balance - a.locked) break;
         if (r.pending > 0n && this.remaining(r) === 0n) continue;
@@ -1031,8 +1177,7 @@ export class Engine {
   async sweepExpired() {
     return this.serial(async () => {
       const now = this.now();
-      for (const r of [...this.orders.values()]) {
-        if (r.status !== "open") continue;
+      for (const r of [...this.open.values()]) {
         const s = this.series.get(r.seriesId);
         if (s && now >= s.expiry - CUTOFF_BEFORE) await this.close(r, "expired", "cutoff");
         else if (Number(r.order.expiry) <= now) await this.close(r, "expired", "order_expired");
@@ -1054,8 +1199,8 @@ export class Engine {
   book(seriesId: number) {
     const lv = (isBuy: boolean) => {
       const m = new Map<string, { lots: bigint; team: bigint }>();
-      for (const r of this.orders.values()) {
-        if (r.status !== "open" || r.seriesId !== seriesId || r.order.isBuy !== isBuy || r.order.tif !== TIF.GTC) continue;
+      for (const r of this.open.values()) {
+        if (r.seriesId !== seriesId || r.order.isBuy !== isBuy || r.order.tif !== TIF.GTC) continue;
         const rem = this.remaining(r);
         if (rem <= 0n) continue;
         const k = r.order.limitPrice.toString();
@@ -1119,6 +1264,31 @@ export class Engine {
       timestamp: f.at,
     };
   }
+}
+
+function push<K, V>(m: Map<K, V[]>, k: K, v: V) {
+  const list = m.get(k);
+  if (list) list.push(v);
+  else m.set(k, [v]);
+}
+
+function rejectedRec(order: Order, json: OrderJson, sig: Hex, reason: string, instrument: string, seq: number, at: number): Rec {
+  return {
+    id: key(order.account, order.nonce),
+    order,
+    json,
+    sig,
+    instrument,
+    seriesId: Number(order.seriesId),
+    session: order.signer.toLowerCase() !== order.account.toLowerCase(),
+    seq,
+    status: "rejected",
+    reason,
+    filled: 0n,
+    pending: 0n,
+    createdAt: at,
+    updatedAt: at,
+  };
 }
 
 /** The loggable part of a log entry: ids, sides, sizes, prices, reasons, hashes; no signatures. */

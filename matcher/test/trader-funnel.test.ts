@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {privateKeyToAccount,generatePrivateKey} from 'viem/accounts';
 import {loginMessage} from '../shared/orders.ts';
+import { RateLimiter } from '../src/ratelimit.ts';
 import {Api} from '../src/api.ts';
 import {Db} from '../src/db.ts';
 import {buildTraderFunnel,classifyFunnel,funnelCsv,localReportAllowed,readTraderFunnel,type LogRow} from '../src/trader-funnel.ts';
@@ -94,7 +95,7 @@ test('only valid API logins are recorded; repeated login does not multiply a wal
  const db=await Db.open(null);
  try{
   const api=Object.create(Api.prototype) as any;
-  api.cfg={loginTtlMs:60000};api.tokens=new Map();
+  api.cfg={loginTtlMs:60000};api.tokens=new Map();api.loginRate=new RateLimiter(0,60000);
   api.engine={db,refreshAccount:async()=>{}};
   const a=privateKeyToAccount(generatePrivateKey()),timestamp=Date.now();
   const params={account:a.address,signer:a.address,timestamp,signature:await a.signMessage({message:loginMessage(a.address,a.address,timestamp)})};

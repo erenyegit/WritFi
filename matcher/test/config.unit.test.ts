@@ -145,3 +145,32 @@ test("R30e INDEXER_*: the indexer reads at 500 ms at the head, 2 s while catchin
   assert.throws(() => load({ INDEXER_CATCHUP_INTERVAL_MS: "50" }), /INDEXER_CATCHUP_INTERVAL_MS must be between 100 and 60000/);
   assert.throws(() => load({ INDEXER_INTERVAL_MS: "fast" }), /INDEXER_INTERVAL_MS must be a whole number/);
 });
+
+test("R30f per-IP limits have defaults, 0 turns one off, anything else is refused; the overlap is bounded; empty DEPLOY_BLOCK and PORT are as unset", () => {
+  const names = ["MATCHER_ORDERS_PER_IP_S", "MATCHER_LOGINS_PER_IP_MIN", "MATCHER_RELAY_PER_IP_MIN", "MATCHER_SOCKETS_PER_IP", "INDEXER_OVERLAP_BLOCKS", "INDEXER_RANGE_BLOCKS", "DEPLOY_BLOCK", "PORT"];
+  const clean = Object.fromEntries(names.map((n) => [n, undefined]));
+  const load = (env: Record<string, string | undefined>, over: Record<string, unknown> = { local: true }) =>
+    withEnv({ DEPLOYMENT_FILE: join(dir, "missing.json"), TEAM_MAKER_ADDRESS: undefined, ...clean, ...env }, () => loadConfig({ ...base, ...over } as any));
+  assert.deepEqual(load({}).ipLimits, { ordersPerSecond: 50, loginsPerMinute: 60, relayPerMinute: 120, sockets: 100 });
+  assert.deepEqual(load({ MATCHER_ORDERS_PER_IP_S: "0", MATCHER_LOGINS_PER_IP_MIN: "5", MATCHER_RELAY_PER_IP_MIN: "", MATCHER_SOCKETS_PER_IP: "7" }).ipLimits, { ordersPerSecond: 0, loginsPerMinute: 5, relayPerMinute: 120, sockets: 7 });
+  for (const n of names.slice(0, 5)) for (const v of ["many", "-1", "1.5"]) assert.throws(() => load({ [n]: v }), new RegExp(n));
+  assert.equal(load({}).indexerPace.overlapBlocks, 10n);
+  assert.equal(load({ INDEXER_OVERLAP_BLOCKS: "0" }).indexerPace.overlapBlocks, 0n);
+  assert.throws(() => load({ INDEXER_OVERLAP_BLOCKS: "1001" }), /INDEXER_OVERLAP_BLOCKS must be between 0 and 1000/);
+  assert.deepEqual([load({ DEPLOY_BLOCK: "", PORT: "" }).deployBlock, load({ DEPLOY_BLOCK: "", PORT: "" }).port], [0n, 8790]);
+  assert.deepEqual([load({ DEPLOY_BLOCK: "123", PORT: "9000" }).deployBlock, load({ DEPLOY_BLOCK: "123", PORT: "9000" }).port], [123n, 9000]);
+  assert.throws(() => load({ DEPLOY_BLOCK: "latest" }), /DEPLOY_BLOCK/);
+
+  // Off a local chain a missing deploy block is said, not refused: running deployments must start as before.
+  const { warn } = console;
+  const said: string[] = [];
+  console.warn = (m: string) => void said.push(m);
+  try {
+    const live = { local: false, indexSource: "pyth", ivSource: "deribit", proofSource: "hermes", keeperKey: KEYS[9], pythApiKey: "x" };
+    load({}, live);
+    load({ DEPLOY_BLOCK: "5" }, live);
+  } finally {
+    console.warn = warn;
+  }
+  assert.equal(said.filter((m) => /DEPLOY_BLOCK is not set/.test(m)).length, 1);
+});

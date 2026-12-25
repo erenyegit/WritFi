@@ -206,8 +206,9 @@ Then send the listings by running it again with `--broadcast`:
 node matcher/scripts/list-series.ts --weekly --short 45 --broadcast
 ```
 
-The script applies the listing floor (no call below half the index) and skips
-any series already on chain. Short series expire 45 minutes after listing, so
+The script applies the listing floor (no call below half the index), skips
+any series already on chain, plans a repeated strike or expiry once, and
+refuses an `--index`, `--offsets` or `--short` that is not a usable number. Short series expire 45 minutes after listing, so
 for a later session list only `--short 45`, right before the session.
 
 `--weekly` is the next Friday 08:00 UTC. To list next week's weekly days
@@ -251,11 +252,11 @@ NOT HEALTHY (exit 1)` with the list of what was not met.
 
 | Line | Checks |
 | --- | --- |
-| `health` | the matcher is not on a local chain |
+| `health` | the matcher is not on a local chain and reports `ok`; otherwise the line names what is `down` (feeds, indexer, keeper) |
 | `feeds` | Pyth index at most 10 s old; IV fetched within 2 min |
-| `submitter` | nothing recovering or stuck |
-| `keeper` | Hermes proofs, no error |
-| `series` | open series with a valid Pyth/Deribit mark |
+| `submitter` | nothing recovering or stuck, and no fill without a result for more than 5 minutes. `insufficient funds` here: send ETH to the filler; the fill goes out within 15 s, no restart needed |
+| `keeper` | Hermes proofs, no error; FAIL when a series is not finalized 10 minutes after its expiry, WARN when settling its holders takes more than 30 minutes |
+| `series` | open series with a valid Pyth/Deribit mark; FAIL when an expired one is still open after 10 minutes |
 | `book` | the maker quotes both sides, and that depth is labelled as the team maker's (`TEAM_MAKER_ADDRESS`) |
 | `websocket` | a snapshot through the proxy on `/ws` |
 | `dev hooks` | refused |
@@ -458,6 +459,11 @@ It needs a public HTTPS domain and one persistent volume for `DATA_DIR`.
 | `PORT`, `DATA_DIR` | for example `8790`, `/data/matcher` |
 | `HOST` | `0.0.0.0` (the default `127.0.0.1` cannot be reached from the proxy or the maker container) |
 | `LOGIN_TTL_S` | optional; API login lifetime, default `86400` (5–86400) |
+| `MATCHER_ORDERS_PER_IP_S`, `MATCHER_LOGINS_PER_IP_MIN`, `MATCHER_RELAY_PER_IP_MIN`, `MATCHER_SOCKETS_PER_IP` | optional; limits per client IP: `50` order attempts a second, `60` logins a minute, `120` relay requests a minute (revokes counted apart), `100` open WebSocket connections. `0` turns one off. The IP is found as for the relayer (`RELAY_TRUSTED_PROXIES` below): behind a CDN or a second proxy all users share one address, so raise these or turn them off there. |
+| `MATCHER_FUNDS_RETRY_MS` | optional, default `15000`: how often a fill that waits for the filler's ETH is tried again |
+| `MATCHER_DROP_CHECK_MS`, `MATCHER_MAX_UNSIGNED_ATTEMPTS`, `MATCHER_RELAY_MAX_WAITERS` | leave unset; for tests. Defaults: `30000` ms before a missing transaction is checked for being dropped, `60` tries of a fill or relayed request that cannot be signed, `50` relay requests waiting to be checked |
+| `DEPLOYMENT_FILE` | leave unset; the local stack's deployment file, whose values are used for what the env does not set |
+| `INDEXER_OVERLAP_BLOCKS` | optional, default `10` (0–1000): blocks below the cursor that every read covers again, for RPC backends that are behind. The overlap and the range together stay within 10,000 blocks. |
 | `INDEXER_INTERVAL_MS`, `INDEXER_CATCHUP_INTERVAL_MS`, `INDEXER_RANGE_BLOCKS` | optional; how fast the indexer reads: every `500` ms at the head, every `2000` ms while catching up after a restart, `2000` blocks per `eth_getLogs` (at most `10000`). A read the RPC refuses for load waits 5 s, doubling to 60 s, and the cursor stays where it was. The public RPC limits each server IP, and the Earn keeper on the same host shares that limit: a catch-up at the head pace got its settlement runs refused. Raise the catch-up interval if the Earn keeper still reports `over rate limit` while the matcher catches up. |
 | `TEAM_MAKER_ADDRESS` | the maker's main account address, as the maker logs it (`[maker] team maker 0x…`); not its session key, and not a private key. Book levels and exit quotes then report the team maker's part (`team_lots`), and trades flag it on either side, so the terminal labels it "team maker" (P6). Unset: the terminal shows "unknown" and the health check's `book` line is WARN. A mixed-case value must have a correct checksum. |
 
@@ -498,7 +504,10 @@ proof source. The `dev/*` methods answer only on a local chain and only to a
 loopback peer, even with `HOST=0.0.0.0`.
 
 HTTP JSON-RPC and the WebSocket (`/ws`) share one port; `GET /health` is the
-health check. The terminal runs in the browser, so `NEXT_PUBLIC_MATCHER_URL`
+health check. It answers HTTP 200 as long as the matcher runs, also when its
+`ok` is false: a container health check on it does not restart the matcher
+over a feed or RPC outage, which a restart would not fix. For an alert, read
+`ok` and `down`, or run the health check of step 9. The terminal runs in the browser, so `NEXT_PUBLIC_MATCHER_URL`
 must be the matcher's public HTTPS address, and the proxy must pass WebSocket
 upgrades on `/ws`. The maker can use the internal address Coolify gives the
 matcher, or the same public URL.
@@ -513,6 +522,7 @@ It needs one small persistent volume.
 | `MAKER_PRIVATE_KEY` | secret |
 | `MAKER_SESSION_FILE` | on the volume, for example `/data/maker/session.json`. Without a volume every redeploy authorizes a new session key, and an account allows 5 live keys. |
 | `MAKER_INTERVAL_MS` | optional, default `5000` |
+| `MAKER_RPC_TIMEOUT_MS` | optional, default `15000`: a matcher call without an answer ends after this, and the next round starts over |
 | `MAKER_MAX_ORDERS` | optional, default `100`: the matcher's open-order limit per account. The maker fills it in this order: level 1 bid and ask on the 7 strikes nearest the index for each expiry, then level 2 on those strikes (closest first, across expiries), then the other strikes. See `maker/src/plan.ts`. |
 | `MAKER_ORDER_MARGIN` | optional, default `4`: open orders the maker leaves free under `MAKER_MAX_ORDERS` |
 | `MAKER_ORDER_JOURNAL` | optional, default `orders.jsonl` next to `MAKER_SESSION_FILE`, so on the same volume. The maker writes every order (nonce and client order id `mk.L1.…`, `mk.L2.…`, `mk.P1.…`) here before sending it, and treats an open order as its own only if this file has it. Without the volume a redeploy forgets them: the maker then leaves its earlier orders alone and quotes in what is left of the budget. Each of those orders stays until it fills, is cancelled or reaches its signed expiry, at the latest the series cutoff, and the maker logs when and how it ended. |

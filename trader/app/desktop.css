@@ -2465,3 +2465,29 @@ table.chain tbody tr:hover td {
 .positions-table th:not(.l) {
   padding-right:calc(5px - .12em);
 }
+
+/* On a phone the header keeps its controls and drops the words around them;
+   its menus take the width of the screen instead of hanging from their button. */
+@media(max-width:680px) {
+  .top {
+    padding:0 14px;
+  }
+  .top .brand {
+    margin-right:0;
+  }
+  .top .brand-product,.top .header-market,.top .header-link,.top .local-feed,.top .connection-chevron,.top .wallet-address .wallet-chain,.connection-details>summary>span:not(.connection-dot) {
+    display:none;
+  }
+  .top .wallet-address {
+    padding:0 10px;
+    gap:7px;
+  }
+  .top .tour-help-menu,.top .connection-popover,.top .wallet-popover {
+    position:fixed;
+    top:62px;
+    left:14px;
+    right:14px;
+    width:auto;
+    max-width:none;
+  }
+}

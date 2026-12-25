@@ -33,8 +33,19 @@ full specification (Turkish) is the Fable prompt the work was built from.
   shows no fill, three times a second apart.
 - If the node refuses the stored transaction for its fee, the same calldata is
   signed again with the same nonce at a higher fee (written before it is sent)
-  and every hash is watched. If the filler cannot pay at all, the fill is
-  reported as stuck (`dev/status`, `/health`) until the owner funds it.
+  and every hash is watched. If the filler cannot pay at all, the fill stays
+  queued, first send or not, is reported as stuck (`dev/status`, `/health`),
+  and is checked and signed afresh every 15 s until the owner funds the
+  filler. Nothing is matched again meanwhile. A transaction the node calls
+  invalid for another reason was never sent: it is signed afresh up to five
+  times, then the fill is reverted `broadcast_rejected` and its taker ends
+  `fill_failed`.
+- When the contract refuses a fill because of one order (`OrderClosedErr`,
+  `NonceBoundToOtherOrder`, `Overfill`), the order's own record on chain says
+  which one: that order ends (`onchain_cancel`, or `onchain_mismatch` when the
+  chain holds another order under its nonce or counts more filled lots than
+  the matcher) and the other side stays. If the record does not show which,
+  the taker ends `fill_failed`, so the pair cannot match and fail in a loop.
 - A GTC that still crosses after a full fill (ten makers) keeps matching in a
   further fill; a book left crossed (a dropped leg, a revert, a crash during
   matching) is matched again every second once both sides can trade.
@@ -115,8 +126,36 @@ full specification (Turkish) is the Fable prompt the work was built from.
   capped at 64 KB; a malformed frame or an aborted request ends that
   connection, not the process.
 
+- Limits, all in memory: 10 order attempts a second per account and 50 per
+  client IP, 60 logins and 120 relay requests a minute per IP (revokes have
+  their own count of 120, so nothing else can use them up), 100 WebSocket
+  connections per IP, 500 channels per socket. They are taken before a
+  signature is recovered or the chain is read. A socket that answers no ping
+  for 30 to 60 s, or leaves more than 4 MB unread, is ended. The IP is the one
+  the relayer limits use (`RELAY_TRUSTED_PROXIES`, IPv6 per /64).
+- An account's state leaves memory after 30 idle minutes, unless it has an
+  open order, a fill without a result, a position or a logged-in socket. It is
+  read from the chain again when the account comes back.
+
 ## Operations
 
+- A refused order costs no row in the log unless its signature is good, the
+  account has something on the clearing contract or an order on record, and
+  fewer than 30 rejections of it were recorded in the last minute. Every other
+  refusal (malformed, badly signed, over a rate limit) is answered in the same
+  form but not written, not logged, not in `private/get_orders`, and does not
+  use up its nonce. Older logs that hold such rejections replay unchanged.
+- The indexer reads the last 10 blocks (`INDEXER_OVERLAP_BLOCKS`) again with
+  every new range: an RPC backend that is behind answers `eth_getLogs` without
+  the newest events and without an error. A log is applied once per process,
+  and every handler may safely run again after a restart. Once a minute the
+  contract's series count is compared with the known series, and one whose
+  event was missed is added.
+- `/health` answers HTTP 200 whenever the matcher runs. `ok` is false while
+  something in `down` does not work: `feeds` (no index for 60 s, or the IV is
+  older than 300 s), `indexer` (no successful read for 120 s), `keeper`
+  (nothing done for 300 s, or a series still open 900 s after its expiry). A
+  retry, a backoff or a catch-up is not down.
 - Every log entry (order accepted, rejected or closed, fill matched, amended,
   confirmed or reverted, key revoked) is also written to stdout as one
   `[event]` JSON line with ids, sizes, prices, reasons and transaction
@@ -124,7 +163,10 @@ full specification (Turkish) is the Fable prompt the work was built from.
   time-ordered service record for off-chain cancels.
 - Errors shown by `/health` (feed, keeper, stuck fills) are one short line
   with every URL cut to its origin, since an RPC provider key can sit in a
-  URL path. A feed error clears when that feed next succeeds.
+  URL path. A feed error clears when that feed next succeeds. A keeper error
+  stays until its step succeeds or the series is finalized (`keeper.errors`
+  has one per series and step), and a call the contract refuses is one too.
+  Trouble with one series does not hold up the others.
 
 ## Book feed
 

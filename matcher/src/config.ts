@@ -58,9 +58,26 @@ export interface Config {
    * INDEXER_CATCHUP_INTERVAL_MS while catching up after a restart (2000) and
    * INDEXER_RANGE_BLOCKS per eth_getLogs (2000, at most 10000). A read refused
    * for load waits 5 s, doubling to 60 s, before the next.
+   * INDEXER_OVERLAP_BLOCKS (10): blocks below the cursor every read covers again.
    */
   indexerPace: IndexerPace;
+  /** Per-client-IP limits on what costs chain reads or work before an account is known. */
+  ipLimits: IpLimits;
 }
+
+/** 0 turns a limit off. */
+export interface IpLimits {
+  /** MATCHER_ORDERS_PER_IP_S: order attempts per second (each account has its own limit of 10 as well). */
+  ordersPerSecond: number;
+  /** MATCHER_LOGINS_PER_IP_MIN: private/login per minute. */
+  loginsPerMinute: number;
+  /** MATCHER_RELAY_PER_IP_MIN: relay_info with an account, and sponsored joins, per minute. Revokes count on their own. */
+  relayPerMinute: number;
+  /** MATCHER_SOCKETS_PER_IP: WebSocket connections open at once. */
+  sockets: number;
+}
+
+export const DEFAULT_IP_LIMITS: IpLimits = { ordersPerSecond: 50, loginsPerMinute: 60, relayPerMinute: 120, sockets: 100 };
 
 export interface RelayerConfig {
   /** Sends SessionGrant transactions (join and renewal). */
@@ -209,9 +226,21 @@ function indexerPaceFrom(env: NodeJS.ProcessEnv): IndexerPace {
   const rangeBlocks = wholeNumber("INDEXER_RANGE_BLOCKS", env.INDEXER_RANGE_BLOCKS, Number(DEFAULT_PACE.rangeBlocks));
   if (intervalMs < 100 || intervalMs > 60_000) throw new Error("INDEXER_INTERVAL_MS must be between 100 and 60000");
   if (catchupIntervalMs < 100 || catchupIntervalMs > 60_000) throw new Error("INDEXER_CATCHUP_INTERVAL_MS must be between 100 and 60000");
+  const overlapBlocks = wholeNumber("INDEXER_OVERLAP_BLOCKS", env.INDEXER_OVERLAP_BLOCKS, Number(DEFAULT_PACE.overlapBlocks));
+  if (overlapBlocks > 1_000) throw new Error("INDEXER_OVERLAP_BLOCKS must be between 0 and 1000");
   // The public RPC answers at most 10,000 blocks per eth_getLogs.
   if (rangeBlocks < 1 || rangeBlocks > 10_000) throw new Error("INDEXER_RANGE_BLOCKS must be between 1 and 10000");
-  return { ...DEFAULT_PACE, intervalMs, catchupIntervalMs, rangeBlocks: BigInt(rangeBlocks) };
+  return { ...DEFAULT_PACE, intervalMs, catchupIntervalMs, rangeBlocks: BigInt(rangeBlocks), overlapBlocks: BigInt(overlapBlocks) };
+}
+
+function ipLimitsFrom(env: NodeJS.ProcessEnv): IpLimits {
+  const d = DEFAULT_IP_LIMITS;
+  return {
+    ordersPerSecond: wholeNumber("MATCHER_ORDERS_PER_IP_S", env.MATCHER_ORDERS_PER_IP_S, d.ordersPerSecond),
+    loginsPerMinute: wholeNumber("MATCHER_LOGINS_PER_IP_MIN", env.MATCHER_LOGINS_PER_IP_MIN, d.loginsPerMinute),
+    relayPerMinute: wholeNumber("MATCHER_RELAY_PER_IP_MIN", env.MATCHER_RELAY_PER_IP_MIN, d.relayPerMinute),
+    sockets: wholeNumber("MATCHER_SOCKETS_PER_IP", env.MATCHER_SOCKETS_PER_IP, d.sockets),
+  };
 }
 
 export function loadConfig(overrides: Partial<Config> = {}): Config {
@@ -223,11 +252,11 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     rpcUrl,
     clearing: (overrides.clearing ?? env.CLEARING_ADDRESS ?? dep?.clearing) as Address,
     token: (overrides.token ?? env.TOKEN_ADDRESS ?? dep?.token) as Address,
-    deployBlock: overrides.deployBlock ?? BigInt(env.DEPLOY_BLOCK ?? dep?.deployBlock ?? 0),
+    deployBlock: overrides.deployBlock ?? BigInt(wholeNumber("DEPLOY_BLOCK", env.DEPLOY_BLOCK, dep?.deployBlock ?? 0)),
     fillerKey: (overrides.fillerKey ?? env.FILLER_PRIVATE_KEY ?? (local ? dep?.fillerKey : undefined)) as Hex,
     keeperKey: (overrides.keeperKey ?? env.KEEPER_PRIVATE_KEY ?? (local ? dep?.keeperKey : undefined) ?? null) as Hex | null,
     proofSource: overrides.proofSource ?? ((env.PROOF_SOURCE as Config["proofSource"]) || (env.PYTH_API_KEY ? "hermes" : "none")),
-    port: overrides.port ?? Number(env.PORT ?? 8790),
+    port: overrides.port ?? wholeNumber("PORT", env.PORT, 8790),
     host: overrides.host ?? (env.HOST || "127.0.0.1"),
     loginTtlMs: overrides.loginTtlMs ?? Number(env.LOGIN_TTL_S || 86_400) * 1000,
     dataDir: overrides.dataDir ?? env.DATA_DIR ?? resolve(MATCHER_ROOT, ".data/matcher"),
@@ -241,10 +270,13 @@ export function loadConfig(overrides: Partial<Config> = {}): Config {
     relayer: null,
     trustedProxies: trustedProxiesFrom(env.RELAY_TRUSTED_PROXIES),
     indexerPace: indexerPaceFrom(env),
+    ipLimits: ipLimitsFrom(env),
     ...overrides,
   };
   if (overrides.relayer === undefined) cfg.relayer = relayerFrom(env, dep, local, cfg.fillerKey, cfg.keeperKey);
   if (!cfg.clearing || !cfg.token) throw new Error("CLEARING_ADDRESS and TOKEN_ADDRESS are required (or run the local deploy)");
+  // Not refused: a matcher that has already indexed works from its saved cursor.
+  if (!cfg.local && cfg.deployBlock === 0n) console.warn("[config] DEPLOY_BLOCK is not set: a new database will index from block 0, which takes days");
   if (!cfg.fillerKey) throw new Error("FILLER_PRIVATE_KEY is required");
   // Only Pyth (index) and Deribit (IV) may back the mark outside a local chain.
   if (!cfg.local && cfg.indexSource !== "pyth") throw new Error("INDEX_SOURCE must be pyth outside a local chain");

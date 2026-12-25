@@ -3,7 +3,7 @@ import { privateKeyToAccount, type PrivateKeyAccount } from "viem/accounts";
 
 import { clearingAbi } from "../shared/abi.ts";
 import { CHAIN_ID, type Address } from "../shared/orders.ts";
-import { giwa, isRevertError, isTransportError, safeError, type Chain } from "./chain.ts";
+import { decodeRevert, giwa, isRevertError, isTransportError, safeError, type Chain } from "./chain.ts";
 import type { Config } from "./config.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
@@ -13,6 +13,9 @@ const FEED_ID = "e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b4
 const FALLBACK_AFTER = 300;
 const DEADLINE_AFTER = 7 * 86_400;
 const PAGE = 100;
+/** How long a fetched proof is reused by the other series of the same expiry, and a failed fetch is shared by them (ms). */
+const PROOF_KEEP_MS = 10 * 60_000;
+const PROOF_FAIL_KEEP_MS = 1_000;
 
 export interface Proof {
   data: Hex;
@@ -42,7 +45,21 @@ export class Keeper {
   holdSettle = false;
   /** Local test hook: proofs of these kinds are "unavailable" (normal / fallback). */
   failKinds = new Set<string>();
-  lastError: string | null = null;
+  /** The chain could not be read this tick. */
+  private tickError: string | null = null;
+  /**
+   * What each step of each series failed with last, until that step succeeds or
+   * the series no longer needs it. Retries are up to a minute apart, so an error
+   * kept for one tick only would be invisible most of the time.
+   */
+  private errors = new Map<string, string>();
+  get lastError(): string | null {
+    return this.tickError ?? this.errors.values().next().value ?? null;
+  }
+  /** Chain time at the last tick, and when the keeper last got anything done (ms). */
+  private chainNow = 0;
+  lastProgressAt = Date.now();
+  private proofs = new Map<number, { until: number; proof: Promise<Proof> }>();
   attempts = new Map<string, number>();
   /** Next time (wall clock, ms) a failed proof fetch may be retried: 2, 4, 8 … 60 s. */
   private retryAt = new Map<string, number>();
@@ -62,7 +79,7 @@ export class Keeper {
    * holder list is complete. While it is not, `pending` is only what is known so
    * far, never a confirmed remaining count (0 there does not mean all settled).
    */
-  private progress = new Map<number, { pending: number; holdersComplete: boolean }>();
+  private progress = new Map<number, { pending: number; holdersComplete: boolean; since: number }>();
 
   private cfg: Config;
   private engine: Engine;
@@ -114,31 +131,49 @@ export class Keeper {
   async tick() {
     if (this.busy) return;
     this.busy = true;
-    this.lastError = null;
     try {
       const block = await this.chain.client.getBlock({ blockTag: "latest" });
-      const now = Number(block.timestamp);
+      this.tickError = null;
+      const now = (this.chainNow = Number(block.timestamp));
       for (const s of [...this.engine.series.values()]) {
         // No read while there is nothing to do: an open series far from its expiry,
         // or a finalized one whose accounts are all settled.
         if (s.state === 0 && now < s.expiry - 30) continue;
         if (s.state !== 0 && this.done.has(s.id)) continue;
-        // A finalized or cancelled series never changes again: it is not read again
-        // while it waits (it may wait for the holder backfill, every tick).
-        const fresh = s.state !== 0 ? s : await this.chain.getSeries(s.id);
-        if (fresh !== s) this.engine.series.set(s.id, fresh);
-        if (fresh.state === 0) await this.drive(fresh, now);
-        else {
-          if (!this.finalSeenAt.has(fresh.id)) this.finalSeenAt.set(fresh.id, block.number!);
-          if (!this.holdSettle && !this.done.has(fresh.id)) await this.settle(fresh.id);
+        try {
+          await this.serve(s, now, block.number!);
+          this.errors.delete(`${s.id}:step`);
+        } catch (err) {
+          // The RPC is down: it is for the other series too. Anything else is this
+          // series' own trouble and must not keep the later ones from settling.
+          if (isTransportError(err)) throw err;
+          this.fail(`${s.id}:step`, `series ${s.id}: ${safeError(err)}`);
         }
       }
+      this.lastProgressAt = Date.now();
     } catch (err) {
-      this.lastError = safeError(err);
-      if (!isTransportError(err)) console.error("[keeper]", this.lastError);
+      this.tickError = safeError(err);
+      if (!isTransportError(err)) console.error("[keeper]", this.tickError);
     } finally {
       this.busy = false;
     }
+  }
+
+  private async serve(s: { id: number; state: number }, now: number, block: bigint) {
+    // A finalized or cancelled series never changes again: it is not read again
+    // while it waits (it may wait for the holder backfill, every tick).
+    const fresh = s.state !== 0 ? (s as Awaited<ReturnType<Chain["getSeries"]>>) : await this.chain.getSeries(s.id);
+    if (fresh !== s) this.engine.series.set(s.id, fresh);
+    if (fresh.state === 0) return this.drive(fresh, now);
+    // Finalized, here or by anyone else: how the record failed before no longer matters.
+    for (const step of ["normal", "fallback", "deadline"]) this.errors.delete(`${s.id}:${step}`);
+    if (!this.finalSeenAt.has(fresh.id)) this.finalSeenAt.set(fresh.id, block);
+    if (!this.holdSettle && !this.done.has(fresh.id)) await this.settle(fresh.id);
+  }
+
+  private fail(step: string, message: string) {
+    if (this.errors.get(step) !== message) console.error("[keeper]", message);
+    this.errors.set(step, message);
   }
 
   private async drive(s: { id: number; expiry: number; hasFallback?: boolean }, now: number) {
@@ -146,13 +181,14 @@ export class Keeper {
     const F = T + FALLBACK_AFTER;
     const D = T + DEADLINE_AFTER;
     if (now >= D) {
-      await this.send("finalizeAfterDeadline", [BigInt(s.id)]);
+      await this.send("finalizeAfterDeadline", [BigInt(s.id)], `${s.id}:deadline`);
       return;
     }
     if (now >= T) {
       const done = await this.tryRecord(s.id, "normal", T);
       if (done) return;
     }
+    if (s.hasFallback) this.errors.delete(`${s.id}:fallback`);
     if (now >= F && !s.hasFallback) await this.tryRecord(s.id, "fallback", F);
   }
 
@@ -162,8 +198,8 @@ export class Keeper {
     const n = (this.attempts.get(key) ?? 0) + 1;
     this.attempts.set(key, n);
     this.retryAt.set(key, Date.now() + Math.min(60_000, 1_000 * 2 ** Math.min(n, 6)));
-    const proof = await (this.failKinds.has(kind) ? Promise.reject(new Error(`${kind} proof unavailable (test hook)`)) : this.fetchProof(anchor)).catch((e) => {
-      this.lastError = `${kind} proof for series ${seriesId}: ${safeError(e)}`;
+    const proof = await (this.failKinds.has(kind) ? Promise.reject(new Error(`${kind} proof unavailable (test hook)`)) : this.proofFor(anchor)).catch((e) => {
+      this.fail(key, `${kind} proof for series ${seriesId}: ${safeError(e)}`);
       return null;
     });
     if (!proof) return false;
@@ -177,8 +213,12 @@ export class Keeper {
          update_hash = excluded.update_hash, requested_at = excluded.requested_at where proofs.tx_hash is null`,
       [seriesId, kind, anchor, FEED_ID, proof.publishTime, proof.update, keccak256(proof.update), proof.requestedAt],
     );
-    const hash = await this.send(fn, [BigInt(seriesId), proof.data]);
-    if (!hash) return false;
+    const hash = await this.send(fn, [BigInt(seriesId), proof.data], key);
+    if (!hash) {
+      // The contract may refuse this very proof: the next try asks for it again.
+      this.proofs.delete(anchor);
+      return false;
+    }
     await this.db.pg.query("update proofs set submitted_at = $3, tx_hash = $4 where series_id = $1 and kind = $2", [
       seriesId,
       kind,
@@ -186,6 +226,18 @@ export class Keeper {
       hash,
     ]);
     return kind === "normal";
+  }
+
+  /** The proof for an anchor, asked for once: every series of an expiry needs the same one. */
+  private proofFor(anchor: number): Promise<Proof> {
+    const now = Date.now();
+    for (const [a, p] of this.proofs) if (p.until <= now) this.proofs.delete(a);
+    const have = this.proofs.get(anchor);
+    if (have) return have.proof;
+    const entry = { until: now + PROOF_KEEP_MS, proof: this.fetchProof(anchor) };
+    entry.proof.catch(() => (entry.until = Date.now() + PROOF_FAIL_KEEP_MS));
+    this.proofs.set(anchor, entry);
+    return entry.proof;
   }
 
   /** The first BTC/USD tick at or after `anchor`, as the adapter's `data`. */
@@ -247,8 +299,9 @@ export class Keeper {
     }
     const seenAt = this.finalSeenAt.get(seriesId);
     const holdersComplete = seenAt !== undefined && this.holdersCover(seenAt);
-    this.progress.set(seriesId, { pending: pending.length, holdersComplete });
+    this.progress.set(seriesId, { pending: pending.length, holdersComplete, since: this.progress.get(seriesId)?.since ?? Date.now() });
     if (pending.length === 0) {
+      this.errors.delete(`${seriesId}:settle`);
       // Not done while a fill of this series is unresolved (it may add holders), or
       // while the chain holder list may still be missing someone.
       const unresolved = [...this.engine.fills.values()].some((f) => f.seriesId === seriesId && f.status === "matched");
@@ -261,7 +314,7 @@ export class Keeper {
     }
     for (let i = 0; i < pending.length; i += PAGE) {
       const page = pending.slice(i, i + PAGE);
-      const hash = await this.send("settleAccounts", [BigInt(seriesId), page]);
+      const hash = await this.send("settleAccounts", [BigInt(seriesId), page], `${seriesId}:settle`);
       if (!hash) return;
       for (const a of page) {
         checked.add(a);
@@ -270,22 +323,34 @@ export class Keeper {
     }
   }
 
-  /** Simulate, send, wait. Returns the hash on success, null when the call would revert. */
-  private async send(functionName: string, args: unknown[]): Promise<Hex | null> {
+  /**
+   * Simulate, send, wait. Returns the hash on success, null when the call would
+   * revert or did. A step is only tried when its time has come, so a revert is a
+   * failure to report (`step`), except when somebody else was first: the series
+   * is then read as finalized on the next tick, which clears the error.
+   */
+  private async send(functionName: string, args: unknown[], step: string): Promise<Hex | null> {
+    const label = `${functionName} for series ${args[0]}`;
     try {
       await this.chain.client.simulateContract({ address: this.cfg.clearing, abi: clearingAbi as any, functionName, args, account: this.account } as any);
     } catch (err: any) {
-      // A revert (not yet in its window, already recorded, proof outside the window)
-      // is expected. Anything else is surfaced and retried on the next tick.
-      if (isRevertError(err)) return null;
-      this.lastError = `${functionName}: ${safeError(err)}`;
+      if (isRevertError(err)) {
+        this.fail(step, `${label}: the contract refuses it (${decodeRevert(err).name})`);
+        return null;
+      }
       if (isTransportError(err)) throw err;
-      console.error("[keeper]", this.lastError);
+      this.fail(step, `${label}: ${safeError(err)}`);
       return null;
     }
     const hash = await this.wallet.writeContract({ address: this.cfg.clearing, abi: clearingAbi as any, functionName, args, chain: undefined, account: this.account } as any);
     const r = await this.chain.client.waitForTransactionReceipt({ hash, pollingInterval: 250 });
-    return r.status === "success" ? hash : null;
+    if (r.status !== "success") {
+      this.fail(step, `${label}: transaction ${hash} reverted`);
+      return null;
+    }
+    this.errors.delete(step);
+    this.lastProgressAt = Date.now();
+    return hash;
   }
 
   status() {
@@ -294,10 +359,18 @@ export class Keeper {
       proof_source: this.cfg.proofSource,
       hold_settle: this.holdSettle,
       last_error: this.lastError,
+      // One line per series and step that is failing now.
+      errors: Object.fromEntries(this.errors),
+      // Series past their expiry and still open, with the seconds since it.
+      unfinalized: Object.fromEntries(
+        [...this.engine.series.values()].filter((s) => s.state === 0 && this.chainNow > s.expiry).map((s) => [s.id, this.chainNow - s.expiry]),
+      ),
+      last_progress_age_s: Math.floor((Date.now() - this.lastProgressAt) / 1000),
       attempts: Object.fromEntries(this.attempts),
       // Per finalized series still being settled. holders_complete false: the
       // pending number is a lower bound (the holder list is still being read).
       settling: Object.fromEntries([...this.progress].map(([id, p]) => [id, { pending_known: p.pending, holders_complete: p.holdersComplete }])),
+      settling_age_s: Object.fromEntries([...this.progress].map(([id, p]) => [id, Math.floor((Date.now() - p.since) / 1000)])),
     };
   }
 }

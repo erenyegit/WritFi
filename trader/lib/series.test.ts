@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { linkedSeries, nearStrikes, pickSeries, NEAR_STRIKES } from "./series.ts";
+import { isLive, linkedSeries, liveExpiries, nearStrikes, pickSeries, tradeStop, NEAR_STRIKES } from "./series.ts";
 
 const E = 1796976000;
 const now = E - 86_400;
@@ -59,4 +59,12 @@ test("a shared link opens its contract only while it trades", () => {
   assert.equal(linkedSeries(list, "BTC-20261211-99000-C", now), null);
   assert.equal(linkedSeries(list, null, now), null);
   assert.equal(linkedSeries(list.map((s) => ({ ...s, state: "finalized" })), "BTC-20261211-60000-P", now), null);
+});
+
+test("a series stops trading 65 s before expiry, when the matcher stops taking orders, not at its cut-off", () => {
+  const s = list[0];
+  assert.equal(tradeStop(s), E - 65);
+  assert.equal(isLive(s, E - 66), true);
+  assert.equal(isLive(s, E - 65), false);
+  assert.deepEqual(liveExpiries(list, E - 63), []);
 });

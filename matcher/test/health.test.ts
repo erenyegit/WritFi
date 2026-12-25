@@ -100,6 +100,9 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
     budget: { day: "2026-12-01", used_eth: "0.0001", total_eth: "0.01" },
   });
   let relayer = idle();
+  // Laid over the healthy /health answer and instrument list.
+  let extra: Record<string, unknown> = {};
+  let lateSeries: unknown[] = [];
   const { url, server } = await serve(async (req, res) => {
     const json = (body: unknown) => {
       res.writeHead(200, { "content-type": "application/json" });
@@ -123,13 +126,14 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
         relayer,
         stuck: {},
         indexer_cursor: String(head),
+        ...extra,
       });
     }
     let body = "";
     for await (const c of req) body += c;
     const msg = JSON.parse(body || "{}");
     const result: Record<string, unknown> = {
-      "public/get_all_instruments": [{ instrument_name: name, state: "open", cutoff: t + 3600 }],
+      "public/get_all_instruments": [{ instrument_name: name, state: "open", cutoff: t + 3600, expiry: t + 3660 }, ...lateSeries],
       "public/get_ticker": { instrument_name: name, mark_status: "ok", iv_source: "deribit_exact", index_source: "pyth" },
       "public/get_order_book": { bids: [{ price: 90, lots: 5, team_lots: teamLots }], asks: [{ price: 110, lots: 5, team_lots: teamLots }] },
     };
@@ -197,6 +201,32 @@ test("R25b a healthy preview stand-in passes every check; R25c a skipped or warn
   assert.match(stuck.out, /\[FAIL\] relayer gas .*revoke request in flight for 400 s \(fail above 300\) · revoke queue 3 \(oldest 420 s\)/);
   assert.equal(busy.code, 0, busy.out);
   assert.match(busy.out, /\[PASS\] relayer gas .*join queue 1 \(oldest 12 s\)/);
+
+  // R25f one fill without a result for over 5 minutes fails although nothing is "stuck".
+  const check = async (over: Record<string, unknown>) => {
+    extra = over;
+    const r = await run({ MATCHER_URL: url, RPC_URL: s.rpcUrl, TRADER_URL: traderUrl });
+    extra = {};
+    return r;
+  };
+  const slow = await check({ in_flight: "fill-9", in_flight_age_s: 400, oldest_fill_age_s: 401, queue: 1 });
+  assert.equal(slow.code, 1);
+  assert.match(slow.out, /\[FAIL\] submitter .*oldest fill without a result 401 s \(fail above 300\)/);
+  assert.equal((await check({ in_flight: "fill-9", in_flight_age_s: 3, oldest_fill_age_s: 4, queue: 1 })).code, 0);
+
+  // R25g a series that expired and is not finalized fails, from the keeper's status and from the list alone.
+  const k = { address: keeper, proof_source: "hermes", last_error: null };
+  const open = await check({ keeper: { ...k, unfinalized: { 12: 700 } } });
+  assert.match(open.out, /\[FAIL\] keeper .*series 12 not finalized 700 s after its expiry/);
+  assert.equal((await check({ keeper: { ...k, unfinalized: { 12: 60 }, settling_age_s: { 11: 60 } } })).code, 0, "a settlement on its way is healthy");
+  const past = Math.floor(Date.now() / 1000) - 700;
+  lateSeries = [{ instrument_name: "BTC-LATE", state: "open", cutoff: past - 60, expiry: past }];
+  const late = await check({});
+  lateSeries = [];
+  assert.equal(late.code, 1);
+  assert.match(late.out, /\[FAIL\] series\s+expired and not finalized: BTC-LATE \(\d+ s\)/);
+  const down = await check({ ok: false, down: ["feeds", "keeper"] });
+  assert.match(down.out, /\[FAIL\] health\s+HTTP 200 · down: feeds, keeper/);
 
   // Unlabelled depth is a warning, and the note says which setting is wrong.
   teamLots = null;

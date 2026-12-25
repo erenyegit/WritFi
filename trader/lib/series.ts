@@ -4,13 +4,21 @@
  * instrument list and the tickers, so the first view needs no wallet.
  */
 
+import { MATCH_STOP_BEFORE_CUTOFF } from "../../matcher/shared/orders.ts";
+
 type Series = { instrument_name: string; option_type: "call" | "put"; strike: number; expiry: number; cutoff: number; state: string };
 type Quote = { index_price: number | null; best_bid_price: number | null; best_ask_price: number | null };
 
-/** Still trading: open and before its cut-off (60 s before expiry). */
-export const isLive = (s: { state: string; cutoff: number }, now: number) => s.state === "open" && s.cutoff > now;
+/**
+ * The moment the matcher stops taking and matching orders: a few seconds before
+ * the contract's own cut-off (60 s before expiry), so a last fill still lands in time.
+ */
+export const tradeStop = (s: { cutoff: number }) => s.cutoff - MATCH_STOP_BEFORE_CUTOFF;
 
-/** The live series a shared link names (`?instrument=BTC-…`), else null: unknown, finalized or past its cut-off. */
+/** Still trading: open and before the trading stop. */
+export const isLive = (s: { state: string; cutoff: number }, now: number) => s.state === "open" && now < tradeStop(s);
+
+/** The live series a shared link names (`?instrument=BTC-…`), else null: unknown, finalized or past its trading stop. */
 export const linkedSeries = <S extends { instrument_name: string; state: string; cutoff: number }>(list: S[], name: string | null, now: number) =>
   (name ? list.find((s) => s.instrument_name === name && isLive(s, now)) : undefined) ?? null;
 

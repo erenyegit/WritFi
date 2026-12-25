@@ -4,8 +4,11 @@ One desktop system: select a contract on the left, read its market in the
 centre, prepare the order on the right. The active call/put is marked in its
 side of the chain, beside the strike, and in the ticket.
 
-- The December design kit sets the visual language: Georgia headings,
-  self-hosted Inter controls and tabular monospace prices. No font CDN.
+- Type: General Sans headings, Satoshi text and Manrope prices with tabular
+  figures. The page loads them from font CDNs (`trader/app/layout.tsx`):
+  General Sans and Satoshi from Fontshare, whose licence keeps the files out of
+  this public repo, and Manrope from Google Fonts. Without them it falls back
+  to the self-hosted Inter and Outfit files in `trader/public/fonts`.
 - Ink market (#101924), blue half-row selection (#223B58), paper ticket
   (#EAE8DD) and blue action (#21559D). Environment, spendable balance and
   session tools are under GIWA Sepolia; wallet/session state stays visible.
@@ -14,8 +17,23 @@ side of the chain, beside the strike, and in the ticket.
   Ticket scrolling reserves room for the currency unit. The final tour step
   uses one outer frame around Positions and Open orders.
 - Total premium leads the ticket. Lots, BTC size and unit price explain it;
-  additional collateral appears separately. Existing premium, collateral,
-  band and offset calculations are untouched.
+  additional collateral appears separately. It is what the matcher will
+  reserve: lots of a long that the account's own resting or unconfirmed sells
+  already use cover nothing for a new sell. While the account's rows are not
+  current, the ticket shows the most the sell can lock. A reduce-only order
+  shows only the lots it can close (`trader/lib/ticket.ts`).
+- Nothing old is shown as current. The BTC index and the marks made from it
+  count for 10 s, the matcher's own limit; past that the index says since when
+  it is not updated and marks, "BTC now" and the ticket's starting price are
+  left out (`trader/lib/market.ts`). Without a session, or while the matcher
+  does not answer, positions and open orders say when they were last updated,
+  marks and unrealized P&L are blank, and Close is not offered.
+- A resting order names its end: 24 h after it is placed, the session's end or
+  the trading stop, whichever comes first. Trading stops 65 s before expiry,
+  5 s before the contract's cut-off.
+- Close, Manual exit and the local wallet prompt are modal dialogs for the
+  keyboard and screen readers: they take the focus, keep it, and close on
+  Escape (except while an order is being sent).
 - Close estimates and executed amounts are explicitly labelled. A matched
   order stays pending until terminal order bookkeeping and confirmed trade
   rows agree. Clipped/zero-lot and reverted fills never display a completed

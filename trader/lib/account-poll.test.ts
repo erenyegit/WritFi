@@ -89,17 +89,15 @@ let delayNext = 0;
 /** Answers to these tokens come this many ms late, with the data as it was when it was asked. */
 const slow: Record<string, number> = {};
 const slowPending: Record<string, number> = {};
-let inFlight = 0;
-let maxInFlight = 0;
+/** Reads this page is waiting for. Counted here: the server learns of a read given up only a moment later, when the next one may have arrived. */
+let waiting = 0;
+let maxWaiting = 0;
 let url = "";
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   let body = "";
   req.on("data", (c) => (body += c));
   req.on("end", () => {
     const { id } = JSON.parse(body);
-    inFlight++;
-    maxInFlight = Math.max(maxInFlight, inFlight);
-    res.on("close", () => inFlight--);
     if (mode === "hang") return; // keep the connection open, answer nothing
     const answer = JSON.stringify({ jsonrpc: "2.0", id, result: [pos(settled)] });
     const tok = String(req.headers.authorization ?? "").replace(/^Bearer /, "");
@@ -140,10 +138,18 @@ async function until(what: string, cond: () => boolean, ms: number) {
 function page(token: { current: string | null }, TICK = 100, TIMEOUT = 300) {
   const polls = new AccountPolls();
   const st = { shown: [] as any[], from: null as string | null };
+  const read = async () => {
+    maxWaiting = Math.max(maxWaiting, ++waiting);
+    try {
+      return await callRpc<any[]>(url, "private/get_positions", {}, { token: token.current ?? undefined, timeoutMs: TIMEOUT, id: 1 });
+    } finally {
+      waiting--;
+    }
+  };
   const refresh = () =>
     refreshThrough(
       polls,
-      () => callRpc<any[]>(url, "private/get_positions", {}, { token: token.current ?? undefined, timeoutMs: TIMEOUT, id: 1 }),
+      read,
       (p) => {
         st.shown = p;
         st.from = token.current;
@@ -183,7 +189,7 @@ function page(token: { current: string | null }, TICK = 100, TIMEOUT = 300) {
 test("a matcher that holds the connection open: the row turns unknown, then known again once it answers", async () => {
   mode = "answer";
   settled = false;
-  maxInFlight = 0;
+  maxWaiting = 0;
   const token = { current: "tok-a" as string | null };
   const p = page(token);
   try {
@@ -199,7 +205,7 @@ test("a matcher that holds the connection open: the row turns unknown, then know
     assert.equal(isOpenPosition(p.row()), false);
     // One poll at a time: the held requests do not pile up.
     await sleep(800);
-    assert.ok(maxInFlight <= 1, `${maxInFlight} requests held at once`);
+    assert.equal(maxWaiting, 1, `${maxWaiting} reads at once`);
     assert.ok(settlementUnknown(p.row()), "stays unknown while nothing answers");
 
     // The keeper processed the account meanwhile; the matcher answers again.

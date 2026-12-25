@@ -207,13 +207,16 @@ export async function connect(opts: { matcher: string; rpcUrl: string; mainKey: 
     : [0n, false];
   const base = { matcher: opts.matcher, clearing, token, main, session, pub };
   if (revoked || Number(exp) < Date.now() / 1000 + 600) {
-    key = generatePrivateKey();
+    // A saved key that is not revoked is used again: it may be waiting for a join
+    // that was not confirmed in time, and each new key takes one of the 5 slots.
+    if (!key || revoked) key = generatePrivateKey();
     session = privateKeyToAccount(key);
     base.session = session;
+    // Saved before the join is sent: one that lands after this run gave up is not lost.
+    store.save(clearing, key);
     const balance = (await pub.readContract({ ...c, functionName: "balance", args: [main.address] })) as bigint;
     if (opts.gas) await joinWithGas(base, opts.rpcUrl);
     else await joinGasless(base, balance < parseUnits("1000", 6));
-    store.save(clearing, key);
   } else log(`reusing the session key until ${new Date(Number(exp) * 1000).toISOString()}`);
   const m = { ...base, auth: "", login: async () => "" } as Maker;
   m.login = async () => {

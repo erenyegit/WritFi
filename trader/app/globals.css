@@ -1086,6 +1086,8 @@ html, body { font-family: 'Writ Outfit', -apple-system, BlinkMacSystemFont, 'Seg
 button, input, select { transition: background-color 120ms, border-color 120ms, color 120ms; }
 button:focus-visible, [role=button]:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
 input:focus-visible { box-shadow: 0 0 0 2px rgba(148, 165, 198, .15); }
+/* The dialog takes the focus when it opens; only its controls show a ring. */
+.modal:focus { outline: none; }
 ::selection { background: #605d56; color: #fff; }
 ::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-thumb { background: #4b4843; border-radius: 4px; }

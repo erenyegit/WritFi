@@ -231,11 +231,13 @@ async function ask(kind: Prompt["kind"], label: string) {
 /**
  * A transaction from the main wallet, for `from`: refused once the wallet is on
  * another account, also when the switch came while the wallet was asking.
+ * `onSent` runs once the wallet has signed and sent it, before it is confirmed.
  */
 export async function mainWrite(
   label: string,
   req: { address: Address; abi: Abi | readonly unknown[]; functionName: string; args?: readonly unknown[] },
   from: Address,
+  onSent?: () => Promise<unknown>,
 ) {
   if (!client || !state.address) throw new Error("connect a wallet first");
   expectAccount(from);
@@ -243,6 +245,7 @@ export async function mainWrite(
   await ask("Transaction", label);
   expectAccount(from);
   const hash = await c.writeContract({ ...(req as any), account: c.account ?? from, chain });
+  await onSent?.();
   const receipt = await publicClient.waitForTransactionReceipt({ hash });
   if (receipt.status !== "success") throw new Error(`${label}: transaction reverted`);
   return receipt;

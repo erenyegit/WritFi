@@ -66,13 +66,20 @@ async function rpc(method: string, params: unknown = {}) {
   return (await r.json()) as any;
 }
 
+/** A fill, or a relayed request, without a verdict for longer than this blocks everything behind it. */
+const STUCK_AFTER_S = 300;
+/** A series settles within seconds of its expiry; its fallback tick is 5 minutes after it. */
+const UNFINALIZED_AFTER_S = 600;
+/** Settling the holders of a finalized series: minutes at most. */
+const SETTLING_AFTER_S = 1_800;
+
 // ----------------------------------------------------------------- matcher
 
 let status: any = null;
 try {
   const r = await fetch(`${matcherUrl}/health`, { signal: AbortSignal.timeout(8_000) });
   status = await r.json();
-  if (r.status !== 200 || !status.ok) report("health", "FAIL", `HTTP ${r.status}`);
+  if (r.status !== 200 || !status.ok) report("health", "FAIL", `HTTP ${r.status}${status.down?.length ? ` · down: ${status.down.join(", ")}` : ""}`);
   else if (status.local) report("health", "FAIL", "the matcher runs against a local chain (local: true)");
   else report("health", "PASS", `${origin(matcherUrl)} · clearing ${status.clearing} · filler ${status.filler}`);
 } catch (err) {
@@ -93,14 +100,32 @@ if (status) {
       (status.feed_error ? ` · last error: ${String(status.feed_error).split("\n")[0].slice(0, 160)}` : ""),
   );
   const stuck = Object.keys(status.stuck ?? {});
+  // One transaction at a time: an old fill holds up every later one, also when the
+  // node keeps answering that it knows its transaction and nothing is "stuck".
+  const oldest = Number(status.oldest_fill_age_s ?? 0);
   report(
     "submitter",
-    status.recovering || stuck.length ? "FAIL" : status.queue > 5 ? "WARN" : "PASS",
-    `queue ${status.queue} · in flight ${status.in_flight ?? 0} · recovering ${status.recovering} · stuck ${stuck.length ? stuck.join(", ") : "none"}`,
+    status.recovering || stuck.length || oldest > STUCK_AFTER_S ? "FAIL" : status.queue > 5 ? "WARN" : "PASS",
+    `queue ${status.queue} · in flight ${status.in_flight ?? 0} · recovering ${status.recovering} · stuck ${stuck.length ? stuck.join(", ") : "none"}` +
+      (oldest > 0 ? ` · oldest fill without a result ${oldest} s (fail above ${STUCK_AFTER_S})` : ""),
   );
   const k = status.keeper;
   if (!k) report("keeper", "FAIL", "no keeper (KEEPER_PRIVATE_KEY and PROOF_SOURCE=hermes)");
-  else report("keeper", k.proof_source !== "hermes" ? "FAIL" : k.last_error ? "WARN" : "PASS", `${k.address} · proofs from ${k.proof_source}${k.last_error ? ` · last error: ${String(k.last_error).split("\n")[0].slice(0, 160)}` : ""}`);
+  else {
+    const over = (ages: Record<string, number> | undefined, limit: number) => Object.entries(ages ?? {}).filter(([, s]) => Number(s) > limit);
+    const unfinalized = over(k.unfinalized, UNFINALIZED_AFTER_S);
+    const settling = over(k.settling_age_s, SETTLING_AFTER_S);
+    const notes = [
+      ...unfinalized.map(([id, s]) => `series ${id} not finalized ${s} s after its expiry (fail above ${UNFINALIZED_AFTER_S})`),
+      ...settling.map(([id, s]) => `series ${id} still settling its holders after ${s} s`),
+      k.last_error ? `last error: ${String(k.last_error).split("\n")[0].slice(0, 160)}` : null,
+    ].filter(Boolean);
+    report(
+      "keeper",
+      k.proof_source !== "hermes" || unfinalized.length ? "FAIL" : settling.length || k.last_error ? "WARN" : "PASS",
+      `${k.address} · proofs from ${k.proof_source}${notes.length ? ` · ${notes.join(" · ")}` : ""}`,
+    );
+  }
 }
 
 // Series, marks and the book.
@@ -125,7 +150,10 @@ try {
     if (team(book?.bids) && team(book?.asks)) labelled++;
     if ([...(book?.bids ?? []), ...(book?.asks ?? [])].some((l: any) => typeof l.team_lots !== "number")) unknown = true;
   }
-  if (!open.length) report("series", "FAIL", "no open series before its cut-off");
+  // The matcher's own list says so too, whatever its keeper reports (or an older one does not).
+  const late = all.filter((i) => i.state === "open" && now() > i.expiry + UNFINALIZED_AFTER_S);
+  if (late.length) report("series", "FAIL", `expired and not finalized: ${late.slice(0, 4).map((i) => `${i.instrument_name} (${now() - i.expiry} s)`).join("; ")}${late.length > 4 ? ` and ${late.length - 4} more` : ""}`);
+  else if (!open.length) report("series", "FAIL", "no open series before its cut-off");
   else report("series", bad.length === open.length ? "FAIL" : bad.length ? "WARN" : "PASS", `${open.length} open · ${open.length - bad.length} with a valid Pyth/Deribit mark${bad.length ? ` · not valid: ${bad.slice(0, 4).join("; ")}` : ""}`);
   if (open.length) {
     const state = !quoted ? "FAIL" : !labelled ? "WARN" : "PASS";
@@ -175,7 +203,6 @@ try {
 // queues moving: recovering or a last error warns, a request in flight on one
 // key for more than STUCK_AFTER_S fails.
 const relayer = status?.relayer;
-const STUCK_AFTER_S = 300;
 if (status && !relayer?.enabled) report("relayer gas", "FAIL", "relayer disabled (RELAYER_JOIN_PRIVATE_KEY and RELAYER_REVOKE_PRIVATE_KEY): zero-ETH join and sponsored revoke are off");
 
 if (status) {
