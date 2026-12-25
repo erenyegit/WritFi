@@ -74,6 +74,30 @@ Keeper settlements after the episode:
   endpoint's reason: `RPC Request failed. (over rate limit)` instead of
   `RPC Request failed.`, with any URL left out.
 
+The fix shipped in [PR #27](https://github.com/erenyegit/WritFi/pull/27).
+
+## Checked after the deploy
+
+The same day, two short test positions were left to the keeper; neither was
+settled by hand.
+
+| Position | Fixing | Settled by the keeper | Pyth price | Result |
+|---|---|---|---|---|
+| #955, call, 0.001 BTC at $51,900 | 15:00 UTC | [15:02:07](https://sepolia-explorer.giwa.io/tx/0xb7bbb323a56832dc0670c2f7da753902849c45fc30cd927393f6a2e8092ac8b9) (block 43051411), 2.1 min after | $51,412.94 | below the strike: not assigned, the BTC returned |
+| #980, put, 0.001 BTC at $51,000 | 16:45 UTC | [16:46:08](https://sepolia-explorer.giwa.io/tx/0x99b97c58361b204caf544aa9256b8a7d16552c6ef3e00cf8857693afaf83c7ff) (block 43057652), 1.1 min after | $50,575.42 | below the strike: assigned, 51 USDC bought 0.001 BTC |
+
+Both transactions were sent by the keeper (`0xFCCF…A788`) at Pyth's price, not
+the owner's fallback price, and `/api/health` showed the keeper's run with no
+error. The put check waited until the maker's free BTC was above the
+`BETA_FLOOR_BTC` floor again: before that, every put quote was refused for
+capacity.
+
+These checks show the deployed keeper's normal path. They do not show the
+switch to the fallback endpoint: the keeper does not record which endpoint
+answered, and nothing points to the primary refusing at those times. That
+switch, and the new error text in a live alert, have so far been seen only in
+local tests and a local production build.
+
 ## Not known
 
 - Whether GIWA's standard endpoint was rate-limited that morning too. If both
