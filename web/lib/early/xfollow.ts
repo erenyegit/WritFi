@@ -39,8 +39,12 @@ const MAX_BACKFILL_PAGES = 12;
 const RATE_WINDOW_SECONDS = 15 * 60;
 
 const syncGapSeconds = () => Math.min(3600, Math.max(1, Number(process.env.X_SYNC_GAP_SECONDS) || 60));
-/** Followers read per UTC day; at owned-read prices 5,000 is $5. */
-const dailyReadLimit = () => Math.max(0, Number(process.env.X_DAILY_READ_LIMIT) || 5000);
+/** Followers read per UTC day; at owned-read prices 5,000 is $5. 0 is none, the way to stop the spending. */
+const dailyReadLimit = () => {
+  const raw = process.env.X_DAILY_READ_LIMIT?.trim();
+  const limit = raw ? Number(raw) : NaN;
+  return Number.isFinite(limit) ? Math.max(0, limit) : 5000;
+};
 
 /** The follow step opens once the site can read @Writ_Fi's followers. */
 export const followCheckReady = () => ownerReady();
@@ -91,6 +95,8 @@ type SyncOutcome = "done" | "recent" | "held" | "capped";
 
 /** Reads the newest followers into the database, unless another check did a moment ago. */
 async function sync(db: Db): Promise<SyncOutcome> {
+  // Before the claim: a first sync reads our own account id, ahead of the limit's checks below.
+  if (dailyReadLimit() === 0) return "capped";
   const gap = syncGapSeconds();
   const today = new Date().toISOString().slice(0, 10);
   // Claim the next sync: one at a time across every instance, one per gap.

@@ -9,6 +9,29 @@
  * No imports on purpose: the tests run this file directly.
  */
 
+/**
+ * A quote's deadline on this device's clock. The deadline is the server's time,
+ * and a device clock can be off by minutes: compared as it is, a clock 17
+ * seconds fast asks for a new quote every second, and a slow one keeps showing
+ * a quote that has run out. So the time left comes from the server (its `now`,
+ * sent with the quote) and counts from the arrival. Without it, an older
+ * server, the deadline is taken as it is.
+ */
+export const localDeadline = (deadline: number, serverNow: number | undefined, arrivedAt: number) =>
+  serverNow !== undefined && Number.isFinite(serverNow) ? arrivedAt + (deadline - serverNow) : deadline;
+
+/** How far this device's clock is ahead of the server's, in seconds; `last` when the server did not say. */
+export const aheadOf = (serverNow: number | undefined, arrivedAt: number, last: number) =>
+  serverNow !== undefined && Number.isFinite(serverNow) ? arrivedAt - serverNow : last;
+
+/**
+ * The same for the time a wallet's room frees up: `ahead` is how far this
+ * device's clock is ahead of the server's (aheadOf). On a clock that is ahead,
+ * the raw time is past already and the ticket would forget the refusal at once.
+ */
+export const withLocalFreesAt = <T extends { freesAt?: number }>(room: T, ahead: number): T =>
+  room.freesAt === undefined ? room : { ...room, freesAt: room.freesAt + ahead };
+
 /** Share of a quote's life that must remain when the writer signs. */
 export const SIGN_SHARE = 0.75;
 /** Never less than this many seconds left. */

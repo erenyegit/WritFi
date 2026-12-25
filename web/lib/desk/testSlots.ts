@@ -1,7 +1,7 @@
 /**
  * The public's short test expiries fall on shared slots, one every
  * PUBLIC_TEST_SLOT_SEC (the quarter hours, UTC), so the keeper settles each
- * slot's positions together, one Pyth update and one settleMany per 40
+ * slot's positions together, one Pyth update and one settleMany per 100
  * positions, instead of one expiry a minute. The server holds the rule
  * (quote.ts): a short test asked for any other time is refused, whatever minute
  * the page or the API sends. The team's tests are not on slots.

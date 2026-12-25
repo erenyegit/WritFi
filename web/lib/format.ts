@@ -21,32 +21,33 @@ export const fmtUsd0 = (v: number) => fmtUsd(v, 0);
 export const fmtUsdcAmount = (v: bigint) =>
   (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** USDC (1e6) cut, not rounded, to `max` decimals: an amount to be paid never reads higher than it is. */
+const cutUsdc = (v: bigint, min: number, max: number) => {
+  const step = 10n ** BigInt(6 - max);
+  return (Number((v / step) * step) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: min, maximumFractionDigits: max });
+};
+
 /**
  * A premium in USDC (1e6): two decimals, or up to four below 0.10 USDC, so a
- * short test position's premium (0.0054) does not round up to "0.01".
+ * short test position's premium (0.0054) does not read as "0.00", and six for
+ * the few that four would still show as nothing.
  */
-export const fmtPremium = (v: bigint) =>
-  (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: v < 100_000n ? 4 : 2 });
+export const fmtPremium = (v: bigint) => cutUsdc(v, 2, v >= 100_000n ? 2 : v >= 100n ? 4 : 6);
 
 /**
  * Two premiums (USDC 1e6) written so they can be told apart: as fmtPremium
  * writes them, the way the rest of the ticket shows them, or with more decimals
  * (up to six) when that would show two different amounts the same. With two
- * decimals 0.0135 and 0.0054 both read "0.01".
+ * decimals 0.0135 and 0.0154 both read "0.01".
  */
 export function fmtUsdcPair(a: bigint, b: bigint): [string, string] {
   const pair: [string, string] = [fmtPremium(a), fmtPremium(b)];
   for (let digits = 3; pair[0] === pair[1] && a !== b && digits <= 6; digits++) {
-    const f = (v: bigint) =>
-      (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
-    pair[0] = f(a);
-    pair[1] = f(b);
+    pair[0] = cutUsdc(a, digits, digits);
+    pair[1] = cutUsdc(b, digits, digits);
   }
   return pair;
 }
-
-/** USDC scaled 1e6 -> "$1,234.56". */
-export const fmtUsdc = (v: bigint) => fmtUsd(Number(v) / 1e6);
 
 /** Price scaled 1e8 -> "$65,000" (or with cents when it has them). */
 export const fmtPrice8 = (v: bigint, digits?: number) => {
@@ -117,10 +118,11 @@ export function fmtRelative(ts: number, now: number) {
   return d >= 0 ? `in ${body}` : `${body} ago`;
 }
 
-/** Tenor in days, one decimal under a week: "1.3d", "6d". */
-export const fmtTenor = (ts: number, now: number) => {
-  const days = (ts - now) / 86_400;
-  return days < 7 ? `${days.toFixed(1)}d` : `${Math.round(days)}d`;
-};
+/**
+ * How long ago something was read: "just now" / "3m ago". A price fetched this
+ * second can carry a time slightly ahead of this device's clock, and that is
+ * not "in 1m".
+ */
+export const fmtAge = (ts: number, now: number) => (now - ts < 60 ? "just now" : fmtRelative(ts, now));
 
 export const shortAddr = (a: string) => `${a.slice(0, 6)}…${a.slice(-4)}`;

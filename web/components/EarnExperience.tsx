@@ -7,7 +7,7 @@ import { RateBoard, type Side } from "./RateBoard";
 import { TestPosition } from "./TestPosition";
 import { Ticket } from "./Ticket";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
-import { fmtBtc, fmtRelative, fmtUsd } from "@/lib/format";
+import { fmtAge, fmtBtc, fmtUsd } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { useInviteRef } from "@/lib/early/client";
 import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
@@ -84,7 +84,7 @@ export function EarnExperience() {
   return <div className="earn-experience">
     <header className="earn-intro">
       <div><div className="eyebrow">Writ Earn</div><h1 className="display">Your price. Your next move.</h1><p>Commit test cash to buy BTC lower, or test BTC to sell higher. Receive a premium upfront.</p></div>
-      <div className="earn-spot"><span className="label">BTC / USD</span><strong className="num">{market ? fmtUsd(market.spot.usd) : "—"}</strong><span>{market ? `${market.spot.source === "pyth" ? "Pyth" : market.spot.source} · ${fmtRelative(Math.floor(market.spot.at / 1000), now)}` : "Loading market…"}</span></div>
+      <div className="earn-spot"><span className="label">BTC / USD</span><strong className="num">{market ? fmtUsd(market.spot.usd) : "—"}</strong><span>{market ? `${market.spot.source === "pyth" ? "Pyth" : market.spot.source} · ${fmtAge(Math.floor(market.spot.at / 1000), now)}` : "Loading market…"}</span></div>
     </header>
     <div className="earn-directions" aria-label="Choose your direction">
       <button aria-pressed={side === "put"} onClick={() => switchSide("put")}><span className="earn-direction-title">Buy BTC lower</span><span>Lock test USDC · cash-secured put</span><b aria-hidden="true">{side === "put" ? "Selected" : "Select"}</b></button>

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
+import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { clearXAuth, publicOrigin, readXAuth, sessionAddress } from "@/lib/early/session";
 import {
   confirmAnnouncement,
@@ -9,6 +10,7 @@ import {
   confirmSettledLike,
   linkX,
   XLinkError,
+  XSwitched,
 } from "@/lib/early/store";
 import { profileFromCode, redirectUri } from "@/lib/early/xoauth";
 
@@ -31,6 +33,8 @@ export async function GET(req: NextRequest) {
     clearXAuth(res);
     return res;
   };
+  // A code X refuses costs the wallet none of its daily checks, so only this stops a loop of them.
+  if (!allow(clientKey(req, "early-x-callback"), 60)) return finish("busy");
   const params = req.nextUrl.searchParams;
   const pending = readXAuth(req);
   // No matching start in this browser. Without a wallet session either, X came
@@ -67,6 +71,8 @@ export async function GET(req: NextRequest) {
     return finish(referral === "too_new" ? "young" : "connected");
   } catch (err) {
     if (err instanceof XLinkError) return finish(err.reason);
+    // The like read was the X account's before the switch, not the one linked now.
+    if (err instanceof XSwitched) return finish("likeother");
     console.error("[early] Sign in with X failed:", err instanceof Error ? err.message : err);
     return finish("failed");
   }

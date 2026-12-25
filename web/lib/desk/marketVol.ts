@@ -31,10 +31,17 @@ export interface VolSurface {
   source: "deribit" | "model";
   /** Annualized implied vol for a strike at an expiry. */
   iv(expiry: number, strike: number, spot: number, now: number): number;
+  /** Where that vol comes from: the model fills the expiries Deribit cannot, such as one before its first. */
+  sourceAt(expiry: number, strike: number, now: number): "deribit" | "model";
 }
 
 let cache: { at: number; smiles: Smile[] } | null = null;
 let lastError: string | null = null;
+/** The fetch under way, shared by everyone who asks meanwhile. */
+let loading: Promise<Smile[]> | null = null;
+/** After a failure the model answers for this long before Deribit is asked again: each try can take TIMEOUT_MS. */
+const RETRY_MS = 10_000;
+let failedAt = 0;
 
 /** "2OCT26" -> Fri 2 Oct 2026 08:00 UTC. */
 function parseExpiry(code: string): number | null {
@@ -45,6 +52,19 @@ function parseExpiry(code: string): number | null {
 
 async function loadSmiles(): Promise<Smile[]> {
   if (cache && Date.now() - cache.at < TTL_MS) return cache.smiles;
+  if (!loading && Date.now() - failedAt < RETRY_MS) throw new Error(lastError ?? "deribit is not answering");
+  loading ??= fetchSmiles()
+    .catch((err: unknown) => {
+      failedAt = Date.now();
+      throw err;
+    })
+    .finally(() => {
+      loading = null;
+    });
+  return loading;
+}
+
+async function fetchSmiles(): Promise<Smile[]> {
   const res = await fetch(`${BASE}/api/v2/public/get_book_summary_by_currency?currency=BTC&kind=option`, {
     cache: "no-store",
     signal: AbortSignal.timeout(TIMEOUT_MS),
@@ -107,6 +127,7 @@ function marketIv(smiles: Smile[], expiry: number, strike: number, now: number):
 const modelSurface: VolSurface = {
   source: "model",
   iv: (expiry, strike, spot, now) => impliedVol(spot, strike, Math.max(expiry - now, 1) / YEAR_SEC),
+  sourceAt: () => "model",
 };
 
 /** Deribit's surface when reachable, the model otherwise. Never throws. */
@@ -118,6 +139,7 @@ export async function getVolSurface(): Promise<VolSurface> {
       source: "deribit",
       iv: (expiry, strike, spot, now) =>
         marketIv(smiles, expiry, strike, now) ?? modelSurface.iv(expiry, strike, spot, now),
+      sourceAt: (expiry, strike, now) => (marketIv(smiles, expiry, strike, now) === null ? "model" : "deribit"),
     };
   } catch (err) {
     lastError = err instanceof Error ? err.message : String(err);

@@ -30,6 +30,34 @@ export function portfolioView(s: {
   return { kind: "list", stale: s.idsFailed || s.rowsFailed };
 }
 
+/** PositionState.Settled on the contract: a position in it never changes again. */
+const SETTLED = 2;
+
+type Known<P> = ReadonlyMap<bigint, P>;
+
+/** The ids whose details have to be read: all but those already seen settled. */
+export const idsToRead = (ids: readonly bigint[], known: Known<{ state: number }>) =>
+  ids.filter((id) => known.get(id)?.state !== SETTLED);
+
+/**
+ * The rows to show, newest first, from every detail read so far. A position
+ * whose latest read failed keeps its previous one; `missing` counts those never
+ * read, which would otherwise be left out of the list and the totals unsaid.
+ */
+export function rowsFrom<P>(ids: readonly bigint[], known: Known<P>) {
+  const rows: { id: bigint; pos: P }[] = [];
+  for (let i = ids.length - 1; i >= 0; i--) {
+    const pos = known.get(ids[i]);
+    if (pos !== undefined) rows.push({ id: ids[i], pos });
+  }
+  return { rows, missing: ids.length - rows.length };
+}
+
+export const missingText = (n: number) =>
+  `We could not read ${n} of these positions from GIWA just now, so the list and the totals leave ${
+    n === 1 ? "it" : "them"
+  } out. Trying again every 15 seconds.`;
+
 export const PORTFOLIO_TEXT = {
   reading: "Reading positions…",
   ids_failed: "We could not read your positions from GIWA just now. Trying again every 15 seconds.",

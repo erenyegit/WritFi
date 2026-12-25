@@ -40,6 +40,7 @@ const PER_WRITER = 10;
 const OPEN_EVERY = 3; // every third position is open, the rest settled
 const MAKER_FREE = { usdc: 70_000_000_000n, btc: 150_000_000n };
 const USED = new Set(); // slot nonces the fake says are used
+const asked = []; // position ids asked for
 const count = { block: 0, call: 0 };
 let mode = "answer";
 
@@ -58,6 +59,7 @@ function inner(data) {
     case "usedNonces":
       return r(USED.has(args[1]));
     case "getPosition":
+      asked.push(args[0]);
       return r({
         writer: "0x" + "1".repeat(40),
         maker: "0x" + "5".repeat(40),
@@ -124,7 +126,7 @@ process.env.RPC_FALLBACK_URL = "none";
 process.env.BETA_FLOOR_USDC = "250";
 process.env.EARN_WALLET_CAP_USDC = "1000000";
 const { readBook } = await import("../lib/desk/book.ts");
-const { HEAD_MS, LimitsUnavailable, viewFor } = await import("../lib/desk/view.ts");
+const { forgetView, HEAD_MS, LimitsUnavailable, viewFor } = await import("../lib/desk/view.ts");
 const { _resetHolds, admit, noncesOf } = await import("../lib/desk/admission.ts");
 const { holdLimits } = await import("../lib/desk/access.ts");
 
@@ -176,15 +178,26 @@ test("a writer with held quotes: their used nonces come back in the same multica
   const limits = holdLimits("public");
   const v = { at: T, makerUsdcFree: MAKER_FREE.usdc, makerBtcFree: MAKER_FREE.btc, writerOpen: 0, writerOpenNotional: 0n, used: new Set() };
   const ask = (ticket) => ({ writer: w, maker: "0x" + "5".repeat(40), ticket, btc: 100_000n, usdc: 1_000_000n, deadline: T + 30, notional: 50_000_000n, isPut: true });
-  for (const t of ["a", "b", "c"]) admit(ask(t), v, limits, T * 1000, () => ++n);
+  for (const t of ["a", "b"]) admit(ask(t), v, limits, T * 1000, () => ++n);
   const slots = noncesOf(w);
-  assert.equal(slots.length, 3);
+  assert.equal(slots.length, 2);
   USED.add(slots[1].nonce);
   await nextHead();
   let view;
   assert.deepEqual(await counted(async () => (view = await viewFor(w))), { block: 1, call: 2 });
   assert.deepEqual([...view.used], [slots[1].nonce]);
   _resetHolds();
+});
+
+test("a settled position is read once; the ones still open every time", async () => {
+  await nextHead();
+  const w = writer(500);
+  const first = await viewFor(w);
+  forgetView(w);
+  asked.length = 0;
+  const again = await viewFor(w);
+  assert.deepEqual([again.writerOpen, again.writerOpenNotional], [first.writerOpen, first.writerOpenNotional]);
+  assert.equal(asked.length, first.writerOpen);
 });
 
 test("a refusing endpoint: the gate's error keeps what it said, without the URL", async () => {

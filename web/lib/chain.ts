@@ -15,6 +15,8 @@ const rpc = process.env.NEXT_PUBLIC_RPC_URL || "https://sepolia-rpc-flashblocks.
 export const giwaSepolia = defineChain({
   id: 91342,
   name: "GIWA Sepolia",
+  // A block a second. Without it viem assumes 12 s and looks for a receipt only every 4 s.
+  blockTime: 1_000,
   nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 },
   rpcUrls: {
     default: { http: [rpc] },

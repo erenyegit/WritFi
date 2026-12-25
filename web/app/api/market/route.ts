@@ -1,7 +1,10 @@
 import { NextResponse } from "next/server";
 
 import { upcomingExpiries } from "@/lib/expiry";
+import { holdLimits } from "@/lib/desk/access";
+import { heldNeed, heldNotional } from "@/lib/desk/admission";
 import { readBook } from "@/lib/desk/book";
+import { deskConfig } from "@/lib/desk/config";
 import { getSpot } from "@/lib/desk/price";
 import { getVolSurface } from "@/lib/desk/marketVol";
 import { priceOption, strikeLadder, YEAR_SEC } from "@/lib/desk/pricing";
@@ -38,6 +41,13 @@ export async function GET() {
 
     const maker = book?.maker;
     const limits = book?.limits;
+    // What a quote would really be refused beyond (admission.ts): the floors, the
+    // put reserve and the quotes held right now are not on offer.
+    const hold = holdLimits("public");
+    const held = heldNeed(deskConfig.makerAddress, Date.now(), book?.blockTime);
+    const btcRoom = (maker?.btcFree ?? 0n) - hold.floorBtc - held.btc;
+    const usdcRoom = (maker?.usdcFree ?? 0n) - hold.floorUsdc - held.usdc;
+    const units = (v: bigint, d: number) => Number(v > 0n ? v : 0n) / 10 ** d;
     return NextResponse.json(
       {
         spot: { usd: spot.usd, source: spot.source, at: spot.at },
@@ -51,8 +61,10 @@ export async function GET() {
         maker: maker
           ? {
               active: maker.active,
-              putCapacityBtc: Number(maker.btcFree) / 1e8,
-              callCapacityUsdc: Number(maker.usdcFree) / 1e6,
+              putCapacityBtc: units(btcRoom, 8),
+              callCapacityUsdc: units(usdcRoom - hold.putReserveUsdc, 6),
+              // A put's premium is paid from USDC too, which only the floor limits.
+              putPremiumUsdc: units(usdcRoom, 6),
               maxPremiumPerBtc: Number(maker.maxPremiumPerBtc) / 1e6,
             }
           : null,
@@ -61,7 +73,7 @@ export async function GET() {
               paused: limits.paused,
               minNotionalUsdc: Number(limits.minPositionNotional) / 1e6,
               maxNotionalUsdc: Number(limits.maxPositionNotional) / 1e6,
-              openNotionalUsdc: Number(limits.totalOpenNotional) / 1e6,
+              openNotionalUsdc: Number(limits.totalOpenNotional + heldNotional(Date.now(), book?.blockTime)) / 1e6,
               maxTotalNotionalUsdc: Number(limits.maxTotalNotional) / 1e6,
               lotBtc: 0.0001,
             }

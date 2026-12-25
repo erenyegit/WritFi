@@ -17,9 +17,10 @@ import {
   entryOf,
   setContest,
 } from "./contest";
-import { getDb, type Query } from "./db";
+import { getDb, type Db, type Query } from "./db";
 import { EarlyError } from "./errors";
 import { postIdFromSetting } from "./postLink";
+import { heldFilter } from "./wpHold";
 import {
   audienceTier,
   CODE_ALPHABET,
@@ -163,6 +164,29 @@ const outcomeOf = async <T>(q: Query, address: string, quest: QuestId, done: T, 
   const paid = await q(`select 1 from early_quests where address = $1 and quest = $2 and points > 0`, [address, quest]);
   return stepOutcome(paid.length > 0, (await wpState(q, address)).blocked, done, plain);
 };
+
+/** The wallet's X account changed while X was being asked about the one before. */
+export class XSwitched extends EarlyError {
+  constructor() {
+    super("Your linked X account changed while we were checking. Check again.", 409);
+  }
+}
+
+/**
+ * Credits a step that X confirmed for the account `xId`. X takes a while to
+ * answer, and until a step is credited the wallet can switch to another X
+ * account: credited then, the account checked would be free to earn the step
+ * for a second wallet. So the link is read again before the credit commits, and
+ * a wallet that has switched keeps none of it, whatever else the transaction
+ * wrote. Last, with the row locked: a switch still to come waits, then finds
+ * the step credited. Not `for update`, which another step's credit for the same
+ * wallet, holding the row's key by its foreign key, would deadlock with.
+ */
+async function awardX(q: Query, address: string, xId: string, quest: QuestId, detail: string | null) {
+  await award(q, address, quest, detail);
+  const [now] = await q<{ x_id: string | null }>(`select x_id from early_users where address = $1 for no key update`, [address]);
+  if (now?.x_id !== xId) throw new XSwitched();
+}
 
 async function xStepCredited(q: Query, address: string) {
   for (const quest of X_STEPS) if (await credited(q, address, quest)) return true;
@@ -419,6 +443,7 @@ async function confirmPost(address: string, url: string) {
     [address],
   );
   if (!me.x_id) throw new EarlyError("Connect your X account first, then post from it.", 409);
+  const xId = me.x_id;
   if ((await db.query(`select 1 from early_users where x_post_id = $1 and address <> $2`, [id, address])).length) {
     throw new EarlyError("That post is already linked to another wallet.", 409);
   }
@@ -457,7 +482,7 @@ async function confirmPost(address: string, url: string) {
     await db.tx(async (q) => {
       await lockWpState(q, address);
       await q(`update early_users set x_post_id = $2 where address = $1`, [address, id]);
-      await award(q, address, "post_x", `https://x.com/i/status/${id}`);
+      await awardX(q, address, xId, "post_x", `https://x.com/i/status/${id}`);
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw new EarlyError("That post is already linked to another wallet.", 409);
@@ -469,19 +494,29 @@ async function confirmPost(address: string, url: string) {
  * Credits the follow step to everyone whose linked X account now shows up in
  * the follower copy. Someone who checked while X could not be read (busy, or
  * reads paused for the day) is settled as soon as a later read, anyone's,
- * finds the follow, without having to press check again.
+ * finds the follow, without having to press check again. Held wallets are left
+ * out before the limit: they are never credited, so they would be due every
+ * time, and enough of them would leave no room for anyone else.
  */
 async function creditFoundFollowers() {
   if (!followQuestOpen()) return;
   try {
     const db = await getDb();
-    const due = await db.query<{ address: string; x_handle: string | null }>(
-      `select u.address, u.x_handle from early_users u
-         join early_x_followers f on f.x_id = u.x_id
-        where not exists (select 1 from early_quests q where q.address = u.address and q.quest = 'follow_x')
-        limit 200`,
+    const due = await db.query<{ address: string; x_id: string; x_handle: string | null }>(
+      `with due as materialized (
+         select u.address, u.x_id, u.x_handle from early_users u
+           join early_x_followers f on f.x_id = u.x_id
+          where not exists (select 1 from early_quests q where q.address = u.address and q.quest = 'follow_x'))
+       select address, x_id, x_handle from due where ${await heldFilter(db.query, "address")} limit 200`,
     );
-    for (const u of due) await db.tx((q) => award(q, u.address, "follow_x", `@${u.x_handle ?? ""}`));
+    for (const u of due) {
+      await db
+        .tx((q) => awardX(q, u.address, u.x_id, "follow_x", `@${u.x_handle ?? ""}`))
+        .catch((err) => {
+          // One wallet that switched accounts meanwhile is not the others' problem.
+          if (!(err instanceof XSwitched)) throw err;
+        });
+    }
   } catch (err) {
     console.error("[early] crediting found followers failed:", err instanceof Error ? err.message : err);
   }
@@ -502,6 +537,7 @@ async function confirmRepost(address: string) {
   if (!me.x_id || !me.x_handle) {
     throw new EarlyError("Connect your X account first, so we know which account to check.", 409);
   }
+  const xId = me.x_id;
 
   await spendXCheck(db.query, address);
   let found;
@@ -518,7 +554,7 @@ async function confirmRepost(address: string) {
       422,
     );
   }
-  await db.tx((q) => award(q, address, "repost_x", `@${me.x_handle}`));
+  await db.tx((q) => awardX(q, address, xId, "repost_x", `@${me.x_handle}`));
 }
 
 /** How a like check came out; the page shows it from ?x=. */
@@ -578,10 +614,11 @@ export async function confirmLike(
     [address],
   );
   if (!me?.x_id) return "likenox";
+  const xId = me.x_id;
 
-  const read = await checkLike(db.query, address, me.x_id, X_POST_ID, code, verifier, redirect);
+  const read = await checkLike(db.query, address, xId, X_POST_ID, code, verifier, redirect);
   if (read !== "yes") return LIKE_OUTCOMES[read];
-  await db.tx((q) => award(q, address, "like_x", `@${me.x_handle ?? ""}`));
+  await db.tx((q) => awardX(q, address, xId, "like_x", `@${me.x_handle ?? ""}`));
   return outcomeOf(db.query, address, "like_x", "liked", "likeseen");
 }
 
@@ -662,10 +699,11 @@ export async function confirmArticle(
   if (!me?.x_id) return "articlenox";
   if (!me.article_opened_at) return "articleopen";
   if (!articleAnswerRight(answer)) return "articlewrong";
+  const xId = me.x_id;
 
-  const read = await checkLike(db.query, address, me.x_id, ARTICLE_POST_ID, code, verifier, redirect);
+  const read = await checkLike(db.query, address, xId, ARTICLE_POST_ID, code, verifier, redirect);
   if (read !== "yes") return ARTICLE_OUTCOMES[read];
-  await db.tx((q) => award(q, address, "read_options_rewritten", `@${me.x_handle ?? ""}`));
+  await db.tx((q) => awardX(q, address, xId, "read_options_rewritten", `@${me.x_handle ?? ""}`));
   return outcomeOf(db.query, address, "read_options_rewritten", "articledone", "articleseen");
 }
 
@@ -736,8 +774,9 @@ export async function confirmAnnouncement(
     [address],
   );
   if (!me?.x_id || !me.x_handle) return "likenox";
+  const xId = me.x_id;
 
-  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  const read = await checkLike(db.query, address, xId, postId, code, verifier, redirect);
   if (read !== "yes") return ANNOUNCE_LIKE_OUTCOMES[read];
   let reposted: boolean;
   let replied: ReplyFound;
@@ -756,7 +795,7 @@ export async function confirmAnnouncement(
   if (!reposted && replied === "no") return "announcenoboth";
   if (!reposted) return "announcenorepost";
   if (replied === "no") return "announcenoreply";
-  await db.tx((q) => award(q, address, step, `@${me.x_handle}`));
+  await db.tx((q) => awardX(q, address, xId, step, `@${me.x_handle}`));
   return outcomeOf(db.query, address, step, done, plain);
 }
 
@@ -793,10 +832,11 @@ export async function confirmSettledLike(
     [address],
   );
   if (!me?.x_id) return "likenox";
+  const xId = me.x_id;
 
-  const read = await checkLike(db.query, address, me.x_id, postId, code, verifier, redirect);
+  const read = await checkLike(db.query, address, xId, postId, code, verifier, redirect);
   if (read !== "yes") return SETTLED_LIKE_OUTCOMES[read];
-  await db.tx((q) => award(q, address, "december_settlements", `@${me.x_handle ?? ""}`));
+  await db.tx((q) => awardX(q, address, xId, "december_settlements", `@${me.x_handle ?? ""}`));
   return outcomeOf(db.query, address, "december_settlements", "settleddone", "settledseen");
 }
 
@@ -870,7 +910,7 @@ export async function confirmFridayReply(
   const claimed = await db.tx(async (q) => {
     await lockWpState(q, address);
     if (!(await recordReply(q, { address, xId, replyId }))) return false;
-    await award(q, address, REPLY_QUEST, `@${me.x_handle ?? ""} ${replyId}`);
+    await awardX(q, address, xId, REPLY_QUEST, `@${me.x_handle ?? ""} ${replyId}`);
     return true;
   });
   if (claimed) return outcomeOf(db.query, address, REPLY_QUEST, "fridaydone", "fridayseen");
@@ -924,8 +964,9 @@ async function confirmFollow(address: string) {
     [address],
   );
   if (!me.x_id) throw new EarlyError("Connect your X account first, so we know which account to check.", 409);
+  const xId = me.x_id;
   const handle = me.x_handle ?? "";
-  const found = await followsUs(handle, me.x_id);
+  const found = await followsUs(handle, xId);
   await creditFoundFollowers();
   if (found === "busy") throw new EarlyError("We could not check X just now. Try again in a few minutes.", 503);
   if (found === "paused") {
@@ -943,7 +984,7 @@ async function confirmFollow(address: string) {
       422,
     );
   }
-  await db.tx((q) => award(q, address, "follow_x", `@${handle}`));
+  await db.tx((q) => awardX(q, address, xId, "follow_x", `@${handle}`));
 }
 
 /**
@@ -951,14 +992,22 @@ async function confirmFollow(address: string) {
  * the profile snapshot read at sign-in: one X account per wallet and one wallet
  * per X account, by X user id. Until an X step is credited or the account's own
  * referral is decided, the wallet can switch to another X account; after that
- * the link is fixed. Linking decides the referral (Bring the Signal) and checks
- * the follow at once. Returns how the referral went, for the page.
+ * the link is fixed. Linking decides the referral (Bring the Signal) in the same
+ * transaction: linked with the referral undecided, an invited wallet would look
+ * settled to the page, which then offers no way to link again, and the inviter
+ * would never be paid. The follow is checked right after. Returns how the
+ * referral went, for the page.
  */
 export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | "too_new" | null> {
   const address = wallet.toLowerCase();
   const db = await getDb();
+  let referral: "qualified" | "too_new" | null;
   try {
-    await db.tx(async (q) => {
+    referral = await db.tx(async (q) => {
+      // Before the row lock below, for both sides at once: qualifyReferral asks for the
+      // same ones again, and by then this row is locked (wpStop.ts, lock order).
+      const [link] = await q<{ referred_by: string | null }>(`select referred_by from early_users where address = $1`, [address]);
+      await lockWpState(q, address, ...(link?.referred_by ? [link.referred_by] : []));
       const [me] = await q<{ x_id: string | null; locked: boolean }>(
         `select x_id, referral_locked_at is not null as locked from early_users where address = $1 for update`,
         [address],
@@ -973,7 +1022,7 @@ export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | 
                       x_snapshot_at = now() where address = $1`,
           me.locked ? [address, x.username] : [address, x.username, x.followers, x.verified, x.createdAt],
         );
-        return;
+        return qualifyReferral(address, { tx: (fn) => fn(q) });
       }
       if (me.x_id && (me.locked || (await xStepCredited(q, address)))) throw new XLinkError("locked");
       if ((await q(`select 1 from early_users where address <> $1 and x_id = $2`, [address, x.id])).length) {
@@ -984,18 +1033,17 @@ export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | 
                 x_snapshot_at = now() where address = $1`,
         [address, x.id, x.username, x.followers, x.verified, x.createdAt],
       );
+      return qualifyReferral(address, { tx: (fn) => fn(q) });
     });
   } catch (err) {
     if (isUniqueViolation(err)) throw new XLinkError("taken");
     throw err;
   }
 
-  const referral = await qualifyReferral(address);
-
   if (followQuestOpen()) {
     try {
       if ((await followsUs(x.username, x.id)) === "yes") {
-        await db.tx((q) => award(q, address, "follow_x", `@${x.username}`));
+        await db.tx((q) => awardX(q, address, x.id, "follow_x", `@${x.username}`));
       }
       await creditFoundFollowers();
     } catch (err) {
@@ -1018,8 +1066,7 @@ export async function linkX(wallet: string, x: XProfile): Promise<"qualified" | 
  * its check (wpPending.ts), so does this: written as pending, and paid or not
  * with it.
  */
-async function qualifyReferral(address: string): Promise<"qualified" | "too_new" | null> {
-  const db = await getDb();
+async function qualifyReferral(address: string, db: Pick<Db, "tx">): Promise<"qualified" | "too_new" | null> {
   return db.tx(async (q) => {
     // Before any row lock, for both sides at once (wpStop.ts, lock order). referred_by never changes.
     const [link] = await q<{ referred_by: string | null }>(`select referred_by from early_users where address = $1`, [address]);

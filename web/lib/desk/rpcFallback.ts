@@ -156,6 +156,11 @@ export class Nonces {
     if (this.next === undefined || nonce + 1 > this.next) this.next = nonce + 1;
     this.usedAt = nowMs;
   }
+
+  /** The last transaction was dropped: the next nonce is the node's again. */
+  forget() {
+    this.next = undefined;
+  }
 }
 
 /** The node refused a transaction because its nonce is already used. */

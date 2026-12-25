@@ -1,27 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useAccount } from "wagmi";
 
 import { getTestMode, type Market, type TestMode } from "@/lib/api";
 import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import { fmtTimeKst, fmtTimeUtc, fmtUsd0 } from "@/lib/format";
+import { strikePassed, testStrike, type Place } from "@/lib/testOffer";
 
 import type { Side } from "./RateBoard";
 import { Ticket } from "./Ticket";
-
-/** Where a test strike sits: just out of the money, or 1% in it. */
-type Place = "out" | "in";
-
-/**
- * Just out of the money the collateral should come back; 1% in, the position
- * should be assigned. A test fixing is minutes away, so one further out pays
- * nothing and one nearer could end either way.
- */
-function testStrike(side: Side, place: Place, spot: number) {
-  if (place === "out") return side === "put" ? Math.floor(spot / 100) * 100 - 100 : Math.ceil(spot / 100) * 100 + 100;
-  return side === "put" ? Math.ceil((spot * 1.01) / 100) * 100 : Math.floor((spot * 0.99) / 100) * 100;
-}
 
 /**
  * Short positions for a wallet the server lets open them: everyone once the
@@ -38,37 +26,41 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
   const [place, setPlace] = useState<Place>("out");
   const [asking, setAsking] = useState(false);
   const spot = market.spot.usd;
+  const spotNow = useRef(spot);
+  spotNow.current = spot;
 
-  const ask = useCallback(
-    async (signal?: { alive: boolean }) => {
-      setMode(null);
-      setSpotAtOffer(null);
-      if (!address) return;
-      setAsking(true);
-      try {
-        const m = await getTestMode(address);
-        if (signal?.alive !== false) setMode(m);
-      } catch {
-        if (signal?.alive !== false) setMode(null);
-      } finally {
-        if (signal?.alive !== false) setAsking(false);
-      }
-    },
-    [address],
-  );
+  /** The latest request: an answer to an earlier one, another wallet's perhaps, is dropped. */
+  const asked = useRef(0);
 
-  // One offer per wallet: every test position from it shares one fixing.
+  const ask = useCallback(async () => {
+    if (!address) return;
+    const id = ++asked.current;
+    setAsking(true);
+    try {
+      const m = await getTestMode(address);
+      if (id !== asked.current) return;
+      setMode(m);
+      setSpotAtOffer(spotNow.current);
+    } catch {
+      // Keep the offer on screen, if there is one: its button asks again.
+    } finally {
+      if (id === asked.current) setAsking(false);
+    }
+  }, [address]);
+
+  // One offer per wallet: every test position from it shares one fixing. Only
+  // another wallet clears it. A new offer replaces it in place: taking the
+  // section away meanwhile would take away a ticket whose transaction is still
+  // under way, and its result.
   useEffect(() => {
-    const signal = { alive: true };
-    ask(signal);
+    setMode(null);
+    setSpotAtOffer(null);
+    setAsking(false);
+    ask();
     return () => {
-      signal.alive = false;
+      ++asked.current;
     };
   }, [ask]);
-
-  useEffect(() => {
-    if (mode?.enabled) setSpotAtOffer((s) => s ?? spot);
-  }, [mode, spot]);
 
   // Arriving from Early access (/earn#test-positions): the section only exists
   // once the offer is in, after the browser has looked for it, so go there now.
@@ -85,6 +77,8 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
   const minutes = Math.max(0, Math.round((mode.expiry - now) / 60));
   // The quote needs some minutes to the fixing; after that only a new offer helps.
   const stale = !!mode.quoteUntil && now >= mode.quoteUntil;
+  // Spot has reached the strike this offer was set at: the desk refuses it now, whatever the time left.
+  const passed = !inTheMoney && strikePassed(side, strike, spot);
   const outcome = !inTheMoney
     ? side === "put"
       ? "If BTC is above the strike at the fixing, your USDC comes back. Below it, you buy BTC at the strike."
@@ -112,7 +106,7 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
 
         <div className="mt-6 flex flex-wrap gap-1.5">
           {(["put", "call"] as const).map((s) => (
-            <button key={s} className="chip" data-active={side === s} onClick={() => setSide(s)}>
+            <button key={s} className="chip" data-active={side === s} aria-pressed={side === s} onClick={() => setSide(s)}>
               {s === "put" ? "Put · lock USDC" : "Call · lock BTC"}
             </button>
           ))}
@@ -120,7 +114,7 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
         {mode.inTheMoney && (
           <div className="mt-2 flex flex-wrap gap-1.5">
             {(["out", "in"] as const).map((p) => (
-              <button key={p} className="chip" data-active={place === p} onClick={() => setPlace(p)}>
+              <button key={p} className="chip" data-active={place === p} aria-pressed={place === p} onClick={() => setPlace(p)}>
                 {p === "out" ? "Just out of the money" : "1% in the money"}
               </button>
             ))}
@@ -129,17 +123,22 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
         <p className="mt-3 text-[13.5px] leading-relaxed text-ink-500">
           Strike {fmtUsd0(strike)}, spot was {fmtUsd0(spotAtOffer)} when this offer opened. {outcome}
         </p>
-        {stale && (
+        {(stale || passed) && (
           <div className="mt-5 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[13.5px] text-ink-700">
-            <p>This fixing is too close now to open a new position on it.</p>
+            <p>
+              {stale
+                ? "This fixing is too close now to open a new position on it."
+                : `BTC has reached ${fmtUsd0(strike)}, so the desk no longer quotes this strike.`}
+            </p>
             <button className="btn-quiet btn-sm mt-3" onClick={() => ask()} disabled={asking}>
-              {asking ? "Asking…" : "Get a new fixing time"}
+              {asking ? "Asking…" : stale ? "Get a new fixing time" : "Get a new strike"}
             </button>
           </div>
         )}
       </div>
+      {/* No key: the ticket starts over by itself on a new side, strike or fixing, and one that
+          is waiting for its transaction must live to show what came of it. */}
       <Ticket
-        key={`${mode.expiry}-${side}-${inTheMoney ? "in" : "out"}`}
         market={market}
         side={side}
         expiry={mode.expiry}

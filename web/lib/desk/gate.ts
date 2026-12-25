@@ -24,10 +24,12 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 
+import { coreAbi } from "../abi";
 import { sessionAddress } from "../early/session";
 import { AccessRefused, betaLimits, holdLimits, resolveTier, teamCallHeld, walletCapUsdc, type Tier } from "./access";
 import { AdmissionRefused, admit, release, StaleView, walletStanding } from "./admission";
-import { deskConfig } from "./config";
+import { publicClient } from "./client";
+import { deskConfig, envNumber } from "./config";
 import {
   assertListed,
   buildSignedQuote,
@@ -39,8 +41,10 @@ import {
   type QuoteRequest,
   type SignedQuote,
 } from "./quote";
+import { allowDistinct, clientKey } from "./ratelimit";
 import { requestForQuote, type RfqResult } from "./rfq";
-import { LimitsUnavailable, viewFor } from "./view";
+import { errorLine } from "./rpcFallback";
+import { forgetView, LimitsUnavailable, viewFor } from "./view";
 
 export { LimitsUnavailable };
 
@@ -80,7 +84,7 @@ const usdcNumber = (v: bigint) => Number(v) / 1e6;
  * limit) and held in one step (access.ts holdLimits); then signed with the
  * nonce the check picked.
  */
-async function heldQuote(q: QuoteRequest, spot: number, tier: Tier): Promise<HeldQuote> {
+async function heldQuote(q: QuoteRequest, spot: number, tier: Tier, again = true): Promise<HeldQuote> {
   const writer = q.writer.toLowerCase() as `0x${string}`;
   const team = tier === "team";
   const [view, priced] = await Promise.allSettled([viewFor(writer, !team), priceQuote(q, spot, undefined, tier)]);
@@ -98,8 +102,8 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: Tier): Promise<Hel
     );
   }
 
-  const { terms, makerNeed } = priced.value;
-  const limits = holdLimits(tier);
+  const { terms, makerNeed, maxTotalNotional } = priced.value;
+  const limits = { ...holdLimits(tier), maxTotalNotional };
   const admitted = admit(
     {
       writer,
@@ -121,6 +125,13 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: Tier): Promise<Hel
     randomNonce,
   );
   try {
+    if (admitted.shared && (await nonceUsed(terms.maker, admitted.nonce))) {
+      // The other question's quote landed after this read: its nonce would revert.
+      release(admitted.id);
+      forgetView(writer);
+      if (again) return heldQuote(q, spot, tier, false);
+      throw new LimitsUnavailable("the wallet's last quote has just landed and the read does not show it yet");
+    }
     const signed = await signQuote(priced.value, admitted.nonce);
     if (team) return signed;
     const cap = walletCapUsdc();
@@ -130,6 +141,23 @@ async function heldQuote(q: QuoteRequest, spot: number, tier: Tier): Promise<Hel
     throw err;
   }
 }
+
+const nonceUsed = (maker: `0x${string}`, nonce: bigint) =>
+  publicClient
+    .readContract({ abi: coreAbi, address: deskConfig.coreAddress, functionName: "usedNonces", args: [maker, nonce] })
+    .catch((err: unknown) => {
+      throw new LimitsUnavailable(errorLine(err));
+    });
+
+/**
+ * How many different wallets one client may hold public quotes for at a time.
+ * A quote needs no signature, and each one holds up to the wallet cap of the
+ * maker's room until it runs out: a script naming made-up wallets could close
+ * a side to everyone. People behind one address (an office, a mobile carrier)
+ * share the limit, and an open ticket renews its place, so it is set well above
+ * what such a group asks for at once.
+ */
+const writersPerClient = () => envNumber(process.env.QUOTE_WRITERS_PER_IP, 30, 1, 10_000);
 
 /**
  * The answer to a quote request on either route: refused; for the cohort and
@@ -149,6 +177,12 @@ export async function quoteFor(
 ): Promise<SignedQuote | RfqResult> {
   const tier = resolveTier(signedIn(req), q.writer);
   assertListed(q, spot, Math.floor(Date.now() / 1000), tier);
+  if (tier === "public") {
+    const holdMs = Math.max(deskConfig.quoteTtlSec, deskConfig.testQuoteTtlSec) * 1000;
+    if (!allowDistinct(clientKey(req, "writers"), q.writer.toLowerCase(), writersPerClient(), holdMs)) {
+      throw new QuoteError("Too many wallets are asking for quotes from this network right now. Try again in a minute, or from another connection.", 429);
+    }
+  }
   if (tier === "cohort" || tier === "public") {
     const signed = await heldQuote(q, spot, tier);
     return via === "rfq" ? { ...signed, competingBids: 1, makersAsked: 1 } : signed;
@@ -176,7 +210,9 @@ export function quoteFailure(err: unknown, fallback: string) {
           ...(err.walletCap.freesAt !== undefined ? { freesAt: err.walletCap.freesAt } : {}),
         }
       : undefined;
-    return NextResponse.json({ error: err.message, code: err.reason, wallet }, { status: 409, headers: noStore });
+    // `now`: this server's clock, which freesAt is counted by.
+    const now = Math.floor(Date.now() / 1000);
+    return NextResponse.json({ error: err.message, code: err.reason, wallet, now }, { status: 409, headers: noStore });
   }
   if (err instanceof LimitsUnavailable || err instanceof StaleView) {
     console.error("[gate] limits unavailable:", err.message);
@@ -212,13 +248,14 @@ export async function walletRoom(req: NextRequest, writer: `0x${string}`) {
   if (tier === "team") return { capped: false as const };
   const view = await viewFor(w);
   const maxOpen = tier === "cohort" ? betaLimits().maxOpen : undefined;
-  const s = walletStanding(w, view, walletCapUsdc(), Date.now(), maxOpen, deskConfig.makerAddress);
+  const s = walletStanding(w, view, walletCapUsdc(), Date.now(), maxOpen, deskConfig.makerAddress, tier !== "cohort");
   return {
     capped: true as const,
     capUsdc: usdcNumber(s.capUsdc),
     openUsdc: usdcNumber(s.openUsdc),
     heldUsdc: usdcNumber(s.heldUsdc),
     roomUsdc: usdcNumber(s.roomUsdc),
+    now: Math.floor(Date.now() / 1000),
     ...(s.freesAt !== undefined ? { freesAt: s.freesAt } : {}),
   };
 }

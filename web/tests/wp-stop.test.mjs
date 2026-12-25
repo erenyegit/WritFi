@@ -363,3 +363,29 @@ test("crediting and stopping at once: nothing is credited after the stop is in",
     await other.end();
   }
 });
+
+test("signing in with X while a stop waits its turn: neither blocks the other for good", { skip: !process.env.WRIT_TEST_PG && "needs a server: WRIT_TEST_PG" }, async () => {
+  const { default: postgres } = await import("postgres");
+  const other = postgres(process.env.WRIT_TEST_PG, { max: 2, prepare: false });
+  try {
+    const inviter = wallet(), a = wallet();
+    await join(inviter);
+    await join(a, inviter);
+    let stopping, linking;
+    // A credit that has its WP lock and has not reached the wallet's row yet. A stop and then a sign-in arrive meanwhile.
+    await other.begin(async (t) => {
+      const tq = (text, params = []) => t.unsafe(text, params);
+      await stop.lockWpState(tq, a, inviter);
+      stopping = other.begin((t2) => stop.recordStops((text, params = []) => t2.unsafe(text, params), stop.readStops({ stops: [finding(a)] })));
+      await new Promise((r) => setTimeout(r, 300));
+      linking = store.linkX(a, xProfile(a));
+      linking.catch(() => {});
+      await new Promise((r) => setTimeout(r, 300));
+      await tq(`update early_users set points = points + 0 where address = $1`, [a]);
+    });
+    await stopping;
+    assert.equal(await linking, null, "linked after the stop, so its referral pays nothing");
+  } finally {
+    await other.end();
+  }
+});

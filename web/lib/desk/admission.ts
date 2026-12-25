@@ -88,6 +88,8 @@ export interface View {
   writerOpenNotional: bigint;
   /** Which of the writer's slot nonces (see noncesOf) are used. */
   used: ReadonlySet<bigint>;
+  /** The notional of every open position on the contract, USDC (1e6): what its open-interest cap counts. */
+  totalOpenNotional?: bigint;
 }
 
 export interface Limits {
@@ -107,15 +109,32 @@ export interface Limits {
    */
   maxOpen?: number;
   /**
+   * Live slots a wallet may have before a new question shares one, without
+   * maxOpen: the public's. It also shares one when its own quotes would
+   * otherwise use up the wallet cap (see sharedPick).
+   */
+  shareAfter?: number;
+  /**
    * The most notional, USDC (1e6), one wallet may have in open positions plus
    * live slots. Without it no wallet cap is checked.
    */
   walletCapUsdc?: bigint;
+  /**
+   * The contract's open-interest cap, USDC (1e6). Checked, held quotes
+   * included, when the read has totalOpenNotional: quotes that each fit alone
+   * would otherwise be signed past it and revert.
+   */
+  maxTotalNotional?: bigint;
 }
 
 export interface Admission {
   /** This quote, to release if it cannot be signed after all. */
   id: number;
+  /**
+   * The nonce is one a quote for another question already carries. That quote
+   * may have landed since this read, so ask the chain before signing.
+   */
+  shared: boolean;
   /** The nonce to sign it with. */
   nonce: bigint;
   /**
@@ -241,12 +260,14 @@ export function noncesOf(writer: string, nowMs = Date.now()): { maker: string; n
 
 /**
  * The slots that still hold something at this read: the writer's own (`mine`,
- * every maker), and what all of them hold against `maker`'s book. A slot whose
+ * every maker), what all of them hold against `maker`'s book, and the notional
+ * they hold together, whoever the maker. A slot whose
  * nonce this read shows used is left out: its position is in the read.
  */
 function liveAt(writer: string, maker: string, view: View) {
   let heldBtc = 0n;
   let heldUsdc = 0n;
+  let heldNotional = 0n;
   const mine: { slot: Slot; need: Held }[] = [];
   for (const s of slots) {
     if (s.writer === writer && view.used.has(s.nonce)) {
@@ -259,12 +280,13 @@ function liveAt(writer: string, maker: string, view: View) {
     const need = liveNeed(s, view.at);
     if (!need) continue;
     if (s.writer === writer) mine.push({ slot: s, need });
+    heldNotional += need.notional;
     if (s.maker === maker) {
       heldBtc += need.btc;
       heldUsdc += need.usdc;
     }
   }
-  return { heldBtc, heldUsdc, mine };
+  return { heldBtc, heldUsdc, heldNotional, mine };
 }
 
 /**
@@ -289,6 +311,30 @@ function latestSlot<T extends { slot: Slot }>(ours: T[]): T | undefined {
   return ours.reduce<T | undefined>((a, b) => (!a || latest(b) > latest(a) ? b : a), undefined);
 }
 
+/** The slot that leaves the most of the wallet's cap when a new question shares it. */
+const largestSlot = <T extends { need: Held }>(ours: T[]): T | undefined =>
+  ours.reduce<T | undefined>((a, b) => (!a || b.need.notional > a.need.notional ? b : a), undefined);
+
+/**
+ * The slot a public wallet's new question shares, or undefined for one of its
+ * own. Anyone may ask for a quote for any wallet, so the quotes held for a
+ * wallet need not be its own doing: they must not be able to use up its cap
+ * and turn it away. Sharing a nonce keeps the cap true, because only one of
+ * the slot's quotes can land.
+ */
+function sharedPick(
+  ours: { slot: Slot; need: Held }[],
+  mine: { need: Held }[],
+  notional: bigint,
+  room: bigint | undefined,
+  shareAfter: number,
+) {
+  if (ours.length === 0) return undefined;
+  const held = mine.reduce((sum, m) => sum + m.need.notional, 0n);
+  const fits = room === undefined || notional + held <= room;
+  return fits && ours.length < shareAfter ? undefined : largestSlot(ours);
+}
+
 function checkView(view: View, nowMs: number) {
   const nowS = Math.floor(nowMs / 1000);
   if (view.at < nowS - MAX_VIEW_AGE_S) throw new StaleView(`the chain read is ${nowS - view.at}s old`);
@@ -305,16 +351,20 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   checkView(view, nowMs);
   const writer = ask.writer.toLowerCase();
   const maker = ask.maker.toLowerCase();
-  const { heldBtc, heldUsdc, mine } = liveAt(writer, maker, view);
+  const { heldBtc, heldUsdc, heldNotional, mine } = liveAt(writer, maker, view);
 
   // Which nonce: the one this question was quoted on; else a slot of its own
-  // while the wallet has room for one (always, without a wallet limit); else,
-  // at the limit, the latest slot.
+  // while the wallet has room for one; else one it shares: at the cohort's limit
+  // the latest, for the public see sharedPick.
   const ours = mine.filter((m) => m.slot.maker === maker);
   const same = ours.find((m) => m.slot.entries.some((e) => e.ticket === ask.ticket && e.deadline >= view.at));
   let pick: { slot: Slot; need: Held } | undefined;
   if (limits.maxOpen === undefined) {
     pick = same;
+    if (!pick && limits.shareAfter !== undefined) {
+      const room = limits.walletCapUsdc === undefined ? undefined : limits.walletCapUsdc - (view.writerOpenNotional ?? 0n);
+      pick = sharedPick(ours, mine, ask.notional ?? 0n, room, limits.shareAfter);
+    }
   } else {
     const count = view.writerOpen + mine.length;
     if (count < limits.maxOpen) {
@@ -355,6 +405,15 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
     );
   }
 
+  if (limits.maxTotalNotional !== undefined && view.totalOpenNotional !== undefined) {
+    const held = heldNotional - (pick?.need.notional ?? 0n) + max(pick?.need.notional ?? 0n, ask.notional ?? 0n);
+    if (view.totalOpenNotional + held > limits.maxTotalNotional) {
+      throw new AdmissionRefused("The market is at its open-interest cap.", "capacity");
+    }
+  }
+
+  // Another question's quote is signed on this nonce too, and may have landed after this read.
+  const shared = !!pick?.slot.entries.some((e) => e.ticket !== ask.ticket);
   let slot = pick?.slot;
   if (!slot) {
     slot = { writer, maker, nonce: newNonce(), entries: [] };
@@ -369,26 +428,26 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
     notional: ask.notional ?? 0n,
     deadline: ask.deadline,
   });
-  return walletRoomUsdc === undefined ? { id, nonce: slot.nonce } : { id, nonce: slot.nonce, walletRoomUsdc };
+  return walletRoomUsdc === undefined ? { id, nonce: slot.nonce, shared } : { id, nonce: slot.nonce, shared, walletRoomUsdc };
 }
 
 /**
  * Where a wallet stands against the cap at this read, USDC (1e6): its open
  * notional, what its live slots hold, and the room a new question would find,
  * exactly as admit counts it: every live slot, except the one a new question
- * would share at the cohort's limit (`maxOpen`). Never below zero. `freesAt`:
+ * would share: at the cohort's limit (`maxOpen`), or, with `shares`, the
+ * public's largest (sharedPick). Never below zero. `freesAt`:
  * the first chain time one of the counted slots runs out and the room grows.
  * Pass the maker's address to count only its slots, as admit does.
  */
-export function walletStanding(writer: string, view: View, capUsdc: bigint, nowMs: number, maxOpen?: number, maker = "") {
+export function walletStanding(writer: string, view: View, capUsdc: bigint, nowMs: number, maxOpen?: number, maker = "", shares = false) {
   checkView(view, nowMs);
   const { mine } = liveAt(writer.toLowerCase(), maker.toLowerCase(), view);
   let heldUsdc = 0n;
   for (const m of mine) heldUsdc += m.need.notional;
+  const ours = maker ? mine.filter((m) => m.slot.maker === maker.toLowerCase()) : mine;
   const shared =
-    maxOpen !== undefined && view.writerOpen + mine.length === maxOpen
-      ? latestSlot(maker ? mine.filter((m) => m.slot.maker === maker.toLowerCase()) : mine)
-      : undefined;
+    shares ? largestSlot(ours) : maxOpen !== undefined && view.writerOpen + mine.length === maxOpen ? latestSlot(ours) : undefined;
   const { others, freesAt } = heldBesides(mine, shared, view.at);
   const room = capUsdc - view.writerOpenNotional - others;
   return {
@@ -487,6 +546,18 @@ export function heldNeed(maker: string, nowMs = Date.now(), bookAt?: number): Ne
     usdc += need.usdc;
   }
   return { btc, usdc };
+}
+
+/** The notional every held quote may still open, whoever its maker: what they take of the open-interest cap. */
+export function heldNotional(nowMs = Date.now(), bookAt?: number): bigint {
+  const nowS = Math.floor(nowMs / 1000);
+  forget(nowS);
+  let sum = 0n;
+  for (const s of slots) {
+    if (s.usedAt !== undefined && (bookAt === undefined || bookAt > s.usedAt)) continue;
+    sum += liveNeed(s, bookAt ?? nowS)?.notional ?? 0n;
+  }
+  return sum;
 }
 
 /** Tests only. */

@@ -238,8 +238,21 @@ export async function countTrades(
   const tiers = tradeTiersAt(Number(had?.now_ms ?? Date.now()));
   const perDay = positionsPerDay(tiers);
 
+  // Early access asks about every position the wallet ever wrote each time it opens:
+  // those already here are skipped, not tried again one by one under the row lock.
+  const known = new Set(
+    (
+      await q<{ position: string }>(`select position from early_trades where address = $1 and chain_id = $2 and contract = $3`, [
+        address,
+        chainId,
+        contract,
+      ])
+    ).map((r) => r.position),
+  );
+
   const added: { position: string; first: boolean; credited: boolean; wp: number }[] = [];
   for (const id of ids) {
+    if (known.has(id)) continue;
     const first = before + added.length === 0;
     const wp = first || input.held ? 0 : extraPositionWp(extraToday, tiers);
     const credited = !input.held && (first || extraToday < perDay);

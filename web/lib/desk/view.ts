@@ -70,14 +70,26 @@ export function viewFor(writer: `0x${string}`, withPositions = true) {
   return value;
 }
 
+/** Forget what was read for this wallet, and the head, so the next check reads the chain as it is now. */
+export function forgetView(writer: string) {
+  head = null;
+  for (const withPositions of [true, false]) viewCache.delete(`${writer.toLowerCase()}|${withPositions}`);
+}
+
+/**
+ * Settled positions stay settled, so each is read once and then left out. A
+ * wallet's history only grows, and every quote used to read all of it again.
+ */
+const settled = new Set<bigint>();
+const MAX_SETTLED = 500_000;
+
 type MakerRow = readonly [`0x${string}`, bigint, bigint, bigint, bigint, boolean, bigint];
 
 /**
  * What a check needs, all read at one block: its timestamp, the maker's free
  * book, which of the writer's slot nonces are used, and the writer's open
  * positions, their count (the cohort's wallet limit) and their notional (the
- * wallet cap, everyone's). Every one of the writer's positions is read, settled
- * ones included, so a wallet with many costs more to quote. A team call has no
+ * wallet cap, everyone's). Positions already seen settled are not read again. A team call has no
  * wallet limit or cap, so its read (withPositions false) skips the positions.
  */
 async function readView(writer: `0x${string}`, withPositions = true): Promise<View> {
@@ -88,6 +100,7 @@ async function readView(writer: `0x${string}`, withPositions = true): Promise<Vi
     const calls: ContractFunctionParameters<typeof coreAbi, "view">[] = [
       { ...core, functionName: "getWriterPositionIds", args: [writer] },
       { ...core, functionName: "makers", args: [deskConfig.makerAddress] },
+      { ...core, functionName: "totalOpenNotional" },
       ...slots.map((s) => ({
         ...core,
         functionName: "usedNonces" as const,
@@ -95,16 +108,23 @@ async function readView(writer: `0x${string}`, withPositions = true): Promise<Vi
       })),
     ];
     const first = (await publicClient.multicall({ allowFailure: false, blockNumber, contracts: calls })) as unknown[];
-    const ids = first[0] as readonly bigint[];
+    const ids = (first[0] as readonly bigint[]).filter((id) => !settled.has(id));
     const maker = first[1] as MakerRow;
-    const used = first.slice(2) as boolean[];
+    const totalOpenNotional = first[2] as bigint;
+    const used = first.slice(3) as boolean[];
     const positions = withPositions && ids.length
       ? await publicClient.multicall({
           allowFailure: false,
           blockNumber,
+          // viem's default of 1 kB splits this into a request per 28 positions.
+          batchSize: 16_384,
           contracts: ids.map((id) => ({ ...core, functionName: "getPosition" as const, args: [id] as const })),
         })
       : [];
+    if (settled.size > MAX_SETTLED) settled.clear();
+    positions.forEach((p, i) => {
+      if (p.state === PositionState.Settled) settled.add(ids[i]);
+    });
     const open = positions.filter((p) => p.state === PositionState.Open);
     return {
       at: Number(block.timestamp),
@@ -112,6 +132,7 @@ async function readView(writer: `0x${string}`, withPositions = true): Promise<Vi
       makerBtcFree: maker[3],
       writerOpen: open.length,
       writerOpenNotional: open.reduce((sum, p) => sum + notionalUsdc(p.strike, p.qty), 0n),
+      totalOpenNotional,
       used: new Set(slots.filter((_, i) => used[i]).map((s) => s.nonce)),
     };
   } catch (err) {

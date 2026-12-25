@@ -1,16 +1,17 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { encodeAbiParameters, isAddress } from "viem";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { encodeAbiParameters, isAddress, isAddressEqual, type PublicClient } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
 import { ChartIcon, WalletIcon } from "@/components/Icons";
 import { WalletButton } from "@/components/WalletButton";
 import { coreAbi, PositionState, type OnchainPosition } from "@/lib/abi";
 import { CORE_ADDRESS, txUrl } from "@/lib/addresses";
-import { getSettlementUpdate } from "@/lib/api";
+import { getSettlementDue, getSettlementUpdate } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
+import { errorMessage } from "@/lib/errors";
 import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc8,
@@ -22,8 +23,10 @@ import {
   fmtUsdcAmount,
   shortAddr,
 } from "@/lib/format";
-import { txLine, useMarket, useNow, useTx } from "@/lib/hooks";
-import { PORTFOLIO_TEXT, portfolioView, positionsKey } from "@/lib/portfolioView";
+import { useMarket, useNow, useTx } from "@/lib/hooks";
+import { idsToRead, missingText, PORTFOLIO_TEXT, portfolioView, positionsKey, rowsFrom } from "@/lib/portfolioView";
+import { queueView, SETTLE_BATCH, settleNext, type Due, type QueueRow } from "@/lib/settleQueue";
+import { requestWalletConnect } from "@/lib/walletLinks";
 
 type Row = { id: bigint; pos: OnchainPosition };
 
@@ -35,7 +38,9 @@ export default function PortfolioPage() {
     const a = new URLSearchParams(window.location.search).get("addr");
     if (a && isAddress(a)) setAddrParam(a);
   }, []);
-  const viewAddr = addrParam ?? address ?? null;
+  // By value, not by spelling: a link can carry the address in lower case.
+  const other = !!addrParam && !(address && isAddressEqual(addrParam, address));
+  const viewAddr = other ? addrParam : address ?? null;
   const now = useNow(1000);
   const { market } = useMarket(30_000);
 
@@ -50,7 +55,7 @@ export default function PortfolioPage() {
         <div>
           <div className="eyebrow">Portfolio</div>
           <h1 className="display mt-3 text-[36px] leading-[1.08] sm:text-[44px]">
-            {addrParam && addrParam !== address ? `Positions of ${shortAddr(addrParam)}` : "Your positions"}
+            {addrParam && other ? `Positions of ${shortAddr(addrParam)}` : "Your positions"}
           </h1>
         </div>
         <form
@@ -73,7 +78,7 @@ export default function PortfolioPage() {
         </form>
       </header>
 
-      {addrParam && addrParam !== address && (
+      {other && (
         <p className="-mt-8 text-[13.5px] text-ink-500">
           Read-only view.{" "}
           <button className="link" onClick={() => viewing(null)}>
@@ -85,7 +90,7 @@ export default function PortfolioPage() {
       {viewAddr ? (
         // Keyed by address: a failed read keeps the last good one on screen,
         // and that must never be another wallet's positions.
-        <Book key={viewAddr} addr={viewAddr} now={now} spot={market?.spot.usd} canAct={viewAddr === address} />
+        <Book key={viewAddr} addr={viewAddr} now={now} spot={market?.spot.usd} canAct={!other} />
       ) : (
         <div className="sheet flex flex-col items-center px-6 py-14 text-center">
           <span className="icon-tile h-12 w-12 rounded-xl">
@@ -108,56 +113,74 @@ export default function PortfolioPage() {
 
 /* ------------------------------------------------------------------ book */
 
+/** Positions per read: one request each, far below what an endpoint lets a call cost. */
+const READ_CHUNK = 250;
+/** Rows shown at first, and added by each "Show more". */
+const ROWS = 50;
+
+/** One multicall, one request: split up, a wallet with many positions sends so many at once that some are refused. */
+async function readPositions(client: PublicClient, ids: readonly bigint[]): Promise<(OnchainPosition | null)[]> {
+  const res = await client.multicall({
+    allowFailure: true,
+    batchSize: 0,
+    contracts: ids.map((id) => ({
+      abi: coreAbi,
+      address: CORE_ADDRESS,
+      functionName: "getPosition" as const,
+      args: [id] as const,
+    })),
+  });
+  return res.map((r) => (r.status === "success" ? (r.result as OnchainPosition) : null));
+}
+
 function usePositions(ids: readonly bigint[] | undefined) {
   const client = usePublicClient({ chainId: giwaSepolia.id });
   const [rows, setRows] = useState<Row[] | null>(null);
+  const [missing, setMissing] = useState(0);
   const [failed, setFailed] = useState(false);
+  /** Every detail read so far; settled ones are final and are not read again. */
+  const known = useRef(new Map<bigint, OnchainPosition>());
   const key = positionsKey(ids);
-
-  const load = useCallback(async () => {
-    if (!client || !ids) return;
-    if (ids.length === 0) {
-      setRows([]);
-      setFailed(false);
-      return;
-    }
-    let res;
-    try {
-      res = await client.multicall({
-        allowFailure: true,
-        contracts: ids.map((id) => ({
-          abi: coreAbi,
-          address: CORE_ADDRESS,
-          functionName: "getPosition" as const,
-          args: [id],
-        })),
-      });
-    } catch {
-      setFailed(true); // keep the last good read; the next poll retries
-      return;
-    }
-    // Keep the last good read if a burst fails; the next poll retries.
-    if (res.every((r) => r.status === "failure")) {
-      setFailed(true);
-      return;
-    }
-    setFailed(false);
-    setRows(
-      ids
-        .map((id, i) => ({ id, pos: res[i].status === "success" ? (res[i].result as OnchainPosition) : null }))
-        .filter((r): r is Row => r.pos !== null)
-        .reverse(),
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [client, key]);
+  const [asked, setAsked] = useState(0);
+  const reload = useCallback(() => setAsked((n) => n + 1), []);
 
   useEffect(() => {
+    if (!client || !ids) return;
+    let live = true;
+    let reading = false;
+    const load = async () => {
+      if (reading) return;
+      reading = true;
+      let bad = false;
+      const due = idsToRead(ids, known.current);
+      for (let i = 0; i < due.length && live; i += READ_CHUNK) {
+        const chunk = due.slice(i, i + READ_CHUNK);
+        const read = await readPositions(client, chunk).catch(() => []);
+        chunk.forEach((id, j) => {
+          const pos = read[j];
+          if (pos) known.current.set(id, pos);
+          else bad = true;
+        });
+      }
+      reading = false;
+      if (!live) return;
+      setFailed(bad);
+      const next = rowsFrom(ids, known.current);
+      // Nothing read at all: the page says so instead of showing an empty list.
+      if (next.rows.length === 0 && ids.length > 0) return;
+      setRows(next.rows);
+      setMissing(next.missing);
+    };
     load();
     const t = setInterval(load, 15_000);
-    return () => clearInterval(t);
-  }, [load]);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, key, asked]);
 
-  return { rows, failed, reload: load };
+  return { rows, missing, failed, reload };
 }
 
 function Book({
@@ -190,8 +213,9 @@ function Book({
     return () => clearInterval(t);
   }, [loadIds]);
 
-  const { rows, failed: rowsFailed, reload } = usePositions(ids);
+  const { rows, missing, failed: rowsFailed, reload } = usePositions(ids);
   const [tab, setTab] = useState<"open" | "settled">("open");
+  const [limit, setLimit] = useState(ROWS);
 
   const summary = useMemo(() => {
     const open = (rows ?? []).filter((r) => r.pos.state === PositionState.Open);
@@ -233,7 +257,11 @@ function Book({
 
   return (
     <section className="space-y-6">
-      {view.stale && <p className="text-[13px] text-ink-500">{PORTFOLIO_TEXT.stale}</p>}
+      {missing > 0 ? (
+        <p className="text-[13px] text-ink-500">{missingText(missing)}</p>
+      ) : (
+        view.stale && <p className="text-[13px] text-ink-500">{PORTFOLIO_TEXT.stale}</p>
+      )}
       <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-sheet border border-paper-line bg-paper-line md:grid-cols-4">
         <Stat label="Open positions" value={String(summary.open)} />
         <Stat label="USDC locked" value={fmtUsdcAmount(summary.usdcLocked)} />
@@ -245,7 +273,11 @@ function Book({
         {(["open", "settled"] as const).map((t) => (
           <button
             key={t}
-            onClick={() => setTab(t)}
+            aria-pressed={tab === t}
+            onClick={() => {
+              setTab(t);
+              setLimit(ROWS);
+            }}
             className={`-mb-px border-b-2 pb-3 text-[15px] transition ${
               tab === t ? "border-ink text-ink" : "border-transparent text-ink-500 hover:text-ink"
             }`}
@@ -260,11 +292,23 @@ function Book({
           {tab === "open" ? "Nothing open right now." : "Nothing has settled yet."}
         </p>
       ) : (
-        <div className="sheet divide-y divide-paper-line">
-          {shown.map((r) => (
-            <PositionRow key={String(r.id)} row={r} now={now} spot={spot} onSettled={reload} />
-          ))}
-        </div>
+        <>
+          <div className="sheet divide-y divide-paper-line">
+            {shown.slice(0, limit).map((r) => (
+              <PositionRow key={String(r.id)} row={r} now={now} spot={spot} onSettled={reload} />
+            ))}
+          </div>
+          {shown.length > limit && (
+            <div className="flex flex-wrap items-center gap-3">
+              <button className="btn-quiet btn-sm" onClick={() => setLimit((n) => n + ROWS)}>
+                Show more
+              </button>
+              <span className="text-[13px] text-ink-500">
+                {limit} of {shown.length.toLocaleString("en-US")}
+              </span>
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -291,9 +335,13 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
   const qty = fmtBtc8(pos.qty);
   const open = pos.state === PositionState.Open;
   const [dataError, setDataError] = useState<string | null>(null);
+  /** Fetching the Pyth update: the transaction has not started, but a second press would start another. */
+  const [preparing, setPreparing] = useState(false);
+  const busy = preparing || tx.busy;
 
   const settle = async () => {
     setDataError(null);
+    setPreparing(true);
     try {
       const updates = await getSettlementUpdate(expiry, id);
       const ok = await tx.send("Settle", {
@@ -304,7 +352,9 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
       });
       if (ok) onSettled();
     } catch (e) {
-      setDataError((e as Error).message);
+      setDataError(errorMessage(e));
+    } finally {
+      setPreparing(false);
     }
   };
 
@@ -377,8 +427,8 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
       </div>
       <div className="md:text-right">
         {open && expired && now - expiry >= SETTLE_AFTER_SEC && (
-          <button className="btn-quiet btn-sm" disabled={tx.busy} onClick={settle}>
-            {tx.busy ? "Settling…" : "Settle now"}
+          <button className="btn-quiet btn-sm" disabled={busy} onClick={settle}>
+            {busy ? "Settling…" : "Settle now"}
           </button>
         )}
         {(dataError || tx.state.status === "error") && (
@@ -396,67 +446,94 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
 
 /* ------------------------------------------------------------------ queue */
 
+/** The expiries still waiting, from the server's scan, every 30 seconds. A failed read keeps the last answer. */
+function useDue() {
+  const [due, setDue] = useState<Due | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let live = true;
+    let reading = false;
+    const load = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        const d = await getSettlementDue();
+        if (!live) return;
+        setDue(d);
+        setFailed(false);
+      } catch {
+        if (live) setFailed(true);
+      } finally {
+        reading = false;
+      }
+    };
+    load();
+    const t = setInterval(load, 30_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+  }, []);
+  return { due, failed };
+}
+
 /**
  * Every expired position, anyone's, still waiting to settle. The keeper runs
  * daily shortly after 08:00 UTC, and every two minutes during a beta session
  * (docs/BETA-RUNBOOK.md); this is the manual lever for everything in between.
  * Settlement is permissionless and pays out only at Pyth's price, so pressing
- * it for someone else cannot hurt them.
+ * it for someone else cannot hurt them. A whole expiry can be thousands of
+ * positions and does not fit in a block, so each press settles one batch.
  */
 function SettlementQueue({ now }: { now: number }) {
   const client = usePublicClient({ chainId: giwaSepolia.id });
-  const [groups, setGroups] = useState<{ expiry: number; ids: bigint[] }[] | null>(null);
+  const { address } = useAccount();
+  const { due, failed } = useDue();
+  const [gone, setGone] = useState<ReadonlySet<string>>(new Set());
   const tx = useTx();
   const [busyExpiry, setBusyExpiry] = useState<number | null>(null);
+  const [note, setNote] = useState<string | null>(null);
   const [dataError, setDataError] = useState<string | null>(null);
+  const view = useMemo(() => queueView(due, failed, gone), [due, failed, gone]);
 
-  const load = useCallback(async () => {
+  const settleBatch = async (row: QueueRow) => {
+    if (!address) return requestWalletConnect();
     if (!client) return;
-    try {
-      const next = await client.readContract({ abi: coreAbi, address: CORE_ADDRESS, functionName: "nextPositionId" });
-      const byExpiry = new Map<number, bigint[]>();
-      const t = Math.floor(Date.now() / 1000);
-      for (let from = 1n; from < next; from += 200n) {
-        const page = await client.readContract({
-          abi: coreAbi,
-          address: CORE_ADDRESS,
-          functionName: "getPositions",
-          args: [from, 200n],
-        });
-        page.forEach((p, i) => {
-          const e = Number(p.expiry);
-          if (p.state === PositionState.Open && e + SETTLE_AFTER_SEC <= t) {
-            byExpiry.set(e, [...(byExpiry.get(e) ?? []), from + BigInt(i)]);
-          }
-        });
-      }
-      setGroups([...byExpiry.entries()].sort(([a], [b]) => a - b).map(([expiry, ids]) => ({ expiry, ids })));
-    } catch {
-      // keep the last good read
-    }
-  }, [client]);
-
-  useEffect(() => {
-    load();
-    const t = setInterval(load, 30_000);
-    return () => clearInterval(t);
-  }, [load]);
-
-  const settleAll = async (g: { expiry: number; ids: bigint[] }) => {
-    setBusyExpiry(g.expiry);
+    setBusyExpiry(row.expiry);
     setDataError(null);
+    setNote(null);
+    tx.reset();
     try {
       // Any one position of the expiry vouches for it, which a test expiry needs.
-      const updates = await getSettlementUpdate(g.expiry, g.ids[0]);
-      const ok = await tx.send("Settle expiry", {
-        abi: coreAbi,
-        address: CORE_ADDRESS,
-        functionName: "settleMany",
-        args: [g.ids, encodeAbiParameters([{ type: "bytes[]" }], [updates])],
+      const updates = await getSettlementUpdate(row.expiry, row.ids[0]);
+      const oracleData = encodeAbiParameters([{ type: "bytes[]" }], [updates]);
+      const result = await settleNext({
+        ids: row.ids,
+        expiry: row.expiry,
+        read: (ids) => readPositions(client, ids),
+        send: async (batch) => {
+          const r = await tx.attempt("Settle expiry", {
+            abi: coreAbi,
+            address: CORE_ADDRESS,
+            functionName: "settleMany",
+            args: [batch, oracleData],
+          });
+          return { ok: r.receipt !== null, sent: r.sent, reason: r.reason };
+        },
+        onGone: (ids) => {
+          if (ids.length) setGone((g) => new Set([...g, ...ids.map(String)]));
+        },
       });
-      if (ok) load();
+      if (result === "none") {
+        // The check before the wallet opened may have left its own message about the same thing.
+        tx.reset();
+        setNote("These have settled already. The list refreshes by itself.");
+      } else if (result === "beaten") {
+        tx.reset();
+        setNote("The keeper, or someone else, settled some of these first, so your transaction changed nothing. The list is up to date again.");
+      }
     } catch (e) {
-      setDataError((e as Error).message);
+      setDataError(errorMessage(e));
     } finally {
       setBusyExpiry(null);
     }
@@ -477,33 +554,57 @@ function SettlementQueue({ now }: { now: number }) {
         </div>
         <div className="sheet self-start">
           <div className="table-head px-4 py-3">Waiting to settle</div>
-          {groups === null ? (
+          {view.kind === "reading" ? (
             <p className="px-4 py-5 text-[14px] text-ink-400">Reading the book…</p>
-          ) : groups.length === 0 ? (
-            <p className="px-4 py-5 text-[14px] text-ink-500">Nothing is waiting. Every expired position has settled.</p>
+          ) : view.kind === "unknown" ? (
+            <p className="px-4 py-5 text-[14px] text-ink-500">
+              We could not read which positions are waiting just now. Trying again every 30 seconds.
+            </p>
+          ) : view.kind === "empty" ? (
+            <p className="px-4 py-5 text-[14px] text-ink-500">Nothing is waiting to settle right now.</p>
           ) : (
-            <ul className="divide-y divide-paper-line">
-              {groups.map((g) => (
-                <li key={g.expiry} className="flex items-center justify-between gap-4 px-4 py-3">
-                  <div className="text-[14px]">
-                    <div className="text-ink">
-                      {fmtDay(g.expiry)}, {fmtTimeUtc(g.expiry)}
-                    </div>
-                    <div className="text-[12.5px] text-ink-500">
-                      {g.ids.length} position{g.ids.length === 1 ? "" : "s"} · fixed {fmtRelative(g.expiry, now)}
-                    </div>
-                  </div>
-                  <button
-                    className="btn-quiet btn-sm"
-                    disabled={tx.busy}
-                    onClick={() => settleAll(g)}
-                  >
-                    {busyExpiry === g.expiry && tx.busy ? txLine(tx.state) : "Settle all"}
-                  </button>
-                </li>
-              ))}
-            </ul>
+            <>
+              <ul className="divide-y divide-paper-line">
+                {view.rows.map((r) => {
+                  const next = Math.min(SETTLE_BATCH, r.ids.length);
+                  const count = r.waiting.toLocaleString("en-US");
+                  return (
+                    <li key={r.expiry} className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 py-3">
+                      <div className="text-[14px]">
+                        <div className="text-ink">
+                          {fmtDay(r.expiry)}, {fmtTimeUtc(r.expiry)}
+                        </div>
+                        <div className="text-[12.5px] text-ink-500">
+                          {count} position{r.waiting === 1 ? "" : "s"} · fixed {fmtRelative(r.expiry, now)}
+                        </div>
+                      </div>
+                      <button
+                        className="btn-quiet btn-sm"
+                        disabled={busyExpiry !== null || tx.busy || next === 0}
+                        onClick={() => settleBatch(r)}
+                      >
+                        {busyExpiry === r.expiry
+                          ? tx.state.status === "wallet"
+                            ? "Confirm in wallet…"
+                            : tx.state.status === "pending"
+                              ? "Settling…"
+                              : "Preparing…"
+                          : next === 0
+                            ? "Refreshing…"
+                            : `Settle next ${next} · ${count} waiting`}
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+              {view.stale && (
+                <p className="px-4 pb-4 text-[13px] text-ink-500">
+                  The last refresh failed, so this is the previous read. Trying again every 30 seconds.
+                </p>
+              )}
+            </>
           )}
+          {note && <p className="px-4 pb-4 text-[13px] text-ink-500">{note}</p>}
           {(dataError || tx.state.status === "error") && (
             <p className="px-4 pb-4 text-[13px] text-bad">{dataError ?? tx.state.error}</p>
           )}
