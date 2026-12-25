@@ -8,9 +8,11 @@ See the [README](../README.md) for products and active deployments, and
 ## Quoting and pricing
 
 Makers hold their own balances in the contract and sign their own
-quotes. `/api/rfq` asks every maker for the same trade, waits two seconds, drops
-any bid whose signature, fields or backing do not check out on-chain, and returns
-the best premium. The in-house maker prices with Black-Scholes on Deribit's mark
+quotes. Public and beta quotes come from this desk's own maker, held against its
+free balances (`web/lib/desk/admission.ts`). For the team's wallets `/api/rfq`
+also asks the makers in `MAKER_ENDPOINTS` for the same trade, waits two seconds,
+drops any bid whose signature, fields or backing do not check out on-chain, and
+returns the best premium. The in-house maker prices with Black-Scholes on Deribit's mark
 implied volatility (interpolated in total variance for expiries Deribit does not
 list), falling back to a parametric surface when Deribit is unreachable, and bids
 a spread below fair value. Before signing it checks everything the contract

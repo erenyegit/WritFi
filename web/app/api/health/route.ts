@@ -7,12 +7,12 @@ import { readBook } from "@/lib/desk/book";
 import { publicClient, readPool } from "@/lib/desk/client";
 import { deskConfig, resolveKeeperKey, usingDevKey } from "@/lib/desk/config";
 import { betaGated, betaLimits, cohortId, cohortOpen, cohortWriters } from "@/lib/desk/access";
-import { heldNeed, outstanding } from "@/lib/desk/admission";
+import { heldNeed, heldNotional, MAX_VIEW_AGE_S, outstanding } from "@/lib/desk/admission";
 import { capacity, siteState, type Capacity, type Side } from "@/lib/desk/capacity";
 import { heldQuotesFrom } from "@/lib/desk/gate";
 import { keeperLastRun, recentDue } from "@/lib/desk/keeper";
 import { getVolSurface, marketVolError } from "@/lib/desk/marketVol";
-import { getSpot, pythSpotError } from "@/lib/desk/price";
+import { getSpot, pythDownSince, pythSpotError } from "@/lib/desk/price";
 import { priceOption, strikeLadder, YEAR_SEC } from "@/lib/desk/pricing";
 import { quoterAddress } from "@/lib/desk/quote";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
@@ -38,6 +38,8 @@ const overdueAfterSec = () => {
   const min = Number(process.env.KEEPER_OVERDUE_MIN);
   return (Number.isFinite(min) && min >= 2 && min <= 24 * 60 ? min : 30) * 60;
 };
+/** Pyth has refused or not answered for this long: an outage, not a timeout. */
+const PYTH_DOWN_MS = 5 * 60_000;
 const iso = (ms: number | null) => (ms ? new Date(ms).toISOString() : null);
 const usdcText = (v: bigint) => (Number(v) / 1e6).toFixed(2);
 const btcText = (v: bigint) => (Number(v) / 1e8).toFixed(8);
@@ -69,7 +71,7 @@ export async function GET(req: NextRequest) {
   const [spot, book, block, due, keeperBalance, quoter, surface] = await Promise.all([
     settle(getSpot()),
     settle(readBook()),
-    settle(publicClient.getBlockNumber()),
+    settle(publicClient.getBlock()),
     // The newest positions scan young enough for this cutoff (keeper.ts recentDue): the keeper's
     // runs keep one, so a health call does not page through every position itself.
     recentDue(Math.floor(Date.now() / 1000) - overdueAfterSec()),
@@ -79,6 +81,7 @@ export async function GET(req: NextRequest) {
   ]);
 
   const maker = book.ok ? book.value.maker : null;
+  const blockAge = block.ok ? Math.max(0, Math.floor(Date.now() / 1000) - Number(block.value.timestamp)) : null;
 
   // What quotes can still use: the listed Friday cells, priced as quotes are,
   // against the maker's room above the floors and the quotes held right now.
@@ -117,7 +120,8 @@ export async function GET(req: NextRequest) {
         minNotional: lim.minPositionNotional,
         maxNotional: lim.maxPositionNotional,
         maxTotalNotional: lim.maxTotalNotional,
-        totalOpenNotional: lim.totalOpenNotional,
+        // What held quotes may still open counts too, as a quote counts it (admission.ts).
+        totalOpenNotional: lim.totalOpenNotional + heldNotional(Date.now(), book.value.blockTime),
         lot: deskConfig.lotSats,
         maxPremiumPerBtc: book.value.maker.maxPremiumPerBtc,
         halted,
@@ -142,11 +146,14 @@ export async function GET(req: NextRequest) {
     // Rates still quote on the model when Deribit is unreachable; this says which.
     vol: { ok: true, source: surface.source, error: marketVolError() },
     // Settlement reads Pyth even when spot falls back to another source.
-    pyth: { ok: pythSpotError() === null, error: pythSpotError() },
+    // A single refusal is only reported; Pyth down for PYTH_DOWN_MS makes the site unhealthy,
+    // because nothing can settle without it (spot goes on from Coinbase and shows nothing).
+    pyth: { ok: pythSpotError() === null, error: pythSpotError(), downSince: iso(pythDownSince()) },
     // reads: requests per read endpoint since this process started (readPool.ts), for
     // how often a fallback was needed and how much of the metered budget went.
+    // ok: the head is recent. A node that answers with an old one is as good as none: every held quote is refused then.
     chain: block.ok
-      ? { ok: true, block: block.value.toString(), reads: readPool.stats() }
+      ? { ok: blockAge !== null && blockAge <= MAX_VIEW_AGE_S, block: block.value.number.toString(), ageSec: blockAge, reads: readPool.stats() }
       : { ok: false, error: block.error, reads: readPool.stats() },
     quoter: quoter.ok
       ? { ok: !usingDevKey() || process.env.NODE_ENV !== "production", address: quoter.value, devKey: usingDevKey() }
@@ -211,7 +218,9 @@ export async function GET(req: NextRequest) {
     },
   };
 
-  const ok = checks.price.ok && checks.chain.ok && checks.quoter.ok && checks.maker.ok && checks.settlement.ok;
+  const down = pythDownSince();
+  const pythOk = down === null || Date.now() - down < PYTH_DOWN_MS;
+  const ok = pythOk && checks.price.ok && checks.chain.ok && checks.quoter.ok && checks.maker.ok && checks.settlement.ok;
   return NextResponse.json(
     {
       ok,

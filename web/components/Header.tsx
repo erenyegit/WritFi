@@ -63,7 +63,7 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
           aria-label="Writ Fi home"
         >
           <MarkGlyph className="h-[15px] w-auto text-brand" />
-          <span className="font-serif text-[21px] font-medium leading-none tracking-[-0.01em]">Writ Fi</span>
+          <span className="whitespace-nowrap font-serif text-[19px] font-medium leading-none tracking-[-0.01em] sm:text-[21px]">Writ Fi</span>
         </Link>
 
         <div className="flex items-center justify-end gap-2">

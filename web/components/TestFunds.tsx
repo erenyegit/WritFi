@@ -4,6 +4,7 @@ import { useReadContracts } from "wagmi";
 
 import { faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, GAS_FAUCET_URL, GIWA_FAUCET_URL, USDC_ADDRESS } from "@/lib/addresses";
+import { faucetWait } from "@/lib/faucetWait";
 import { fmtRelative } from "@/lib/format";
 import { txLine, useNow, useTx, useWallet } from "@/lib/hooks";
 
@@ -34,7 +35,7 @@ export function TestFundsPanel() {
   const tx = useTx();
   const now = useNow(5_000);
 
-  const { data, refetch } = useReadContracts({
+  const { data, dataUpdatedAt, refetch } = useReadContracts({
     allowFailure: true,
     contracts: wallet.address
       ? [
@@ -44,7 +45,8 @@ export function TestFundsPanel() {
       : [],
     query: { enabled: !!wallet.address },
   });
-  const cooldown = (i: number) => (data?.[i]?.status === "success" ? Number(data[i].result as bigint) : 0);
+  const cooldown = (i: number) =>
+    data?.[i]?.status === "success" ? faucetWait(Number(data[i].result as bigint), dataUpdatedAt, now) : 0;
 
   const claim = async (token: "USDC" | "BTC") => {
     const ok = await tx.send(`Claim test ${token}`, {

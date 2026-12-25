@@ -201,7 +201,7 @@ due.
    (`BETA_MAX_QTY_BTC`) and one open position per wallet (`BETA_MAX_OPEN`).
 5. Set `BETA_STATUS=open` and redeploy when the announcement goes out.
 
-Each member signs in on `writ.fi/early`, sees "You are in the beta group" and
+Each member signs in on `writ.fi/early`, sees "Your Writ beta access is live." and
 opens the desk from there.
 
 ## Widening, closing, stopping
@@ -249,10 +249,18 @@ same task every two minutes as well:
 
 - Coolify Scheduled Task, `*/2 * * * *`, the same command as the daily one:
   `curl -sS --fail-with-body -H "Authorization: Bearer $CRON_SECRET" http://localhost:3000/api/cron/settle`.
-- A run pages through every position (one `getPositions` call per 200), fetches
-  one Pyth update per due expiry, and settles each expiry in one `settleMany`
-  (40 positions per transaction). With nothing due it sends nothing and reads a
-  few calls' worth of RPC.
+- A run finds the open positions, fetches one Pyth update per due expiry, and
+  settles each expiry with `settleMany` (100 positions per transaction). The
+  first run after a start reads every position, 1,000 per `getPositions` call
+  (about a minute for 232,000 positions on 25 December 2026). Later runs read
+  only the newest ids, the pages of known open positions that have expired, and
+  once more those of positions just settled (about a second), and everything
+  again every six hours. If that full read fails, the short one goes on and the
+  full one is tried again after half an hour.
+- A batch is read again just before it is sent, so a position somebody else
+  settled meanwhile does not revert it. A price the oracle refuses is tried once
+  per run, and a transaction with no receipt within 30 s ends the run: the next
+  one starts from what is still open.
 - Runs in one container never overlap: a call that arrives while one is
   sending returns `skipped`. That lock does not reach another container; see
   Deploying during the beta. Each `settleMany` is simulated first, so a
@@ -280,9 +288,9 @@ Portfolio after the fixing, which always works.
   (`BETA_FLOOR_USDC`, `BETA_FLOOR_BTC`) still keep room for the team and for
   assignment. As in the beta, held quotes wait about a minute after every
   restart (`beta.quotesFrom` on `/api/health`).
-- **No limits on Friday fixings, by decision.** The public has no size cap and
-  no per-wallet limit of this desk's on the Friday fixings: one wallet may write
-  as large and as many as the maker's capacity and the contract allow. The
+- **No size cap on Friday fixings, by decision.** The public has no size cap and
+  no limit on the number of positions; the wallet cap below is what bounds one
+  wallet. The
   cohort's limits (`BETA_MAX_QTY_BTC`, `BETA_MAX_OPEN`) are not applied to it.
   This was decided on 2026-11-28, with the risk below in view.
 - **Wallet cap, for everyone.** Since 2026-12-09 one per-wallet limit applies
@@ -290,6 +298,13 @@ Portfolio after the fixing, which always works.
   plus its live quotes stays within `EARN_WALLET_CAP_USDC` (2,000 by default).
   Quotes still able to land count toward it; positions already open, and their
   settlement, are untouched. Settling a position past its fixing frees its room.
+  A public quote needs no signature, so anyone can ask for one in any wallet's
+  name: a wallet has two live quotes at most, and at its cap a new question
+  shares the nonce of an earlier one, of which only one can land.
+- **Wallets per connection.** One client (IP) may hold public quotes for
+  `QUOTE_WRITERS_PER_IP` different wallets at a time (30 by default); past that
+  it gets a 429 until one of them has run out. An open ticket renews its place,
+  and people behind one address (an office, a mobile carrier) share the limit.
 - **Short tests** are open to every wallet, out of the money, up to
   `TEST_MAX_QTY_BTC` each, on GIWA Sepolia only, and on shared slots: the
   quarter hours, UTC (testSlots.ts). The server refuses any other time, so a
@@ -307,14 +322,13 @@ Portfolio after the fixing, which always works.
 
 Before turning it off:
 
-1. **Maker.** With no size cap on Friday fixings, and the test BTC faucet giving
-   1 BTC every 8 hours, one covered call of about 0.07 BTC can reserve all of
-   today's free USDC until its fixing. The capacity check refuses whatever does
+1. **Maker.** A covered call reserves its whole strike in the maker's USDC until
+   its fixing, up to `EARN_WALLET_CAP_USDC` per wallet. The capacity check refuses whatever does
    not fit, so nothing is oversold, but everyone else is then told the desk is
    at capacity. Fund the maker for launch-day traffic (`depositMakerUsdc`, and
    BTC for puts), and watch `checks.capacity` and `state` on `/api/health`
    (`LOW_LIQUIDITY_*` warn on the room above the floors).
-2. **Keeper.** Each due slot is one Pyth update and a `settleMany` per 40
+2. **Keeper.** Each due slot is one Pyth update and a `settleMany` per 100
    positions. Top up the keeper's GIWA Sepolia ETH and watch `LOW_KEEPER_WEI` on
    `/api/health`.
 3. **X.** More people means more paid X calls: Sign in with X, like checks and

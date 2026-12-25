@@ -1,14 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { decodeEventLog, erc20Abi } from "viem";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { decodeEventLog, erc20Abi, type TransactionReceipt } from "viem";
 import { useSwitchChain } from "wagmi";
 
 import { coreAbi, faucetAbi } from "@/lib/abi";
 import { BTC_ADDRESS, CORE_ADDRESS, GAS_FAUCET_URL, USDC_ADDRESS, txUrl } from "@/lib/addresses";
 import { ApiError, getQuote, getWalletRoom, type Market, type SignedQuote, type WalletCap, type WalletRoom } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
+import { connectError } from "@/lib/connectError";
 import { syncTrades } from "@/lib/early/client";
 import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
@@ -25,8 +26,17 @@ import {
   fmtUsdcPair,
 } from "@/lib/format";
 import { txLine, useTx, useWallet } from "@/lib/hooks";
-import { needsFreshQuote } from "@/lib/quoteTiming";
-import { earnAmounts, estimatedPremium, floorEarnLot, makerEarnCapacity, quoteMatchesSelection, validEarnSize } from "@/lib/earnSelection";
+import { QUOTE_RETRY_MS, quoteRetryable } from "@/lib/quoteRetry";
+import { aheadOf, localDeadline, needsFreshQuote, withLocalFreesAt } from "@/lib/quoteTiming";
+import {
+  earnAmounts,
+  estimatedPremium,
+  floorEarnLot,
+  makerEarnCapacity,
+  quoteMatchesSelection,
+  roomWithQuote,
+  validEarnSize,
+} from "@/lib/earnSelection";
 import { requestWalletConnect } from "@/lib/walletLinks";
 
 import type { Side } from "./RateBoard";
@@ -38,6 +48,40 @@ const DRIFT = 0.005;
 
 const floorLot = floorEarnLot;
 const ceilLot = (v: number) => Math.ceil(v / LOT - 1e-9) * LOT;
+
+/** A quote with its life on this device's clock (quoteTiming.ts): when it arrived and when it runs out. */
+type HeldQuote = SignedQuote & { arrivedAt: number; until: number };
+
+/** The id of the position a receipt opened, or null when it opened none. */
+function openedId(receipt: TransactionReceipt): bigint | null {
+  for (const log of receipt.logs) {
+    try {
+      const ev = decodeEventLog({ abi: coreAbi, data: log.data, topics: log.topics });
+      if (ev.eventName === "OptionWritten") return ev.args.id;
+    } catch {
+      // not ours
+    }
+  }
+  return null;
+}
+
+/**
+ * A position this ticket opened, with its own terms. The selection can move on
+ * while the transaction is under way, by hand or because the listed strikes
+ * follow spot, and the result has to say what was really signed.
+ */
+interface Opened {
+  key: string;
+  writer: string;
+  id: bigint | null;
+  hash: `0x${string}`;
+  premium: bigint;
+  isPut: boolean;
+  strike: number;
+  qty: number;
+  expiry: number;
+  collateral: bigint;
+}
 
 export function Ticket({
   market,
@@ -66,7 +110,8 @@ export function Ticket({
   const token = isPut ? "USDC" : "BTC";
   const wallet = useWallet();
   const tx = useTx();
-  const { switchChain } = useSwitchChain();
+  const { switchChain, isPending: switching, error: switchError } = useSwitchChain();
+  const sizeId = useId();
 
   // ---------------------------------------------------------------- size
   const [localSize, setLocalSize] = useState(initialSize);
@@ -75,6 +120,15 @@ export function Ticket({
   const qty = Number(size);
   const qtyValid = validEarnSize(size);
   const key = `${wallet.address}|${side}|${strike}|${expiry}|${size}`;
+  /** The current question, for a transaction that outlives the one it was signed for. */
+  const keyNow = useRef(key);
+  keyNow.current = key;
+
+  const [rawQuote, setQuote] = useState<HeldQuote | null>(null);
+  const quote = rawQuote && quoteMatchesSelection(rawQuote.quote, { writer: wallet.address, isPut, strike, size, expiry }) ? rawQuote : null;
+
+  /** How far this device's clock is ahead of the server's, in seconds, as of the last answer that said. */
+  const clockAhead = useRef(0);
 
   // ---------------------------------------------------------------- wallet cap
   /**
@@ -109,7 +163,11 @@ export function Ticket({
     const load = (always: boolean) => {
       if (!always && roomFromAnswer.current) return;
       getWalletRoom(addr)
-        .then((r) => live && setWalletRoom(r))
+        .then((r) => {
+          if (!live) return;
+          if (r.capped) clockAhead.current = aheadOf(r.now, Math.floor(Date.now() / 1000), clockAhead.current);
+          setWalletRoom(r.capped ? withLocalFreesAt(r, clockAhead.current) : r);
+        })
         .catch(() => undefined);
     };
     load(true);
@@ -127,7 +185,10 @@ export function Ticket({
     const readUntil = walletRoom?.capped && walletRoom.freesAt !== undefined ? walletRoom.freesAt + 1 : Infinity;
     const until = Math.min(refusalUntil, readUntil);
     if (!Number.isFinite(until)) return;
-    const t = setTimeout(() => setWalletRoomTick((n) => n + 1), Math.max(500, until * 1000 - Date.now()));
+    // Should `until` be past already (an answer without the server's clock, on a device that is ahead),
+    // wait a while instead of asking twice a second.
+    const wait = until * 1000 - Date.now();
+    const t = setTimeout(() => setWalletRoomTick((n) => n + 1), wait > 0 ? Math.max(500, wait) : 5_000);
     return () => clearTimeout(t);
   }, [questionRoom, walletRoom]);
   const capHeldFor = cap?.freesAt !== undefined ? Math.max(1, cap.freesAt - now) : null;
@@ -138,7 +199,8 @@ export function Ticket({
   const si = market[side].strikes.indexOf(strike);
   const cell = ei >= 0 && si >= 0 ? market[side].cells[ei]?.[si] : null;
   const minQty = limits ? Math.max(LOT, ceilLot(limits.minNotionalUsdc / strike)) : LOT;
-  const makerMax = makerEarnCapacity(isPut, strike, cell?.premiumPerBtc, market.maker);
+  const quotedQty = quote ? qty : 0;
+  const makerMax = roomWithQuote(makerEarnCapacity(isPut, strike, cell?.premiumPerBtc, market.maker), quotedQty);
   const walletMax = isPut
     ? wallet.usdc !== undefined
       ? Number(wallet.usdc) / 1e6 / strike
@@ -147,7 +209,9 @@ export function Ticket({
       ? Number(wallet.btc) / 1e8
       : Infinity;
   const notionalMax = limits ? limits.maxNotionalUsdc / strike : Infinity;
-  const globalRoom = limits ? Math.max(0, limits.maxTotalNotionalUsdc - limits.openNotionalUsdc) / strike : Infinity;
+  const globalRoom = limits
+    ? roomWithQuote(Math.max(0, limits.maxTotalNotionalUsdc - limits.openNotionalUsdc) / strike, quotedQty)
+    : Infinity;
   const maxQty = floorLot(Math.min(makerMax, walletMax, notionalMax, maxSize, globalRoom, capQty));
   const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
   const availableRoom = floorLot(Math.min(makerRoom, maxSize, capQty));
@@ -186,9 +250,9 @@ export function Ticket({
   const notionalUsdc = amounts?.notional ?? 0n;
 
   // ---------------------------------------------------------------- quote
-  const [rawQuote, setQuote] = useState<SignedQuote | null>(null);
-  const quote = rawQuote && quoteMatchesSelection(rawQuote.quote, { writer: wallet.address, isPut, strike, size, expiry }) ? rawQuote : null;
   const [quoteError, setQuoteError] = useState<string | null>(null);
+  /** The last request failed for a reason that passes, so the ticket asks again by itself (quoteRetry.ts). */
+  const [retrying, setRetrying] = useState(false);
   /** Set when the beta refused the wallet itself; the fix is on Early access. */
   const [signInNeeded, setSignInNeeded] = useState(false);
   /**
@@ -199,19 +263,20 @@ export function Ticket({
   const [limitedWallet, setLimitedWallet] = useState<string | null>(null);
   const atLimit = !!wallet.address && limitedWallet === wallet.address;
   const [quoting, setQuoting] = useState(false);
-  const [stage, setStage] = useState<"edit" | "review" | "done">("edit");
+  const [stage, setStage] = useState<"edit" | "review">("edit");
   const [drift, setDrift] = useState<{ from: bigint; to: bigint } | null>(null);
-  const [opened, setOpened] = useState<{ id: bigint | null; hash: `0x${string}`; premium: bigint } | null>(null);
+  const [openedHere, setOpened] = useState<Opened | null>(null);
+  /** Shown until dismissed, and only to the wallet it belongs to. */
+  const opened = openedHere && openedHere.writer === wallet.address ? openedHere : null;
+  /** The question on screen is the one just answered with a position: nothing to quote until "Write another". */
+  const done = opened?.key === key;
   /**
    * Writ Points once Early access has counted the opening: this position's own
    * (null when its id did not decode), and all the call added, which takes in
    * earlier positions counted at the same time.
    */
-  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean; pending: number } | null>(null);
+  const [earned, setEarned] = useState<Earned | null>(null);
   const requestId = useRef(0);
-  const completedFor = useRef<string | null>(null);
-  /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
-  const quotedAt = useRef(0);
 
   const canQuote = !!wallet.address && !wallet.wrongChain && qtyValid && !sizeProblem;
 
@@ -220,13 +285,16 @@ export function Ticket({
     const id = ++requestId.current;
     setQuoting(true);
     try {
-      const q = await getQuote({ writer: wallet.address, isPut, strike, qty, expiry });
+      const signed = await getQuote({ writer: wallet.address, isPut, strike, qty, expiry });
       if (id !== requestId.current) return null;
-      if (!quoteMatchesSelection(q.quote, {writer: wallet.address, isPut, strike, size, expiry})) {
+      if (!quoteMatchesSelection(signed.quote, {writer: wallet.address, isPut, strike, size, expiry})) {
         throw new Error("The maker quote does not match this selection. Please request a fresh quote.");
       }
-      quotedAt.current = Math.floor(Date.now() / 1000);
-      setQuestionRoom(q.wallet ? { key, cap: q.wallet, until: Infinity } : null);
+      const arrivedAt = Math.floor(Date.now() / 1000);
+      const until = localDeadline(Number(signed.quote.quoteDeadline), signed.now, arrivedAt);
+      const q: HeldQuote = { ...signed, arrivedAt, until };
+      clockAhead.current = until - Number(signed.quote.quoteDeadline);
+      setQuestionRoom(q.wallet ? { key, cap: withLocalFreesAt(q.wallet, clockAhead.current), until: Infinity } : null);
       setQuote(q);
       setQuoteError(null);
       setLimitedWallet(null);
@@ -234,13 +302,16 @@ export function Ticket({
     } catch (e) {
       if (id !== requestId.current) return null;
       setQuote(null);
-      setQuoteError((e as Error).message);
+      setQuoteError(e instanceof TypeError ? "We could not reach the desk. Check your connection." : (e as Error).message);
+      setRetrying(quoteRetryable(e));
       setSignInNeeded(e instanceof ApiError && (e.code === "signin" || e.code === "wrong_wallet"));
       setLimitedWallet(e instanceof ApiError && e.code === "wallet_limit" ? wallet.address : null);
       // The exact room for this question: the size check below then says what fits.
       if (e instanceof ApiError && e.code === "wallet_cap" && e.wallet) {
         const at = Math.floor(Date.now() / 1000);
-        setQuestionRoom({ key, cap: e.wallet, until: e.wallet.freesAt !== undefined ? e.wallet.freesAt + 1 : at + 20 });
+        clockAhead.current = aheadOf(e.now, at, clockAhead.current);
+        const room = withLocalFreesAt(e.wallet, clockAhead.current);
+        setQuestionRoom({ key, cap: room, until: room.freesAt !== undefined ? room.freesAt + 1 : at + 20 });
       }
       return null;
     } finally {
@@ -256,11 +327,8 @@ export function Ticket({
     setQuoting(false);
     setQuoteError(null);
     setDrift(null);
-    if (stage !== "done" || completedFor.current !== key) {
-      setStage("edit");
-      if (completedFor.current !== key) { setOpened(null); setEarned(null); }
-    }
-    if (!canQuote) return;
+    setStage("edit");
+    if (!canQuote || done) return;
     const t = setTimeout(fetchQuote, 350);
     return () => { clearTimeout(t); ++requestId.current; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -268,13 +336,23 @@ export function Ticket({
 
   // Keep the quote fresh while the writer is still choosing. During review it
   // is frozen, so the panel they are reading does not change under them.
-  const deadline = quote ? Number(quote.quote.quoteDeadline) : 0;
+  const deadline = quote?.until ?? 0;
   const left = deadline - now;
   useEffect(() => {
     if (!quote || stage !== "edit" || tx.busy || quoting) return;
     if (left <= 4) fetchQuote();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [now]);
+
+  // A refusal that passes would otherwise leave the ticket without a price until
+  // the writer changed something. Slowly, and not from a tab nobody is looking at.
+  useEffect(() => {
+    if (!quoteError || !retrying || quote || quoting || done || !canQuote || tx.busy) return;
+    const t = setInterval(() => {
+      if (!document.hidden) fetchQuote();
+    }, QUOTE_RETRY_MS);
+    return () => clearInterval(t);
+  }, [quoteError, retrying, quote, quoting, done, canQuote, tx.busy, fetchQuote]);
 
   // ---------------------------------------------------------------- actions
   const balance = isPut ? wallet.usdc : wallet.btc;
@@ -320,8 +398,7 @@ export function Ticket({
     // the quote: a quote that has used up much of its life while the writer was
     // reading goes for a fresh one first (see quoteTiming.ts). If the new price
     // is materially worse, stop and show both numbers.
-    const until = q ? Number(q.quote.quoteDeadline) : 0;
-    if (!q || needsFreshQuote(until - Math.floor(Date.now() / 1000), until - quotedAt.current)) {
+    if (!q || needsFreshQuote(q.until - Math.floor(Date.now() / 1000), q.until - q.arrivedAt)) {
       const before = q ? BigInt(q.quote.premium) : null;
       q = await fetchQuote();
       if (!q) return;
@@ -351,20 +428,21 @@ export function Ticket({
         },
         q.signature,
       ],
+      verify: (r) => {
+        if (openedId(r) === null) throw new Error("The transaction went through but opened no position. Check Portfolio.");
+      },
     });
     if (!receipt) return;
-    let id: bigint | null = null;
-    for (const log of receipt.logs) {
-      try {
-        const ev = decodeEventLog({ abi: coreAbi, data: log.data, topics: log.topics });
-        if (ev.eventName === "OptionWritten") id = ev.args.id;
-      } catch {
-        // not ours
-      }
+    const id = openedId(receipt);
+    const hash = receipt.transactionHash;
+    setOpened({ key, writer: wallet.address!, id, hash, premium: BigInt(w.premium), isPut, strike, qty, expiry, collateral });
+    if (keyNow.current === key) {
+      // Its quote is used. A new question asked meanwhile keeps its own state.
+      ++requestId.current;
+      setQuoting(false);
+      setQuote(null);
+      setStage("edit");
     }
-    completedFor.current = key;
-    setOpened({ id, hash: receipt.transactionHash, premium: BigInt(w.premium) });
-    setStage("done");
     wallet.refetch();
     // The new position takes from the wallet cap: read where the wallet stands again.
     setWalletRoomTick((n) => n + 1);
@@ -375,6 +453,7 @@ export function Ticket({
     syncTrades(receipt.transactionHash)
       .then((r) =>
         setEarned({
+          hash,
           own: id === null ? null : (r.added.positions.find((p) => p.position === String(id))?.points ?? 0),
           total: r.added.points,
           // Counted past the day's limit of extra positions: no WP for it.
@@ -396,7 +475,10 @@ export function Ticket({
         onClick: requestWalletConnect,
       };
     }
-    if (wallet.wrongChain) return { label: "Switch to GIWA Sepolia", onClick: () => switchChain({ chainId: giwaSepolia.id }) };
+    if (wallet.wrongChain) {
+      if (switching) return { label: "Switching to GIWA Sepolia…", disabled: true };
+      return { label: "Switch to GIWA Sepolia", onClick: () => switchChain({ chainId: giwaSepolia.id }) };
+    }
     // The beta allows no more open positions for this wallet: nothing here can be
     // signed, so there is nothing to claim or approve either.
     if (atLimit) return { label: "View open position", to: "/positions" };
@@ -406,10 +488,11 @@ export function Ticket({
     if (short) return { label: `Claim test ${token}`, onClick: claim };
     // Approve only once the desk has quoted this trade: a quote it refused (the
     // wallet's limit, a closed beta, a size cap) is a trade an allowance cannot help.
-    if (needsApproval && !quote) return { label: quoting || !quoteError ? "Asking makers…" : "No quote", disabled: true };
+    if (!quote) {
+      if (quoteError && !quoting) return { label: "Try again", onClick: () => void fetchQuote() };
+      return { label: "Asking makers…", disabled: true };
+    }
     if (needsApproval) return { label: `Approve ${isPut ? fmtUsdcAmount(collateral) : fmtBtc(qty)} ${token}`, onClick: approve };
-    if (quoting && !quote) return { label: "Asking makers…", disabled: true };
-    if (!quote) return { label: quoteError ? "No quote" : "Waiting for a quote", disabled: true };
     if (stage === "edit") return { label: "Review", onClick: () => setStage("review") };
     return {
       label: `Sign and receive ${fmtPremium(BigInt(quote.quote.premium))} USDC`,
@@ -425,78 +508,25 @@ export function Ticket({
   const premiumPerBtc = premium !== null && qtyValid ? Number(premium) / 1e6 / qty : null;
   const effective = premiumPerBtc === null ? null : isPut ? strike - premiumPerBtc : strike + premiumPerBtc;
 
-  if (stage === "done" && opened && completedFor.current === key) {
-    return (
-      <div className="sheet p-6">
-        <div className="label">Position opened{opened.id !== null ? ` · #${opened.id}` : ""}</div>
-        <p className="display mt-3 text-[28px] leading-tight">
-          {fmtPremium(opened.premium)} USDC is in your wallet.
-        </p>
-        <p className="mt-3 text-[14.5px] text-ink-500">
-          {isPut
-            ? `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is below ${fmtUsd0(strike)} you buy ${fmtBtc(qty)} BTC at that price; otherwise your ${fmtUsdcAmount(collateral)} USDC comes back.`
-            : `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is above ${fmtUsd0(strike)} you sell ${fmtBtc(qty)} BTC at that price; otherwise your BTC comes back.`}{" "}
-          {isGridExpiry(expiry)
-            ? "Settlement happens by itself shortly after the fixing."
-            : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
-        </p>
-        {earned && earned.total === 0 && earned.capped && (
-          <p className="mt-3 text-[14.5px] text-ink">
-            Counted, with no WP: today&apos;s {EXTRA_POSITIONS_PER_DAY} extra positions have earned theirs. The limit
-            goes by the day a position is checked (UTC), not the day it was opened; positions checked from 00:00 UTC earn
-            again.{" "}
-            <Link href="/early#steps" className="link">
-              See your points
-            </Link>
-          </p>
-        )}
-        {earned && earned.total > 0 && (
-          <p className="mt-3 text-[14.5px] text-ink">
-            {!earned.own
-              ? `${earned.total} WP added to your Early access pass for your positions.`
-              : earned.total > earned.own
-                ? `+${earned.own} WP for this position. With earlier positions counted now, ${earned.total} WP in all were added to your Early access pass.`
-                : `+${earned.own} WP for this position, added to your Early access pass.`}{" "}
-            <Link href="/early#steps" className="link">
-              See your points
-            </Link>
-          </p>
-        )}
-        {earned && earned.pending > 0 && (
-          <p className="mt-3 text-[14.5px] text-ink">
-            {earned.pending} WP for your first position are pending. They are not in your total yet, and are confirmed
-            after this day ends at 00:00 UTC.{" "}
-            <Link href="/early#steps" className="link">
-              See your points
-            </Link>
-          </p>
-        )}
-        <div className="mt-6 flex flex-wrap gap-2">
-          <Link href="/positions" className="btn-ink btn-sm">
-            View in portfolio
-          </Link>
-          <a href={txUrl(opened.hash)} target="_blank" rel="noreferrer" className="btn-quiet btn-sm">
-            Transaction ↗
-          </a>
-          <button
-            className="btn-quiet btn-sm"
-            onClick={() => {
-              setOpened(null);
-              setEarned(null);
-              setStage("edit");
-              tx.reset();
-              fetchQuote();
-            }}
-          >
-            Write another
-          </button>
-        </div>
-      </div>
-    );
-  }
+  const openedPanel = opened && (
+    <OpenedPanel
+      opened={opened}
+      earned={earned?.hash === opened.hash ? earned : null}
+      dismissLabel={done ? "Write another" : "Close"}
+      onDismiss={() => {
+        setOpened(null);
+        if (!done) return;
+        tx.reset();
+        fetchQuote();
+      }}
+    />
+  );
+  if (done) return openedPanel;
 
   return (
-    <div className="sheet earn-ticket" data-testid="earn-ticket">
+    <>
+    {openedPanel}
+    <div className={`sheet earn-ticket ${openedPanel ? "mt-4" : ""}`} data-testid="earn-ticket">
       {/* ------------------------------------------------ the question */}
       <div className="earn-ticket-heading">
         <div className="label">02 / Your position · {isPut ? "Buy lower" : "Sell higher"}</div>
@@ -511,7 +541,7 @@ export function Ticket({
       {/* ------------------------------------------------ size */}
       <div className="earn-size-section">
         <div className="flex items-baseline justify-between">
-          <label htmlFor="size" className="label">
+          <label htmlFor={sizeId} className="label">
             Your amount
           </label>
           {wallet.isConnected && balance !== undefined && (
@@ -522,7 +552,7 @@ export function Ticket({
         </div>
         <div className="earn-size-controls"><div className="relative">
           <input
-            id="size"
+            id={sizeId}
             className="field pr-14"
             inputMode="decimal"
             autoComplete="off"
@@ -540,6 +570,7 @@ export function Ticket({
               key={s}
               className="chip"
               data-active={size === s}
+              aria-pressed={size === s}
               disabled={stage !== "edit" || tx.busy}
               onClick={() => setSize(s)}
             >
@@ -704,6 +735,9 @@ export function Ticket({
             Back
           </button>
         )}
+        {wallet.wrongChain && switchError && !switching && (
+          <p className="mt-3 text-[13.5px] text-bad" role="alert">{connectError(switchError)}</p>
+        )}
         {tx.state.status === "error" && (
           <div className="mt-3 text-[13.5px]">
             <p className="text-bad">{tx.state.error}</p>
@@ -732,6 +766,87 @@ export function Ticket({
             {isPut ? "2,000 USDC" : "1 BTC"} every 8 hours.
           </p>
         )}
+      </div>
+    </div>
+    </>
+  );
+}
+
+/** The WP counted for the position a transaction opened, and any that waits for the end of its day. */
+interface Earned {
+  hash: string;
+  own: number | null;
+  total: number;
+  capped: boolean;
+  pending: number;
+}
+
+/** What the last signature opened, in the terms it was signed for. */
+function OpenedPanel({
+  opened,
+  earned,
+  dismissLabel,
+  onDismiss,
+}: {
+  opened: Opened;
+  earned: Earned | null;
+  dismissLabel: string;
+  onDismiss: () => void;
+}) {
+  const { isPut, strike, qty, expiry, collateral } = opened;
+  return (
+    <div className="sheet p-6" role="status">
+      <div className="label">Position opened{opened.id !== null ? ` · #${opened.id}` : ""}</div>
+      <p className="display mt-3 text-[28px] leading-tight">{fmtPremium(opened.premium)} USDC is in your wallet.</p>
+      <p className="mt-3 text-[14.5px] text-ink-500">
+        {isPut
+          ? `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is below ${fmtUsd0(strike)} you buy ${fmtBtc(qty)} BTC at that price; otherwise your ${fmtUsdcAmount(collateral)} USDC comes back.`
+          : `At ${fmtTimeUtc(expiry)} on ${fmtDay(expiry)}, if BTC is above ${fmtUsd0(strike)} you sell ${fmtBtc(qty)} BTC at that price; otherwise your BTC comes back.`}{" "}
+        {isGridExpiry(expiry)
+          ? "Settlement happens by itself shortly after the fixing."
+          : `From ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)} you can settle it in Portfolio; if you don't, the keeper settles it for you.`}
+      </p>
+      {earned && earned.total === 0 && earned.capped && (
+        <p className="mt-3 text-[14.5px] text-ink">
+          Counted, with no WP: today&apos;s {EXTRA_POSITIONS_PER_DAY} extra positions have earned theirs. The limit goes
+          by the day a position is checked (UTC), not the day it was opened; positions checked from 00:00 UTC earn
+          again.{" "}
+          <Link href="/early#steps" className="link">
+            See your points
+          </Link>
+        </p>
+      )}
+      {earned && earned.total > 0 && (
+        <p className="mt-3 text-[14.5px] text-ink">
+          {!earned.own
+            ? `${earned.total} WP added to your Early access pass for your positions.`
+            : earned.total > earned.own
+              ? `+${earned.own} WP for this position. With earlier positions counted now, ${earned.total} WP in all were added to your Early access pass.`
+              : `+${earned.own} WP for this position, added to your Early access pass.`}{" "}
+          <Link href="/early#steps" className="link">
+            See your points
+          </Link>
+        </p>
+      )}
+      {earned && earned.pending > 0 && (
+        <p className="mt-3 text-[14.5px] text-ink">
+          {earned.pending} WP for your first position are pending. They are not in your total yet, and are confirmed
+          after this day ends at 00:00 UTC.{" "}
+          <Link href="/early#steps" className="link">
+            See your points
+          </Link>
+        </p>
+      )}
+      <div className="mt-6 flex flex-wrap gap-2">
+        <Link href="/positions" className="btn-ink btn-sm">
+          View in portfolio
+        </Link>
+        <a href={txUrl(opened.hash)} target="_blank" rel="noreferrer" className="btn-quiet btn-sm">
+          Transaction ↗
+        </a>
+        <button className="btn-quiet btn-sm" onClick={onDismiss}>
+          {dismissLabel}
+        </button>
       </div>
     </div>
   );

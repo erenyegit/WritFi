@@ -1,5 +1,7 @@
 /** Browser-side client for this app's own /api routes. */
 
+import type { Due } from "./settleQueue";
+
 export interface Cell {
   aprPct: number;
   premiumPerBtc: number;
@@ -26,6 +28,8 @@ export interface Market {
     putCapacityBtc: number;
     callCapacityUsdc: number;
     maxPremiumPerBtc: number;
+    /** The USDC room for put premiums, which may use the reserve calls must leave. Absent from an older server. */
+    putPremiumUsdc?: number;
   } | null;
   limits: {
     paused: boolean;
@@ -50,6 +54,8 @@ export interface SignedQuote {
     nonce: string;
   };
   signature: `0x${string}`;
+  /** The server's clock when it answered, unix seconds: the deadline is on that clock (quoteTiming.ts). */
+  now?: number;
   competingBids?: number;
   makersAsked?: number;
   /** A held quote's standing against the wallet cap, USDC: the most notional this question could take. */
@@ -88,15 +94,17 @@ export class ApiError extends Error {
     readonly code: string | null,
     /** With code "wallet_cap": the cap and the room this question had. */
     readonly wallet: WalletCap | null = null,
+    /** The server's clock when it refused, unix seconds, when it said. */
+    readonly now: number | undefined = undefined,
   ) {
     super(message);
   }
 }
 
 async function json<T>(res: Response): Promise<T> {
-  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; wallet?: WalletCap };
+  const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; wallet?: WalletCap; now?: number };
   if (!res.ok) {
-    throw new ApiError(body.error ?? `request failed (${res.status})`, res.status, body.code ?? null, body.wallet ?? null);
+    throw new ApiError(body.error ?? `request failed (${res.status})`, res.status, body.code ?? null, body.wallet ?? null, body.now);
   }
   return body as T;
 }
@@ -104,7 +112,7 @@ async function json<T>(res: Response): Promise<T> {
 /** Where a wallet stands against the Earn wallet cap, for a new question (see /api/wallet-room). */
 export type WalletRoom =
   | { capped: false }
-  | { capped: true; capUsdc: number; openUsdc: number; heldUsdc: number; roomUsdc: number; freesAt?: number };
+  | { capped: true; capUsdc: number; openUsdc: number; heldUsdc: number; roomUsdc: number; freesAt?: number; now?: number };
 
 export const getWalletRoom = (writer: `0x${string}`) =>
   fetch(`/api/wallet-room?writer=${writer}`, { cache: "no-store" }).then((r) => json<WalletRoom>(r));
@@ -130,6 +138,10 @@ export const getSettlementUpdate = (expiry: number, id: bigint) =>
   fetch(`/api/settlement?expiry=${expiry}&id=${id}`)
     .then((r) => json<{ updates: `0x${string}`[] }>(r))
     .then((b) => b.updates);
+
+/** Every expiry with positions still waiting to settle, from the server's own scan of the book (settleQueue.ts). */
+export const getSettlementDue = () =>
+  fetch("/api/settlement/due", { cache: "no-store" }).then((r) => json<Due>(r));
 
 /** Short test positions: whether this wallet may open one, and on what expiry. */
 export interface TestMode {

@@ -9,6 +9,7 @@ import {
   StaleView,
   _resetHolds,
   heldNeed,
+  heldNotional,
   admit,
   noncesOf,
   outstanding,
@@ -464,4 +465,43 @@ test("reserveFor spares only a real put", () => {
     assert.equal(reserveFor(a, r), r);
   }
   assert.equal(reserveFor({ isPut: false, btc: 0n }, undefined), 0n);
+});
+
+// The public's limits (access.ts holdLimits): no wallet limit, two live slots, the wallet cap.
+const publicLimits = (over = {}) => limits({ maxOpen: undefined, floorUsdc: 0n, shareAfter: 2, walletCapUsdc: USDC(2_000), ...over });
+const deep = (over = {}) => view({ makerUsdcFree: USDC(1_000_000), ...over });
+
+test("quotes someone else asks for in a wallet's name cannot use up its cap", () => {
+  const w = W("a");
+  // A stranger holds the whole cap for this wallet; the wallet's own question still gets a quote.
+  const theirs = go(call(w, "stranger", 2_000, 1), deep(), publicLimits());
+  const own = go(call(w, "own", 2_000, 1), deep(), publicLimits());
+  assert.equal(own.nonce, theirs.nonce, "one nonce: only one of the two can land, so the cap holds");
+  assert.equal(own.shared, true);
+  assert.equal(walletStanding(w, deep(), USDC(2_000), NOW, undefined, MAKER, true).roomUsdc, USDC(2_000));
+  // Open positions still count: nothing is shared past the cap itself.
+  assert.throws(() => go(call(w, "more", 2_000, 1), deep({ writerOpenNotional: USDC(1) }), publicLimits()), refused("wallet_cap"));
+});
+
+test("a public wallet holds the maker's room on two nonces at most", () => {
+  const w = W("a");
+  const asked = Array.from({ length: 30 }, (_, i) => go(call(w, `q${i}`, 100, 1), deep(), publicLimits()));
+  assert.equal(new Set(asked.map((a) => a.nonce)).size, 2);
+  assert.deepEqual(asked.slice(0, 3).map((a) => a.shared), [false, false, true]);
+  assert.equal(heldNeed(MAKER, NOW).usdc, USDC(202));
+  // A question asked again: its nonce is another's too, or its own alone.
+  assert.equal(go(call(w, "q0", 100, 1), deep(), publicLimits()).shared, true);
+  assert.equal(go(call(W("b"), "q0", 100, 1), deep(), publicLimits()).shared, false);
+  assert.equal(go(call(W("b"), "q0", 100, 1), deep(), publicLimits()).shared, false);
+});
+
+test("held quotes count against the open-interest cap, and a landed one is counted once", () => {
+  const oi = publicLimits({ maxTotalNotional: USDC(10_000) });
+  const v = deep({ totalOpenNotional: USDC(7_000) });
+  const first = go(call(W("a"), "A", 2_000, 1), v, oi);
+  assert.throws(() => go(call(W("b"), "B", 1_500, 1), v, oi), (e) => refused("capacity")(e) && /open-interest/.test(e.message));
+  go(call(W("b"), "B", 1_000, 1), v, oi);
+  release(first.id);
+  go(call(W("c"), "C", 2_000, 1), v, oi);
+  assert.equal(heldNotional(NOW), USDC(3_000));
 });

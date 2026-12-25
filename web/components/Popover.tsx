@@ -10,14 +10,21 @@ export function Popover({
   children,
   align = "right",
   panelClassName = "w-72",
+  openOn,
 }: {
   trigger: (open: boolean, toggle: () => void) => ReactNode;
   children: (close: () => void) => ReactNode;
   align?: "left" | "right" | "center";
   panelClassName?: string;
+  /** Opens the panel each time this becomes a new, truthy value: an error with nowhere else to show. */
+  openOn?: unknown;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (openOn) setOpen(true);
+  }, [openOn]);
 
   useEffect(() => {
     if (!open) return;

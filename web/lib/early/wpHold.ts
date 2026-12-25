@@ -22,3 +22,9 @@ export async function wpHeld(q: Q, address: string): Promise<boolean> {
   const [row] = await q<{ held: boolean }>(`select public.writ_wp_held_20261218($1) as held`, [address.toLowerCase()]);
   return row?.held === true;
 }
+
+/** A SQL condition on a lowercase address column: not held. `column` is never user input. */
+export async function heldFilter(q: Q, column: string): Promise<string> {
+  const [fn] = await q<{ ok: boolean }>(`select to_regprocedure($1) is not null as ok`, [HOLD_FN]);
+  return fn?.ok ? `not public.writ_wp_held_20261218(${column})` : "true";
+}

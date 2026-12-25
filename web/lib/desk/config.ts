@@ -49,6 +49,19 @@ export function resolveKeeperKey(): Hex | null {
   return parseKey(process.env.KEEPER_PRIVATE_KEY) ?? parseKey(process.env.QUOTER_PRIVATE_KEY);
 }
 
+/**
+ * A number from the environment. A variable left blank in a dashboard arrives
+ * as "" and Number("") is 0: a quote that lives 0 seconds, a floor that is not
+ * there. Blank, malformed and out of range all mean the default.
+ */
+export function envNumber(raw: string | undefined, fallback: number, min = 0, max = Number.MAX_SAFE_INTEGER): number {
+  const v = raw?.trim() ? Number(raw) : NaN;
+  return Number.isFinite(v) && v >= min && v <= max ? v : fallback;
+}
+
+/** The same for an on-chain amount: whole units, no exponent. */
+const envUnits = (raw: string | undefined, fallback: bigint) => (/^\d+$/.test(raw?.trim() ?? "") ? BigInt(raw!.trim()) : fallback);
+
 export const deskConfig = {
   chainId: deployment.chainId,
   coreAddress: deployment.core,
@@ -62,21 +75,21 @@ export const deskConfig = {
    */
   hermesUrl: process.env.HERMES_URL || "https://pyth.dourolabs.app/hermes",
   pythApiKey: process.env.PYTH_API_KEY ?? "",
-  riskFreeRate: Number(process.env.RISK_FREE ?? 0),
+  riskFreeRate: envNumber(process.env.RISK_FREE, 0, -1, 1),
   /** GIWA preconfirms in ~200ms, so a quote only needs to live 20 seconds. */
-  quoteTtlSec: Number(process.env.QUOTE_TTL_SEC ?? 20),
+  quoteTtlSec: envNumber(process.env.QUOTE_TTL_SEC, 20, 5, 600),
   /**
    * A short test expiry's quote lives longer: on a first position a wallet like
    * Rabby can take 10 to 20 seconds to confirm, and 20 seconds ran out on chain.
    */
-  testQuoteTtlSec: Number(process.env.TEST_QUOTE_TTL_SEC ?? 60),
+  testQuoteTtlSec: envNumber(process.env.TEST_QUOTE_TTL_SEC, 60, 5, 600),
   /** Sizes are whole lots of 0.0001 BTC (10,000 sats). */
   lotSats: 10_000n,
   /** Warn when the maker's room above the floors (free, less floor and held quotes) drops below these. */
-  lowUsdc: BigInt(process.env.LOW_LIQUIDITY_USDC ?? 200_000_000), // 200 USDC
-  lowBtc: BigInt(process.env.LOW_LIQUIDITY_BTC ?? 2_000_000), // 0.02 BTC
+  lowUsdc: envUnits(process.env.LOW_LIQUIDITY_USDC, 200_000_000n), // 200 USDC
+  lowBtc: envUnits(process.env.LOW_LIQUIDITY_BTC, 2_000_000n), // 0.02 BTC
   /** Below this the keeper may not cover a settlement run's gas. */
-  lowKeeperWei: BigInt(process.env.LOW_KEEPER_WEI ?? 1_000_000_000_000_000), // 0.001 ETH
+  lowKeeperWei: envUnits(process.env.LOW_KEEPER_WEI, 1_000_000_000_000_000n), // 0.001 ETH
 };
 
 export function hermesHeaders(): Record<string, string> {

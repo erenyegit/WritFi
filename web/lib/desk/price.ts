@@ -34,6 +34,8 @@ const CACHE_MS = 5_000;
 let cached: Spot | null = null;
 /** Last reason Pyth was skipped, so a dead key shows up in /api/health. */
 let pythError: string | null = null;
+/** When it began to be skipped (ms): the first failure after its last answer. */
+let pythSince: number | null = null;
 
 async function getJson(url: string, headers?: Record<string, string>): Promise<unknown> {
   const res = await fetch(url, {
@@ -80,9 +82,18 @@ async function fromKraken(): Promise<number> {
 /** A price outside this band is a broken response, not a market move. */
 const plausible = (usd: number) => Number.isFinite(usd) && usd > 1_000 && usd < 10_000_000;
 
+/** The fetch under way: everyone who asks meanwhile gets its answer, so Pyth sees one request. */
+let fetching: Promise<Spot> | null = null;
+
 export async function getSpot(): Promise<Spot> {
   if (cached && Date.now() - cached.at < CACHE_MS) return cached;
+  fetching ??= fetchFirst().finally(() => {
+    fetching = null;
+  });
+  return fetching;
+}
 
+async function fetchFirst(): Promise<Spot> {
   const sources: [SpotSource, () => Promise<number>][] = [
     // Pyth first when we have a key: it is the same feed settlement reads.
     ...(deskConfig.pythApiKey ? ([["pyth", fromPyth]] as [SpotSource, () => Promise<number>][]) : []),
@@ -95,20 +106,23 @@ export async function getSpot(): Promise<Spot> {
     try {
       const usd = await read();
       if (!plausible(usd)) throw new Error(`${source}: implausible price ${usd}`);
-      if (source === "pyth") pythError = null;
+      if (source === "pyth") pythError = pythSince = null;
       cached = { usd, source, at: Date.now() };
       return cached;
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
-      if (source === "pyth") pythError = reason;
+      if (source === "pyth") {
+        pythError = reason;
+        pythSince ??= Date.now();
+      }
       failures.push(reason);
     }
   }
   throw new Error(`no price source answered (${failures.join("; ")})`);
 }
 
-/** Kept for existing callers that only need the number. */
-export const fetchSpot = async () => (await getSpot()).usd;
-
 /** Null when Pyth answered last time, or when there is no key to try. */
 export const pythSpotError = () => (deskConfig.pythApiKey ? pythError : "PYTH_API_KEY not set");
+
+/** Since when Pyth has not answered (ms), or null. A missing key has no start: pythSpotError says it. */
+export const pythDownSince = () => (deskConfig.pythApiKey ? pythSince : null);

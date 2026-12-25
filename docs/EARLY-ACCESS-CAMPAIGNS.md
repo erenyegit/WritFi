@@ -32,6 +32,8 @@ The public leaderboard shows shortened wallet addresses.
 | Read Options, Rewritten | 200 | Open the article through the task, answer its question and verify the like on the article post. |
 | The First 50 Are In | 50, once | Like, repost and reply directly to that beta announcement; all three required. A reply to someone else's comment does not count. |
 | The Final 200 Are In | 50, once | Same three actions, on the final-wave announcement rather than the first-wave post. |
+| Friday settlement on X | 50, once | Like the settlement post and reply directly to it from the linked account, then submit the reply's link. A reply can count for one wallet; what it says is not judged. |
+| December settlements on X | 50, once | Like the December settlements post. No repost or reply is needed. |
 | Explain a BTC option to a friend | Contest | Quote the challenge with an answer and invite link, then submit the quote-post link before the displayed deadline. One entry per wallet and X account, no edits or deletion. Submission awards no automatic WP; winners are reviewed by the team. |
 | Write your first option | 200, once | Any successful position written by that wallet on the configured Earn contract, including a position opened earlier and already settled. The task must be enabled. |
 | Every additional position | From 21 December 2026: +50 each for the day's first 2, +40 each for the next 8 (at most 10 and 420 WP per UTC day). Before: +50 each, at most 10 per UTC day | Successful Earn openings only, with the counting rules below. |

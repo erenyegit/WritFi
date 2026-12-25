@@ -122,6 +122,18 @@ test("the same opening counted again, or a page reloaded twice, adds nothing", a
   assert.equal(row.tx_hash, "0xopen8");
 });
 
+test("a recount writes only the positions it has not seen, however many the wallet has", async () => {
+  const db = await freshDb();
+  const all = Array.from({ length: 30 }, (_, i) => String(i + 1));
+  await count(db, all.slice(0, 29));
+  const before = await pointsOf(db);
+  const log = [];
+  const r = await count(db, all, null, log);
+  assert.equal(log.filter((l) => l.startsWith("insert into early_trades")).length, 1);
+  assert.deepEqual([r.counted, r.added.map((x) => x.position), r.capped], [30, ["30"], 1]);
+  assert.equal(await pointsOf(db), before);
+});
+
 test("two different first positions counted by two requests at once come to 250, not 200", async () => {
   const db = await freshDb();
   // The ticket's count of #9 (from its log) and the page's count of #8 (from the list), started together.

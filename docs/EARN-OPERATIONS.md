@@ -49,7 +49,7 @@ file out; runtime values come from the platform.
   sign-in. Every quote is held against the maker's shared capacity, so concurrent
   writers are accounted for within that single app process. By decision, the
   public has no size
-  cap and no per-wallet limit on Friday fixings. Short tests are open to all,
+  cap on Friday fixings; `EARN_WALLET_CAP_USDC` bounds what one wallet has open. Short tests are open to all,
   on the quarter hours only (`PUBLIC_SHORT_TESTS=off` stops them for the
   public). What to fund and watch first is in the runbook, under Going public.
 - Tests: `pnpm test` runs the unit tests (the beta's limits, the cohort
@@ -72,7 +72,7 @@ file out; runtime values come from the platform.
 ## Operations
 
 - `GET /api/health` returns 503 when trading or settlement is impaired (price
-  feed, chain, maker signer, pause, positions still unsettled
+  feed, Pyth not answering for five minutes, a chain head older than 30 s, maker signer, pause, positions still unsettled
   `KEEPER_OVERDUE_MIN` minutes after their fixing (30 by default), a keeper
   holding less than `LOW_KEEPER_WEI`, in wei, default 1000000000000000 = 0.001
   ETH); point an uptime monitor at it. It also shows the keeper's last run in
@@ -134,9 +134,10 @@ file out; runtime values come from the platform.
   one shared IP; on 20 December 2026 about 15% of health checks failed with
   `No RPC endpoint free.` A dedicated endpoint is never budgeted, and when it
   refuses or runs out of quota it rests while GIWA's endpoints answer, as
-  before. The keeper's own sends and reads keep `RPC_URL` and
-  `RPC_FALLBACK_URL`; only its position scan, which goes through these reads,
-  uses it too. Unset, nothing changes.
+  before. The keeper's sends, its reads and its position scan keep `RPC_URL` and
+  `RPC_FALLBACK_URL`. Only a scan started by a reader (health, the settlement
+  queue, a dry run) when no recent one is kept goes through these reads. Unset,
+  nothing changes.
 - Historical proof availability depends on the Hermes service and the adapter's
   pinned guardian set. Do not assume indefinite retention or compatibility;
   fetch and settle promptly, and monitor failures.
@@ -163,7 +164,7 @@ owned read, so likes are read from each person's side instead.
 The follow check keeps a copy of @Writ_Fi's followers in the database. The
 first check reads the whole list once; after that only the newest followers are
 read, at most once a minute across all servers and within `X_DAILY_READ_LIMIT`
-followers a day. A read cut short (an X error, the daily limit) stores nothing
+followers a day (`0` stops the reads). A read cut short (an X error, the daily limit) stores nothing
 and the next one starts over; a full read that cannot
 finish resumes where it stopped. Reading your own followers is an X "owned
 read"; the legacy estimate for 10,000 followers was $10. Check current billing

@@ -275,6 +275,13 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
 }
 
 /**
+ * The contest closed without this wallet's entry. It stays listed, but nobody can
+ * do it any more, so it counts neither as a step to come nor in the steps' total.
+ */
+export const missedContest = (id: QuestId, open: OpenSteps, done: readonly string[]) =>
+  id === "explain_option" && !!open.contest && !open.contest.open && !done.includes(id);
+
+/**
  * Invite codes: six characters from an alphabet without look-alikes (no 0/O,
  * no 1/I/L), so a code read off a screen or typed by hand survives.
  */

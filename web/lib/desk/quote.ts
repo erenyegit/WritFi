@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 
-import { isGridExpiry } from "../expiry";
+import { isGridExpiry, MIN_LEAD_SEC } from "../expiry";
 import { readBook, type Book } from "./book";
 import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
@@ -12,7 +12,12 @@ import { isPublicTestExpiry, isTestExpiry, publicShortTests, TEST_STRIKE_BAND, t
 
 /** A request the maker will not quote, with the reason in plain words. */
 export class QuoteError extends Error {
-  status = 422;
+  constructor(
+    message: string,
+    readonly status = 422,
+  ) {
+    super(message);
+  }
 }
 
 /** Derived on first use, never at module load: a build must not need the secret. */
@@ -74,13 +79,15 @@ export const notionalUsdc = (strike: bigint, qty: bigint) => ceilDiv(strike * qt
  * - once the site is public, everyone: a short expiry too, on the shared
  *   quarter-hour slots only (testSlots.ts), out of the money, up to the test
  *   size cap (publicShortTests, testMode.ts). The public's Friday fixings have
- *   no size cap and no wallet limit of this desk's: a deliberate decision. The
+ *   no size cap of this desk's: a deliberate decision. The wallet cap, the
  *   maker's capacity (admission.ts) and the contract still bound them.
  * The RFQ checks this before asking any maker, so an outside maker's signed
  * answer to something unlisted is never shown. Returns whether it is a test.
  */
 export function assertListed(req: QuoteRequest, spot: number, now: number, tier: Tier = "public"): boolean {
-  const test = !isGridExpiry(req.expiry);
+  // A Friday is listed until MIN_LEAD_SEC before it (expiry.ts). Closer than that it is a
+  // short expiry like any other, with a short test's rules and size cap.
+  const test = !isGridExpiry(req.expiry) || req.expiry < now + MIN_LEAD_SEC - LISTING_SLACK_SEC;
   const publicTest = tier === "public" && !betaGated() && publicShortTests();
   const testListed = tier === "team" || tier === "cohort" || publicTest;
   if (test && publicTest && isTestExpiry(req.expiry, now) && !isPublicTestExpiry(req.expiry, now)) {
@@ -117,6 +124,9 @@ export function assertListed(req: QuoteRequest, spot: number, now: number, tier:
   }
   return test;
 }
+
+/** A page open while a Friday leaves the board may still show it for a while. */
+const LISTING_SLACK_SEC = 3600;
 
 /** A fresh nonce for a quote that stands on its own. */
 export const randomNonce = () => BigInt("0x" + randomBytes(32).toString("hex"));
@@ -198,12 +208,13 @@ export async function priceQuote(req: QuoteRequest, spot: number, book?: Book, t
 
   return {
     terms,
+    maxTotalNotional: b.limits.maxTotalNotional,
     /** What the maker's free book gives up if this lands: the premium, and the BTC (put) or USDC (call) it reserves. */
     makerNeed: req.isPut ? { btc: qty, usdc: premium } : { btc: 0n, usdc: notional + premium },
     meta: {
       spotUsd: spot,
       ivAnnualized: p.iv,
-      ivSource: surface.source,
+      ivSource: surface.sourceAt(req.expiry, req.strikeUsd, now),
       spread: p.spread,
       tenorYears: T,
       fairValueUsd: p.fairPerBtc * req.qtyBtc,

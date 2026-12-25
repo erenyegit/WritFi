@@ -379,18 +379,6 @@ summary::-webkit-details-marker {
   }
 }
 
-/* The news band under the header runs left forever; the run is drawn twice and
-   moved by half its width, so the loop has no seam. */
-.phase-band {
-  animation: phase-band 60s linear infinite;
-}
-
-@keyframes phase-band {
-  to {
-    transform: translate3d(-50%, 0, 0);
-  }
-}
-
 /* Leaderboard score bars fill from the left when the board comes into view. */
 .depth {
   transform-origin: left;
@@ -412,8 +400,7 @@ summary::-webkit-details-marker {
   .pass-enter,
   .fill-in,
   .dial-bezel,
-  .dial-arc,
-  .phase-band {
+  .dial-arc {
     animation: none;
   }
 

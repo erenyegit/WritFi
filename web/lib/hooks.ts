@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { erc20Abi, parseAbi, type Abi } from "viem";
+import { erc20Abi, parseAbi, type Abi, type TransactionReceipt } from "viem";
 import {
   useAccount,
   useBalance,
@@ -17,6 +17,7 @@ import { BTC_ADDRESS, CORE_ADDRESS, USDC_ADDRESS } from "./addresses";
 import { getMarket, type Market } from "./api";
 import { giwaSepolia } from "./chain";
 import { erc20ErrorsAbi, errorMessage, revertName } from "./errors";
+import { finalReceipt } from "./receipt";
 
 /** Unix seconds, ticking. */
 export function useNow(intervalMs = 1000) {
@@ -157,6 +158,25 @@ export interface TxState {
   reason?: string;
 }
 
+interface TxParams {
+  abi: Abi;
+  address: `0x${string}`;
+  functionName: string;
+  args?: readonly unknown[];
+  value?: bigint;
+  /** Looks at a successful receipt and throws when it is not what was asked for. */
+  verify?: (receipt: TransactionReceipt) => void;
+}
+
+/** How a transaction went, for a caller that goes on from it at once: `state` only shows on the next render. */
+export interface TxOutcome {
+  receipt: TransactionReceipt | null;
+  /** It reached the chain, so the wallet has asked and gas was spent, whatever came of it. */
+  sent: boolean;
+  /** The contract's error name when it refused. */
+  reason?: string;
+}
+
 /**
  * One path for every transaction: switch to GIWA if needed, simulate so a
  * revert is explained before the wallet opens, send, and wait for the receipt,
@@ -170,15 +190,13 @@ export function useTx() {
   const queryClient = useQueryClient();
   const [state, setState] = useState<TxState>({ status: "idle" });
 
-  const send = useCallback(
-    async (
-      label: string,
-      params: { abi: Abi; address: `0x${string}`; functionName: string; args?: readonly unknown[]; value?: bigint },
-    ) => {
+  const attempt = useCallback(
+    async (label: string, { verify, ...params }: TxParams): Promise<TxOutcome> => {
       if (!address || !client) {
         setState({ status: "error", label, error: "Connect a wallet first." });
-        return null;
+        return { receipt: null, sent: false };
       }
+      let sent = false;
       try {
         if (chainId !== giwaSepolia.id) {
           setState({ status: "switching", label });
@@ -191,8 +209,9 @@ export function useTx() {
         setState({ status: "wallet", label });
         const hash = await writeContractAsync({ ...params, abi, chainId: giwaSepolia.id });
 
+        sent = true;
         setState({ status: "pending", label, hash });
-        const receipt = await client.waitForTransactionReceipt({ hash });
+        const receipt = await finalReceipt(client, hash);
         if (receipt.status !== "success") {
           // The receipt has no reason. Replaying the call at its own block gives
           // it (a quote past its deadline there, for one); anything else from
@@ -205,6 +224,7 @@ export function useTx() {
             );
           throw revertName(replay) ? replay : new Error("The transaction was mined but reverted.");
         }
+        verify?.(receipt);
 
         // GIWA's Flashblocks RPC returns a receipt a block or two before that
         // block is "latest", and every read and simulation runs at latest. Wait
@@ -218,26 +238,34 @@ export function useTx() {
           await within(queryClient.refetchQueries({ type: "active" }), deadline - Date.now());
         }
 
-        setState({ status: "done", label, hash });
-        return receipt;
+        // The receipt's hash: a sped-up transaction lands under a new one.
+        setState({ status: "done", label, hash: receipt.transactionHash });
+        return { receipt, sent };
       } catch (err) {
-        setState((s) => ({ status: "error", label, hash: s.hash, error: errorMessage(err), reason: revertName(err) }));
-        return null;
+        const reason = revertName(err);
+        setState((s) => ({ status: "error", label, hash: s.hash, error: errorMessage(err), reason }));
+        return { receipt: null, sent, reason };
       }
     },
     [address, chainId, client, queryClient, switchChainAsync, writeContractAsync],
   );
 
+  /** The receipt, or null when it failed; `state` then says why. */
+  const send = useCallback(
+    async (label: string, params: TxParams) => (await attempt(label, params)).receipt,
+    [attempt],
+  );
+
   const reset = useCallback(() => setState({ status: "idle" }), []);
   const busy = ["switching", "checking", "wallet", "pending"].includes(state.status);
-  return { state, send, reset, busy };
+  return { state, send, attempt, reset, busy };
 }
 
 /** Human line for a transaction in flight. */
 export function txLine(s: TxState) {
   switch (s.status) {
     case "switching":
-      return "Switching your wallet to GIWA Sepolia…";
+      return "Switching to GIWA Sepolia…";
     case "checking":
       return "Checking the transaction…";
     case "wallet":

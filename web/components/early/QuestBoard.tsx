@@ -3,7 +3,7 @@
 import { useEffect, useState, type MouseEvent } from "react";
 
 import type { SignIn } from "@/lib/early/client";
-import { isStepOpen, listedQuests, QUEST_GROUPS, questById, type OpenSteps, type Quest, type QuestId } from "@/lib/early/quests";
+import { isStepOpen, listedQuests, missedContest, QUEST_GROUPS, questById, type OpenSteps, type Quest, type QuestId } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
 import { ProgressDial } from "./ProgressDial";
@@ -64,6 +64,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   // Every figure and the route count the listed steps only (the final wave's waits for its post).
   const quests = listedQuests(open, account?.done ?? []);
   const isDone = (q: Quest) => !!account?.done.includes(q.id);
+  const counts = (q: Quest) => !missedContest(q.id, open, account?.done ?? []);
   // Open to the beta group only: closed for anyone else, with a note saying so.
   const betaOnly = (q: Quest) => (q.id === "testnet" && open.testnet ? testnetBetaOnly : null);
   const isOpen = (q: Quest) => isStepOpen(q.id, open) && !betaOnly(q);
@@ -134,7 +135,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
             <span className="text-ink-500">Steps done</span>
             <span className="leader" />
             <span className="num text-ink">
-              {steps} / {quests.length}
+              {steps} / {quests.filter(counts).length}
             </span>
           </div>
           {breakdown && (
@@ -201,7 +202,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
                     <span className="text-ink-400"> · {g.where}</span>
                   </h3>
                   <span className="num whitespace-nowrap text-[12px] text-ink-400">
-                    {doneHere}/{group.length} · {fmt(points)} WP
+                    {doneHere}/{group.filter(({ q }) => counts(q)).length} · {fmt(points)} WP
                   </span>
                 </div>
                 <ol>

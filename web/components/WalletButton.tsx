@@ -5,6 +5,7 @@ import { useAccount, useConnect, useDisconnect, useSwitchChain } from "wagmi";
 
 import { addressUrl } from "@/lib/addresses";
 import { giwaSepolia } from "@/lib/chain";
+import { connectError } from "@/lib/connectError";
 import { fmtBtc8, fmtUsdcAmount, shortAddr } from "@/lib/format";
 import { useWallet } from "@/lib/hooks";
 import { WALLET_CONNECT_REQUEST } from "@/lib/walletLinks";
@@ -43,7 +44,7 @@ export function WalletButton({
   const { connector } = useAccount();
   const { connect, connectors, isPending, error, reset } = useConnect();
   const { disconnect } = useDisconnect();
-  const { switchChain, isPending: switching } = useSwitchChain();
+  const { switchChain, isPending: switching, error: switchError } = useSwitchChain();
   const wallet = useWallet();
   const connectTrigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -71,11 +72,15 @@ export function WalletButton({
     connect({ connector: choice, chainId });
   };
 
+  // Each state has its own popover (the keys), so one left open does not carry over into the next.
   if (!wallet.isConnected) {
     return (
       <Popover
+        key="connect"
         align={align}
         panelClassName={panelClassName}
+        // With one wallet the button connects without opening the panel, so a refusal opens it.
+        openOn={error}
         trigger={(open, toggle) => (
           <button
             ref={connectTrigger}
@@ -111,7 +116,9 @@ export function WalletButton({
                   <span className="text-ink-400">→</span>
                 </button>
               ))}
-              {error && <p className="pt-2 text-[13px] text-bad">{error.message.split("\n")[0]}</p>}
+              {error && <p className="pt-2 text-[13px] text-bad" role="alert">
+                  {connectError(error)}
+                </p>}
             </div>
           )
         }
@@ -121,18 +128,51 @@ export function WalletButton({
 
   if (wallet.wrongChain && requireGiwa) {
     return (
-      <button
-        className="btn-primary btn-sm"
-        disabled={switching}
-        onClick={() => switchChain({ chainId: giwaSepolia.id })}
+      <Popover
+        key="switch"
+        align={align}
+        panelClassName={panelClassName}
+        openOn={switchError}
+        trigger={(open) => (
+          <button
+            className="btn-primary btn-sm"
+            aria-expanded={open}
+            disabled={switching}
+            onClick={() => switchChain({ chainId: giwaSepolia.id })}
+          >
+            {switching ? "Switching…" : "Switch to GIWA"}
+          </button>
+        )}
       >
-        {switching ? "Switching…" : "Switch to GIWA"}
-      </button>
+        {(close) => (
+          <div className="space-y-3 text-[14px]">
+            {switchError && (
+              <p className="text-[13px] text-bad" role="alert">
+                {connectError(switchError)}
+              </p>
+            )}
+            <p className="text-ink-500">
+              Your wallet is on another network. Switch to GIWA Sepolia here or in the wallet.
+            </p>
+            <div className="num break-all text-[13px] text-ink">{wallet.address}</div>
+            <button
+              className="btn-quiet btn-sm w-full"
+              onClick={() => {
+                close();
+                disconnect();
+              }}
+            >
+              Disconnect
+            </button>
+          </div>
+        )}
+      </Popover>
     );
   }
 
   return (
     <Popover
+      key="wallet"
       panelClassName="w-72"
       trigger={(open, toggle) => (
         <button className="btn-quiet btn-sm font-mono text-[13.5px]" aria-expanded={open} onClick={toggle}>

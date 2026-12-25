@@ -12,7 +12,11 @@
  * strikes carry more vol than upside ones.
  */
 
-const env = (k: string, d: number) => Number(process.env[k] ?? d);
+/** Blank or malformed means the default, as for every other setting (config.ts envNumber). */
+const env = (k: string, d: number) => {
+  const v = process.env[k]?.trim() ? Number(process.env[k]) : NaN;
+  return Number.isFinite(v) ? v : d;
+};
 
 const P = {
   /** ATM vol as tenor goes to zero, and as it goes to infinity. */

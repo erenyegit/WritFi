@@ -1,8 +1,16 @@
+import { createHash, timingSafeEqual } from "node:crypto";
+
 import { NextRequest, NextResponse } from "next/server";
 
 import { runKeeper } from "@/lib/desk/keeper";
 import { allow, clientKey } from "@/lib/desk/ratelimit";
 import { errorLine } from "@/lib/desk/rpcFallback";
+
+/** Compared in constant time, so the answer's timing says nothing about the secret. */
+const sameText = (a: string, b: string) => {
+  const hash = (s: string) => createHash("sha256").update(s).digest();
+  return timingSafeEqual(hash(a), hash(b));
+};
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 60;
@@ -18,9 +26,9 @@ export const maxDuration = 60;
  */
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET;
-  const authorized = !secret || req.headers.get("authorization") === `Bearer ${secret}`;
+  const authorized = !secret || sameText(req.headers.get("authorization") ?? "", `Bearer ${secret}`);
   const dryRun = !authorized || req.nextUrl.searchParams.has("dry");
-  // A dry run still pages through every position on chain.
+  // A dry run can still start a scan of the chain.
   if (!authorized && !allow(clientKey(req, "keeper"), 10)) {
     return NextResponse.json({ error: "Too many requests. Wait a moment." }, { status: 429 });
   }

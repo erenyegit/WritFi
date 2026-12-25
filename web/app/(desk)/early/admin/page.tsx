@@ -410,7 +410,7 @@ function GiftPanel({ token, onGiven }: { token: string; onGiven: () => void }) {
           <p className="mt-1 text-[13px] text-ink-500">
             Gift &ldquo;{previewed.id}&rdquo;, {previewed.points} WP each, for the {previewed.wallets.length} wallet
             {previewed.wallets.length === 1 ? "" : "s"} previewed. {plan.already.length} already had it;{" "}
-            {plan.missing.length} not in Early access.
+            {plan.missing.length} not in Early access{plan.held?.length ? `; ${plan.held.length} held and given nothing` : ""}.
           </p>
           {list(given ? "Given to" : "Would get it", plan.credit)}
           {list("Already had it", plan.already)}
@@ -559,14 +559,11 @@ function StopPanel({ token }: { token: string }) {
 }
 
 /**
- * The contest's planned close, offered when none is set yet: 29 Nov 2026,
- * 21:00 UTC, which is 30 Nov 2026, 00:00 in Turkey (UTC+3). The field is in
- * UTC, so midnight in Turkey is entered as 21:00 the day before.
+ * "2026-11-29T21:00" (UTC) for a datetime field, from an ISO time. Empty when no
+ * close is set: Save sends the field as it is, so a date offered here would
+ * become the contest's close. Midnight in Turkey (UTC+3) is 21:00 the day before.
  */
-const CONTEST_CLOSE_DEFAULT = "2026-11-29T21:00";
-
-/** "2026-11-29T21:00" (UTC) for a datetime field, from an ISO time. */
-const toUtcField = (iso: string | null) => (iso ? new Date(iso).toISOString().slice(0, 16) : CONTEST_CLOSE_DEFAULT);
+const toUtcField = (iso: string | null) => (iso ? new Date(iso).toISOString().slice(0, 16) : "");
 const fmtUtc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 
 /**
@@ -577,7 +574,7 @@ const fmtUtc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
 function ContestPanel({ token }: { token: string }) {
   const [contest, setContest] = useState<ContestAdmin | null>(null);
   const [post, setPost] = useState("");
-  const [closes, setCloses] = useState(CONTEST_CLOSE_DEFAULT);
+  const [closes, setCloses] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);

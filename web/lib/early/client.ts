@@ -103,6 +103,10 @@ export function useEarly() {
   const alive = useRef(true);
   const signedIn = useRef(false);
   signedIn.current = !!me?.account;
+  /** What the page shows is a stand-in: /api/early/me has not answered yet. */
+  const failed = useRef(false);
+  /** Bumped when the account changes here: an answer asked for before that is out of date, and asked for again. */
+  const changes = useRef(0);
 
   const loadBoard = useCallback(() => {
     api<Board>("/api/early/board")
@@ -112,33 +116,39 @@ export function useEarly() {
 
   useEffect(() => {
     alive.current = true;
-    api<Me>("/api/early/me")
-      .then((m) => alive.current && setMe(m))
-      .catch((e: Error) => {
+    const loadMe = (): Promise<void> => {
+      const asked = changes.current;
+      return api<Me>("/api/early/me").then((m) => {
         if (!alive.current) return;
-        setError(e.message);
-        setMe({
-          account: null,
-          testnetOpen: false,
-          followOpen: false,
-          postOpen: false,
-          xConnect: false,
-          finalWavePost: null,
-          fridayPost: null,
-          settledPost: null,
-          contest: null,
-        });
+        if (asked !== changes.current) return loadMe();
+        failed.current = false;
+        setError(null);
+        setMe(m);
       });
+    };
+    loadMe().catch((e: Error) => {
+      if (!alive.current) return;
+      failed.current = true;
+      setError(e.message);
+      setMe({
+        account: null,
+        testnetOpen: false,
+        followOpen: false,
+        postOpen: false,
+        xConnect: false,
+        finalWavePost: null,
+        fridayPost: null,
+        settledPost: null,
+        contest: null,
+      });
+    });
     loadBoard();
     // A signed-in pass is read again with the board, so points, rank and
-    // friends move when a friend's referral lands while the page is open.
+    // friends move when a friend's referral lands while the page is open. So is
+    // one that never loaded (a deploy, say): it shows signed out until it does.
     const t = setInterval(() => {
       loadBoard();
-      if (signedIn.current) {
-        api<Me>("/api/early/me")
-          .then((m) => alive.current && setMe(m))
-          .catch(() => undefined); // keep the pass as it was
-      }
+      if (signedIn.current || failed.current) loadMe().catch(() => undefined); // keep the pass as it was
     }, 30_000);
     return () => {
       alive.current = false;
@@ -148,12 +158,16 @@ export function useEarly() {
 
   // The wallet was disconnected, which ended the session (useSignOutOnDisconnect): the pass goes with it.
   useEffect(() => {
-    const out = () => setMe((m) => (m ? { ...m, account: null } : m));
+    const out = () => {
+      changes.current += 1;
+      setMe((m) => (m ? { ...m, account: null } : m));
+    };
     window.addEventListener(EARLY_SIGNED_OUT, out);
     return () => window.removeEventListener(EARLY_SIGNED_OUT, out);
   }, []);
 
   const setAccount = useCallback((account: Account | null) => {
+    changes.current += 1;
     setMe((m) => ({
       account,
       testnetOpen: m?.testnetOpen ?? false,

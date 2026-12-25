@@ -20,6 +20,7 @@
  * stops new quotes.
  */
 
+import { envNumber as num } from "./config";
 import { isTestWriter } from "./testMode";
 
 export type Tier = "team" | "cohort" | "public";
@@ -56,10 +57,6 @@ export const cohortId = () => process.env.BETA_COHORT?.trim() || null;
 /** New beta positions only while this is "open"; anything else keeps them closed. */
 export const cohortOpen = () => process.env.BETA_STATUS?.trim().toLowerCase() === "open";
 
-const num = (raw: string | undefined, fallback: number, min: number, max: number) => {
-  const v = Number(raw);
-  return Number.isFinite(v) && v >= min && v <= max ? v : fallback;
-};
 
 /**
  * The cohort's limits. Defaults are deliberately small; each one is a starting
@@ -83,10 +80,14 @@ export function betaLimits() {
   };
 }
 
+/** The Earn page asks for two quotes at once: the board's ticket and the short test's. */
+const PUBLIC_SLOTS = 2;
+
 /**
  * The limits a held quote of this tier is checked against (admission.ts admit).
  * - cohort: the floors, the put reserve, the wallet limit and the wallet cap.
- * - public: the same without the wallet limit.
+ * - public: the same without the wallet limit; past PUBLIC_SLOTS live quotes,
+ *   or at the cap, a new question shares a nonce with an earlier one.
  * - team: only its calls are held, and only while a put reserve is set
  *   (teamCallHeld). They join the shared capacity and leave the USDC floor plus
  *   the reserve, so several live team calls cannot add up into the reserve. The
@@ -102,6 +103,7 @@ export function holdLimits(tier: Tier) {
     floorBtc: l.floorBtc,
     putReserveUsdc: l.putReserveUsdc,
     maxOpen: tier === "cohort" ? l.maxOpen : undefined,
+    shareAfter: tier === "public" ? PUBLIC_SLOTS : undefined,
     walletCapUsdc: walletCapUsdc(),
   };
 }
