@@ -13,7 +13,7 @@ export function Footer({ homeHref, soon = false }: { homeHref: string; soon?: bo
   const product = [
     { href: homeHref === "/early" ? "/earn" : "/", label: "Earn", soon },
     { href: "/positions", label: "Portfolio", soon },
-    { href: "/early", label: "Writ Points", soon: false },
+    ...(deployment.points ? [{ href: "/early", label: "Writ Points", soon: false }] : []),
     ...(homeHref === "/" ? [{ href: "/#how", label: "How it works", soon: false }] : []),
   ];
 

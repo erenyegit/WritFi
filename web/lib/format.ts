@@ -45,6 +45,18 @@ export function fmtUsdcPair(a: bigint, b: bigint): [string, string] {
   return pair;
 }
 
+/**
+ * USDC (1e6) to the unit, never rounded: "84.870001", "0.000001", "12.50".
+ * For amounts the contract moves exactly, such as an early close's price.
+ */
+export const fmtUsdcExact = (v: bigint) => {
+  const neg = v < 0n;
+  const a = neg ? -v : v;
+  const whole = (a / 1_000_000n).toLocaleString(LOCALE);
+  const frac = (a % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "").padEnd(2, "0");
+  return `${neg ? "-" : ""}${whole}.${frac}`;
+};
+
 /** USDC scaled 1e6 -> "$1,234.56". */
 export const fmtUsdc = (v: bigint) => fmtUsd(Number(v) / 1e6);
 

@@ -6,6 +6,19 @@
 export const coreAbi = [
   {
     "type": "function",
+    "name": "CLOSE_QUOTE_TYPEHASH",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "MIN_FALLBACK_DELAY",
     "inputs": [],
     "outputs": [
@@ -69,6 +82,204 @@ export const coreAbi = [
     "inputs": [],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "closeEarly",
+    "inputs": [
+      {
+        "name": "q",
+        "type": "tuple",
+        "internalType": "struct WritOptions.CloseQuote",
+        "components": [
+          {
+            "name": "positionId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "writer",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "maker",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payInBtc",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "costUsdc",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "costBtc",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "btcPrice",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "quoteDeadline",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "closeTerms",
+    "inputs": [
+      {
+        "name": "maker",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "tuple",
+        "internalType": "struct WritOptions.CloseTerms",
+        "components": [
+          {
+            "name": "enabled",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "shortTenor",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "normal",
+            "type": "tuple",
+            "internalType": "struct WritOptions.CloseWindow",
+            "components": [
+              {
+                "name": "minDelay",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "cutoff",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "short_",
+            "type": "tuple",
+            "internalType": "struct WritOptions.CloseWindow",
+            "components": [
+              {
+                "name": "minDelay",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "cutoff",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "closeWindow",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "enabled",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "opensAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "endsAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "closes",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "closedAt",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "paidInBtc",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "costUsdc",
+        "type": "uint128",
+        "internalType": "uint128"
+      },
+      {
+        "name": "costBtc",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "btcPrice",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -359,6 +570,72 @@ export const coreAbi = [
   },
   {
     "type": "function",
+    "name": "hashCloseQuote",
+    "inputs": [
+      {
+        "name": "q",
+        "type": "tuple",
+        "internalType": "struct WritOptions.CloseQuote",
+        "components": [
+          {
+            "name": "positionId",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "writer",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "maker",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payInBtc",
+            "type": "bool",
+            "internalType": "bool"
+          },
+          {
+            "name": "costUsdc",
+            "type": "uint128",
+            "internalType": "uint128"
+          },
+          {
+            "name": "costBtc",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "btcPrice",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "quoteDeadline",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "nonce",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "hashQuote",
     "inputs": [
       {
@@ -604,6 +881,25 @@ export const coreAbi = [
   },
   {
     "type": "function",
+    "name": "openedAt",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "oracle",
     "inputs": [],
     "outputs": [
@@ -709,6 +1005,44 @@ export const coreAbi = [
     "type": "function",
     "name": "renounceOwnership",
     "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "setCloseTerms",
+    "inputs": [
+      {
+        "name": "enabled",
+        "type": "bool",
+        "internalType": "bool"
+      },
+      {
+        "name": "shortTenor",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "minDelay",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "cutoff",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "shortMinDelay",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "shortCutoff",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
     "outputs": [],
     "stateMutability": "nonpayable"
   },
@@ -1078,6 +1412,55 @@ export const coreAbi = [
   },
   {
     "type": "event",
+    "name": "MakerCloseTermsUpdated",
+    "inputs": [
+      {
+        "name": "maker",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "enabled",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
+      },
+      {
+        "name": "shortTenor",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "minDelay",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "cutoff",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "shortMinDelay",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "shortCutoff",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "MakerDeposited",
     "inputs": [
       {
@@ -1185,6 +1568,55 @@ export const coreAbi = [
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "OptionClosed",
+    "inputs": [
+      {
+        "name": "id",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "writer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "maker",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "paidInBtc",
+        "type": "bool",
+        "indexed": false,
+        "internalType": "bool"
+      },
+      {
+        "name": "costUsdc",
+        "type": "uint128",
+        "indexed": false,
+        "internalType": "uint128"
+      },
+      {
+        "name": "costBtc",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "btcPrice",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
       }
     ],
     "anonymous": false
@@ -1428,6 +1860,26 @@ export const coreAbi = [
   },
   {
     "type": "error",
+    "name": "CloseMakerMismatch",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "CloseNotOffered",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "CloseNotYetOpen",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "CloseWindowEnded",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "ECDSAInvalidSignature",
     "inputs": []
   },
@@ -1481,6 +1933,16 @@ export const coreAbi = [
   {
     "type": "error",
     "name": "InsufficientMakerLiquidity",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "InvalidCloseCost",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "InvalidCloseTerms",
     "inputs": []
   },
   {

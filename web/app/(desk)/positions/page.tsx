@@ -5,11 +5,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { encodeAbiParameters, isAddress } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
+import { ClosedLine, CloseEarly } from "@/components/CloseEarly";
 import { ChartIcon, WalletIcon } from "@/components/Icons";
 import { WalletButton } from "@/components/WalletButton";
 import { coreAbi, PositionState, type OnchainPosition } from "@/lib/abi";
 import { CORE_ADDRESS, txUrl } from "@/lib/addresses";
 import { getSettlementUpdate } from "@/lib/api";
+import { deployment } from "@/lib/deployments";
 import { giwaSepolia } from "@/lib/chain";
 import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
@@ -238,7 +240,7 @@ function Book({
         <Stat label="Open positions" value={String(summary.open)} />
         <Stat label="USDC locked" value={fmtUsdcAmount(summary.usdcLocked)} />
         <Stat label="BTC locked" value={fmtBtc8(summary.btcLocked)} />
-        <Stat label="Premium received" value={`${fmtPremium(summary.premium)} USDC`} note="Yours in every outcome" />
+        <Stat label="Premium received" value={`${fmtPremium(summary.premium)} USDC`} note={deployment.earlyClose ? "Yours to keep; an early close has its own price" : "Yours in every outcome"} />
       </dl>
 
       <div className="flex gap-6 border-b border-paper-line">
@@ -250,19 +252,25 @@ function Book({
               tab === t ? "border-ink text-ink" : "border-transparent text-ink-500 hover:text-ink"
             }`}
           >
-            {t === "open" ? `Open (${summary.open})` : `Settled (${summary.settled})`}
+            {t === "open"
+              ? `Open (${summary.open})`
+              : `${deployment.earlyClose ? "Settled & closed" : "Settled"} (${summary.settled})`}
           </button>
         ))}
       </div>
 
       {shown.length === 0 ? (
         <p className="py-6 text-[14px] text-ink-500">
-          {tab === "open" ? "Nothing open right now." : "Nothing has settled yet."}
+          {tab === "open"
+            ? "Nothing open right now."
+            : deployment.earlyClose
+              ? "Nothing has settled or closed yet."
+              : "Nothing has settled yet."}
         </p>
       ) : (
         <div className="sheet divide-y divide-paper-line">
           {shown.map((r) => (
-            <PositionRow key={String(r.id)} row={r} now={now} spot={spot} onSettled={reload} />
+            <PositionRow key={String(r.id)} row={r} now={now} spot={spot} canAct={canAct} onSettled={reload} />
           ))}
         </div>
       )}
@@ -280,7 +288,19 @@ function Stat({ label, value, note }: { label: string; value: string; note?: str
   );
 }
 
-function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spot?: number; onSettled: () => void }) {
+function PositionRow({
+  row,
+  now,
+  spot,
+  canAct,
+  onSettled,
+}: {
+  row: Row;
+  now: number;
+  spot?: number;
+  canAct: boolean;
+  onSettled: () => void;
+}) {
   const { id, pos } = row;
   const tx = useTx();
   const expiry = Number(pos.expiry);
@@ -309,7 +329,9 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
   };
 
   let status: React.ReactNode;
-  if (!open) {
+  if (pos.state === PositionState.Closed) {
+    status = <ClosedLine id={id} pos={pos} />;
+  } else if (!open) {
     const fixed = fmtPrice8(pos.settlementPrice, 2);
     status = pos.isPut ? (
       pos.assigned ? (
@@ -390,6 +412,11 @@ function PositionRow({ row, now, spot, onSettled }: { row: Row; now: number; spo
           </a>
         )}
       </div>
+      {deployment.earlyClose && open && !expired && (
+        <div className="md:col-span-4 md:col-start-2">
+          <CloseEarly id={id} pos={pos} now={now} canAct={canAct} onClosed={onSettled} />
+        </div>
+      )}
     </div>
   );
 }
