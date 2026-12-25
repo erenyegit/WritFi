@@ -180,7 +180,7 @@ export interface TradeCount {
   points: number;
   /** Of the positions this call counted, those past the day's limit, with no WP. */
   capped: number;
-  /** Set when the wallet's WP is held (wpHold.ts): its positions are counted with no WP. */
+  /** Set when the wallet earns no WP (wpHold.ts, wpStop.ts): its positions are counted with none. */
   held?: true;
 }
 
@@ -212,7 +212,7 @@ export async function countTrades(
     /** The opening this call checked, set on the positions its log showed. */
     tx?: { hash: string; ids: readonly string[] } | null;
     firstStep: (q: Q, firstPosition: string) => Promise<number>;
-    /** WP held after a review: count the positions, credit none and leave the step alone. */
+    /** WP held after a review, or stopped: count the positions, credit none and leave the step alone. */
     held?: boolean;
   },
 ): Promise<TradeCount> {
@@ -223,12 +223,13 @@ export async function countTrades(
   const ids = [...new Set(input.ids)].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
   // What the wallet has so far, and its extra positions credited today: the
   // credited rows counted since 00:00 UTC, less the first-position step's own
-  // row when that was counted today too.
+  // row when that was counted today too (and credited: it is not on a wallet that was blocked then).
   const [had] = await q<{ before: number; extra_today: number; now_ms: number }>(
     `select count(*)::int as before,
             (extract(epoch from now()) * 1000)::float8 as now_ms,
             (count(*) filter (where credited and counted_at >= ${DAY_START}))::int
-              - (case when min(counted_at) >= ${DAY_START} then 1 else 0 end) as extra_today
+              - (case when min(counted_at) >= ${DAY_START}
+                       and (array_agg(credited order by counted_at, position::numeric))[1] then 1 else 0 end) as extra_today
        from early_trades where address = $1 and chain_id = $2 and contract = $3`,
     [address, chainId, contract],
   );

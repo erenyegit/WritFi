@@ -24,7 +24,7 @@ export async function POST(req: NextRequest) {
     const body = ((await req.json().catch(() => null)) ?? {}) as { tx?: unknown };
     const sync = await syncTrades(address, { tx: body.tx });
     return NextResponse.json(
-      { account: await getAccount(address), added: { points: sync.points, positions: sync.added, capped: sync.capped } },
+      { account: await getAccount(address), added: { points: sync.points, positions: sync.added, capped: sync.capped, pending: sync.pending } },
       { headers: noStore },
     );
   } catch (err) {

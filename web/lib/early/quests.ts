@@ -212,6 +212,8 @@ export const ARTICLE_QUESTION = {
 export interface OpenSteps {
   /** The desk's maker is funded for the testnet round. */
   testnet: boolean;
+  /** The first position's WP wait for the end of its UTC day before they are added (wpPending.ts). */
+  firstOptionWaits: boolean;
   /** The site can check follows of @Writ_Fi on X. */
   follow: boolean;
   /** The site can look posts up on X, which also finds reposts. */

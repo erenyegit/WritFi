@@ -20,8 +20,11 @@ import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
 
 import { SignInButton } from "./AccountPanel";
 
-/** `current` is the first step still to do; it is the one the page points at. */
-export type QuestState = "done" | "current" | "open" | "closed";
+/**
+ * `current` is the first step still to do; it is the one the page points at.
+ * `pending` is done, with its WP still to be added (Account.pending).
+ */
+export type QuestState = "done" | "pending" | "current" | "open" | "closed";
 
 /** The outcome of Sign in with X as the page tells it: a problem, or just information. */
 export interface XNotice {
@@ -53,6 +56,8 @@ interface Props {
   settledPost: string | null;
   /** The X contest, once its challenge post is set. */
   contest: OpenSteps["contest"];
+  /** The first position's WP wait for the end of its UTC day. */
+  firstOptionWaits: boolean;
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
   auth: SignIn;
@@ -103,6 +108,7 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
               {quest.title}
             </span>
             {done && <Tag tone="good">Done</Tag>}
+            {state === "pending" && <Tag tone="muted">Pending</Tag>}
             {quest.isNew && !done && <Tag tone="brand">New</Tag>}
             {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
             {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
@@ -124,7 +130,7 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
             <span />
           ) : (
             <span
-              className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
+              className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || state === "pending" || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
             >
               +{quest.points}
               <span className="ml-1 text-[11px] text-ink-400">WP</span>
@@ -154,6 +160,12 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
                   <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
                     First position: {quest.points} WP. Additional positions each day (UTC): {describeTradeTiers()}, up
                     to {MAX_EXTRA_WP_PER_DAY} WP a day.
+                  </p>
+                )}
+                {rest.firstOptionWaits && !done && state !== "pending" && (
+                  <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
+                    The {quest.points} WP for your first position are pending until its day ends at 00:00 UTC, and are
+                    confirmed after that, usually within a few hours.
                   </p>
                 )}
                 <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
@@ -219,6 +231,17 @@ function Controls({
             Open the desk
           </Link>
         )}
+      </p>
+    );
+  }
+  if (state === "pending" && account?.pending) {
+    return (
+      <p className="max-w-lg text-[13.5px] leading-snug text-ink-500">
+        {account.trades.counted} position{account.trades.counted === 1 ? "" : "s"} counted. The {account.pending.firstOption}{" "}
+        WP for your first one are pending: they are not in your total or rank yet.{" "}
+        {account.pending.after && Date.parse(account.pending.after) <= Date.now()
+          ? "Its day has ended, and they are being confirmed."
+          : "They are confirmed after this day ends at 00:00 UTC, usually within a few hours."}
       </p>
     );
   }

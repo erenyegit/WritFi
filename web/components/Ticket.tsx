@@ -207,7 +207,7 @@ export function Ticket({
    * (null when its id did not decode), and all the call added, which takes in
    * earlier positions counted at the same time.
    */
-  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean } | null>(null);
+  const [earned, setEarned] = useState<{ own: number | null; total: number; capped: boolean; pending: number } | null>(null);
   const requestId = useRef(0);
   const completedFor = useRef<string | null>(null);
   /** When the current quote arrived (unix seconds): its life is its deadline minus this. */
@@ -379,6 +379,8 @@ export function Ticket({
           total: r.added.points,
           // Counted past the day's limit of extra positions: no WP for it.
           capped: (r.added.capped ?? 0) > 0,
+          // The wallet's first position: its WP wait for the end of the UTC day.
+          pending: r.added.pending ?? 0,
         }),
       )
       .catch(() => setEarned(null));
@@ -455,6 +457,15 @@ export function Ticket({
               : earned.total > earned.own
                 ? `+${earned.own} WP for this position. With earlier positions counted now, ${earned.total} WP in all were added to your Early access pass.`
                 : `+${earned.own} WP for this position, added to your Early access pass.`}{" "}
+            <Link href="/early#steps" className="link">
+              See your points
+            </Link>
+          </p>
+        )}
+        {earned && earned.pending > 0 && (
+          <p className="mt-3 text-[14.5px] text-ink">
+            {earned.pending} WP for your first position are pending. They are not in your total yet, and are confirmed
+            after this day ends at 00:00 UTC.{" "}
             <Link href="/early#steps" className="link">
               See your points
             </Link>

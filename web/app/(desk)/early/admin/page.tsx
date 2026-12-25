@@ -3,9 +3,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { addressUrl } from "@/lib/addresses";
-import { contestAdmin, exportRows, giftPoints, setContestAdmin, type ContestAdmin, type GiftPlan } from "@/lib/early/client";
+import {
+  contestAdmin,
+  exportRows,
+  giftPoints,
+  setContestAdmin,
+  walletStops,
+  type ContestAdmin,
+  type GiftPlan,
+} from "@/lib/early/client";
 import { contestCsv, safeHref } from "@/lib/early/entryLink";
 import type { ExportRow } from "@/lib/early/types";
+import type { WalletStops } from "@/lib/early/wpStop";
 
 const TOKEN_KEY = "writ:early-admin";
 
@@ -263,6 +272,8 @@ export default function EarlyAdminPage() {
           <ContestPanel token={token.trim()} />
 
           <GiftPanel token={token.trim()} onGiven={() => void load(token.trim())} />
+
+          <StopPanel token={token.trim()} />
         </>
       )}
     </div>
@@ -404,6 +415,143 @@ function GiftPanel({ token, onGiven }: { token: string; onGiven: () => void }) {
           {list(given ? "Given to" : "Would get it", plan.credit)}
           {list("Already had it", plan.already)}
           {list("Not in Early access", plan.missing)}
+          {list("Held: nothing credited", plan.held ?? [])}
+          {list("Stopped: on record at 0 WP", plan.stopped ?? [])}
+        </div>
+      )}
+    </section>
+  );
+}
+
+const utc = (iso: string) => `${iso.slice(0, 16).replace("T", " ")} UTC`;
+
+/**
+ * One wallet's WP stops: why it earns no new WP, since when, and the release.
+ * Every action needs a name and a reason, and stays on the record below it.
+ */
+function StopPanel({ token }: { token: string }) {
+  const [address, setAddress] = useState("");
+  const [by, setBy] = useState("");
+  const [note, setNote] = useState("");
+  const [wallet, setWallet] = useState<WalletStops | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const send = async (action?: "release" | "reopen" | "exempt" | "unexempt") => {
+    setBusy(true);
+    setError(null);
+    try {
+      // An action is about the wallet on screen, whatever the field says now.
+      setWallet(await walletStops(token, action && wallet ? { address: wallet.address, action, by, note } : { address: address.trim() }));
+      if (action) setNote("");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      if (!action) setWallet(null);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const open = wallet?.stops.some((s) => !s.releasedAt) ?? false;
+  const released = wallet?.stops.some((s) => s.releasedAt) ?? false;
+  const ready = !busy && by.trim().length > 1 && note.trim().length > 2;
+
+  return (
+    <section className="mt-14 max-w-3xl border-t border-paper-line pt-10">
+      <div className="eyebrow">WP stops</div>
+      <h2 className="display mt-3 text-[26px] leading-tight">Why a wallet earns no new WP</h2>
+      <p className="mt-2 text-[14.5px] leading-relaxed text-ink-500">
+        A stop leaves the balance as it is and adds nothing to it. A released wallet earns again from then on; what it
+        did meanwhile stays at 0 WP. To make up for it, give a gift.
+      </p>
+      <form
+        className="mt-5 flex max-w-xl gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (address.trim()) void send();
+        }}
+      >
+        <input
+          value={address}
+          onChange={(e) => setAddress(e.target.value)}
+          placeholder="0x… wallet"
+          aria-label="Wallet"
+          className={`${field} mt-0 font-mono text-[12.5px]`}
+        />
+        <button className="btn-quiet btn-sm h-10" disabled={busy || !address.trim()}>
+          Look up
+        </button>
+      </form>
+      {error && <p className="mt-3 text-[13.5px] text-bad">{error}</p>}
+      {wallet && (
+        <div className="sheet mt-5 px-5 py-4 text-[14px]">
+          <p className="break-all font-mono text-[12.5px] text-ink">{wallet.address}</p>
+          <p className="mt-1 font-medium text-ink">
+            {wallet.exempt
+              ? `Exempt: no rule stops it (${wallet.exempt.reason}, ${wallet.exempt.by}).`
+              : open
+                ? wallet.enforced
+                  ? "Stopped: earns no new WP."
+                  : "Stop on record, not in force: stops are off on this deployment."
+                : "Not stopped."}
+            {wallet.held ? " Its balance is also held after a review." : ""}
+          </p>
+          {wallet.stops.map((s) => (
+            <details key={s.rule} className="mt-3 border-t border-paper-line pt-3">
+              <summary className="cursor-pointer text-[13.5px] text-ink">
+                Rule {s.rule}, since {utc(s.since)}
+                {s.releasedAt ? ` · released ${utc(s.releasedAt)} by ${s.releasedBy}: ${s.note}` : ""}
+              </summary>
+              <p className="mt-2 text-[12.5px] text-ink-500">
+                {s.version} · {s.source} · matched on chain {utc(s.detectedAt)} · read to final block {s.finalBlock}
+              </p>
+              <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all font-mono text-[12px] text-ink-500">
+                {JSON.stringify(s.evidence, null, 1)}
+                {"\n"}
+                {s.txs.join("\n")}
+              </pre>
+            </details>
+          ))}
+          <div className="mt-4 grid gap-3 border-t border-paper-line pt-4 sm:grid-cols-2">
+            <label className="text-[13px] text-ink-500">
+              Your name
+              <input value={by} onChange={(e) => setBy(e.target.value)} className={field} />
+            </label>
+            <label className="text-[13px] text-ink-500">
+              Reason
+              <input value={note} onChange={(e) => setNote(e.target.value)} className={field} />
+            </label>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {open && (
+              <button className="btn-ink btn-sm" disabled={!ready} onClick={() => void send("release")}>
+                Release
+              </button>
+            )}
+            {released && !wallet.exempt && (
+              <button className="btn-quiet btn-sm" disabled={!ready} onClick={() => void send("reopen")}>
+                Take the release back
+              </button>
+            )}
+            <button
+              className="btn-quiet btn-sm"
+              disabled={!ready}
+              onClick={() => void send(wallet.exempt ? "unexempt" : "exempt")}
+            >
+              {wallet.exempt ? "End the exemption" : "Exempt for good"}
+            </button>
+          </div>
+          {wallet.log.length > 0 && (
+            <ul className="mt-4 space-y-0.5 border-t border-paper-line pt-3 text-[12.5px] text-ink-500">
+              {wallet.log.map((l, i) => (
+                <li key={i}>
+                  {utc(l.at)} · {l.action}
+                  {l.rule ? ` ${l.rule}` : ""} · {l.by}
+                  {l.note ? `: ${l.note}` : ""}
+                </li>
+              ))}
+            </ul>
+          )}
         </div>
       )}
     </section>

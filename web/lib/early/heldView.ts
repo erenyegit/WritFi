@@ -17,6 +17,9 @@ export function accountView(account: Account, held: boolean): Account {
     referrals: { ...account.referrals, points: 0, recent: [] },
     trades: { ...account.trades, extra: 0 },
     gifts: 0,
+    // Nothing that waits is promised either: the first position is a step done, like the others.
+    pending: null,
+    done: account.pending?.firstOption ? [...account.done, "testnet"] : account.done,
   };
 }
 

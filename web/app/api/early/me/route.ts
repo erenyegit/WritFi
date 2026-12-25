@@ -13,6 +13,7 @@ import {
   testnetQuestOpen,
   xConnectOpen,
 } from "@/lib/early/store";
+import { firstOptionWaits } from "@/lib/early/wpPending";
 import { X_URL } from "@/lib/site";
 
 export const dynamic = "force-dynamic";
@@ -31,6 +32,7 @@ export async function GET(req: NextRequest) {
       {
         account,
         testnetOpen: testnetQuestOpen(),
+        firstOptionWaits: firstOptionWaits(),
         followOpen: followQuestOpen(),
         postOpen: postQuestOpen(),
         xConnect: xConnectOpen(),

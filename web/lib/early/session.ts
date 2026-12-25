@@ -191,3 +191,12 @@ export function isAdmin(req: NextRequest) {
   const given = req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "";
   return equal(given, token);
 }
+
+/** The points watch, sending wallets to stop (wpStop.ts): its own secret, good for nothing else. */
+export function isStopSender(req: NextRequest) {
+  const token = process.env.EARLY_STOPS_TOKEN;
+  if (!token || token.length < 32) {
+    throw new EarlyUnavailable("Stops are not configured on this deployment (EARLY_STOPS_TOKEN).");
+  }
+  return equal(req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "", token);
+}

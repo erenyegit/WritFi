@@ -67,9 +67,11 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   // Open to the beta group only: closed for anyone else, with a note saying so.
   const betaOnly = (q: Quest) => (q.id === "testnet" && open.testnet ? testnetBetaOnly : null);
   const isOpen = (q: Quest) => isStepOpen(q.id, open) && !betaOnly(q);
-  const next = quests.find((q) => !isDone(q) && isOpen(q));
+  // Done, with its WP still to be added (Account.pending).
+  const isPending = (q: Quest) => q.id === "testnet" && !isDone(q) && !!account?.pending?.firstOption;
+  const next = quests.find((q) => !isDone(q) && !isPending(q) && isOpen(q));
   const states: QuestState[] = quests.map((q) =>
-    isDone(q) ? "done" : !isOpen(q) ? "closed" : q === next ? "current" : "open",
+    isDone(q) ? "done" : isPending(q) ? "pending" : !isOpen(q) ? "closed" : q === next ? "current" : "open",
   );
 
   // The step picked ("none" once the open one is closed), else the one open before
@@ -96,6 +98,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
   const fromFriends = account?.referrals.points ?? 0;
   const fromPositions = account?.trades.extra ?? 0;
   const fromGifts = account?.gifts ?? 0;
+  const waiting = (account?.pending?.firstOption ?? 0) + (account?.pending?.friendsPoints ?? 0);
   // A pass shown by its total alone (Account.breakdown): no dial and no WP by source, only the total.
   const breakdown = account?.breakdown !== false;
 
@@ -156,6 +159,14 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
               <span className="num text-ink">{fmt(fromGifts)} WP</span>
             </div>
           )}
+          {/* Not on the pass yet, so under no total: the first position's until its day has been checked. */}
+          {breakdown && waiting > 0 && (
+            <div className="dotted-row">
+              <span className="text-ink-500">Pending, not in your total</span>
+              <span className="leader" />
+              <span className="num text-ink-400">{fmt(waiting)} WP</span>
+            </div>
+          )}
           {/* The pass's real number, steps, friends and positions together: the panel's largest figure, so the dial's step count above does not read as it. */}
           <div className="!mt-4 flex items-end justify-between gap-3 border-t border-paper-rule pt-4">
             <span className="pb-1 text-[14.5px] font-medium text-ink">Total points</span>
@@ -212,6 +223,7 @@ export function QuestBoard({ loading, account, open, testnetBetaOnly, inviteUrl,
                       fridayPost={open.fridayPost}
                       settledPost={open.settledPost}
                       contest={open.contest}
+                      firstOptionWaits={open.firstOptionWaits}
                       onAccount={onAccount}
                       auth={auth}
                     />
