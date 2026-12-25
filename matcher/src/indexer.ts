@@ -2,7 +2,7 @@ import { decodeEventLog } from "viem";
 
 import { clearingAbi } from "../shared/abi.ts";
 import type { Address } from "../shared/orders.ts";
-import { isRetryableRead } from "./chain.ts";
+import { isRetryableRead, safeError } from "./chain.ts";
 import type { Chain } from "./chain.ts";
 import type { Db } from "./db.ts";
 import type { Engine } from "./engine.ts";
@@ -21,16 +21,29 @@ export interface IndexerPace {
   catchupIntervalMs: number;
   /** Most blocks one eth_getLogs asks for (the public RPC answers up to 10,000). */
   rangeBlocks: bigint;
+  /**
+   * Blocks below the cursor every read covers again. The head and the logs can be
+   * answered by different backends: one that is behind the head returns what it
+   * has, without an error, and a cursor that moved on would never see the rest.
+   */
+  overlapBlocks: bigint;
+  /** Wait between checks that every series listed on chain is known. */
+  seriesCheckMs: number;
   /** First wait after a read refused for load; doubles on each refusal in a row. */
   backoffMs: number;
   /** The longest that wait grows to. */
   maxBackoffMs: number;
 }
 
+/** The most blocks the public RPC answers per eth_getLogs. */
+export const MAX_RANGE_BLOCKS = 10_000n;
+
 export const DEFAULT_PACE: IndexerPace = {
   intervalMs: 500,
   catchupIntervalMs: 2_000,
   rangeBlocks: 2_000n,
+  overlapBlocks: 10n,
+  seriesCheckMs: 60_000,
   backoffMs: 5_000,
   maxBackoffMs: 60_000,
 };
@@ -64,9 +77,12 @@ const TRADE_EVENT = clearingAbi.find((x: any) => x.type === "event" && x.name ==
 const PROGRESS_EVERY_MS = 60_000;
 
 /**
- * Follows the clearing contract's events from a stored cursor. Each block range
- * is processed once; the cursor is saved after the range is applied, and every
- * handler is idempotent, so a replayed range changes nothing.
+ * Follows the clearing contract's events from a stored cursor, saved after each
+ * range is applied. Every read starts `overlapBlocks` below the cursor, so a log
+ * that a lagging backend left out is picked up by a later read. Logs already
+ * applied are skipped (their account reads would cost RPC calls for nothing);
+ * after a restart that memory is empty and they are applied once more, which
+ * changes nothing: every handler is idempotent.
  */
 export class Indexer {
   private timer: NodeJS.Timeout | null = null;
@@ -83,6 +99,12 @@ export class Indexer {
   /** Holder backfill: last block read and the block it ends at; null once done. */
   backfill: { cursor: bigint; target: bigint } | null = null;
   private lastBackfillLogAt = 0;
+  /** Logs applied in blocks the next read covers again: key to block. */
+  private applied = new Map<string, bigint>();
+  /** When the known series were last compared with the chain's count (ms). */
+  private seriesCheckedAt = Date.now();
+  /** When a read last succeeded (ms). */
+  lastReadAt = Date.now();
   /** Accounts whose cached balance missed a series the backfill found. */
   private toRefresh = new Set<string>();
 
@@ -126,7 +148,8 @@ export class Indexer {
   /**
    * Whether `series_holders` holds every Trade up to `block`: the backfill is done
    * and the live cursor has passed it. The keeper waits for this before it calls a
-   * series fully settled.
+   * series fully settled. (It asks for a block after the expiry, and trading stops a
+   * minute before that, so the reads that overlap have covered every Trade by then.)
    */
   holdersCover(block: bigint): boolean {
     return this.backfill === null && this.cursor >= block;
@@ -160,6 +183,7 @@ export class Indexer {
       const result = await this.read();
       this.limitedInARow = 0;
       this.backoffMs = 0;
+      this.lastReadAt = Date.now();
       this.logProgress(result);
       return result;
     } catch (err) {
@@ -245,6 +269,15 @@ export class Indexer {
     if (this.toRefresh.size) await this.refreshQueued();
     const head = await this.chain.client.getBlockNumber();
     this.head = head;
+    if (Date.now() - this.seriesCheckedAt >= this.pace.seriesCheckMs) {
+      this.seriesCheckedAt = Date.now();
+      // A failure waits for the next check: it must not hold up the event reads.
+      const added = await this.engine.syncSeries().catch((err) => {
+        console.error("[indexer] series check:", safeError(err));
+        return [];
+      });
+      if (added.length) console.error(`[indexer] series ${added.join(", ")} listed on chain without their event being seen; added`);
+    }
     if (head <= this.cursor) {
       // Live reads come first; the backfill uses only ticks with nothing new to read.
       if (this.backfill) {
@@ -253,8 +286,18 @@ export class Indexer {
       }
       return "at_head";
     }
-    const to = head - this.cursor > this.pace.rangeBlocks ? this.cursor + this.pace.rangeBlocks : head;
-    const logs = await this.chain.client.getLogs({ address: this.chain.clearing, fromBlock: this.cursor + 1n, toBlock: to });
+    // The overlap counts towards the most blocks one eth_getLogs may ask for.
+    const most = MAX_RANGE_BLOCKS - this.pace.overlapBlocks;
+    const range = this.pace.rangeBlocks < most ? this.pace.rangeBlocks : most;
+    const to = head - this.cursor > range ? this.cursor + range : head;
+    const again = this.cursor + 1n - this.pace.overlapBlocks;
+    // Nothing of this contract is older than its deploy block (or block 1).
+    const oldest = this.startBlock > 0n ? this.startBlock : 1n;
+    const from = again > oldest ? again : oldest < this.cursor + 1n ? oldest : this.cursor + 1n;
+    const found = await this.chain.client.getLogs({ address: this.chain.clearing, fromBlock: from, toBlock: to });
+    // The block hash is part of the key: a log mined again in another block is new.
+    const logKey = (l: (typeof found)[number]) => `${l.blockHash}:${l.transactionHash}:${l.logIndex}`;
+    const logs = found.filter((l) => !this.applied.has(logKey(l)));
     const dirty = new Set<string>();
     const withdrawn = new Set<string>();
     const holders: { seriesId: number; account: string }[] = [];
@@ -295,7 +338,7 @@ export class Indexer {
           await this.engine.onSessionRevoked(a.account, a.key);
           break;
         case "EpochBumped":
-          await this.engine.onEpoch(a.account);
+          await this.engine.onEpoch(a.account, BigInt(a.epoch));
           break;
         case "OrderClosed":
           await this.engine.onOrderClosed(a.account, BigInt(a.nonce));
@@ -308,6 +351,9 @@ export class Indexer {
     for (const acct of dirty) if (!withdrawn.has(acct)) await this.engine.refreshAccount(acct as Address);
     for (const acct of withdrawn) await this.engine.enforceReserve(acct as Address);
     this.cursor = to;
+    // Only now: a range cut short above is applied again as a whole.
+    for (const l of logs) this.applied.set(logKey(l), l.blockNumber ?? to);
+    for (const [k, block] of this.applied) if (block <= to - this.pace.overlapBlocks) this.applied.delete(k);
     await this.db.setMeta("indexer_cursor", to.toString());
     return to >= head ? "at_head" : "behind";
   }

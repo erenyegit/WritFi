@@ -11,7 +11,9 @@ import { test } from "node:test";
 import { encodeAbiParameters, encodeEventTopics, type Hex } from "viem";
 
 import { clearingAbi } from "../shared/abi.ts";
+import { orderToJson } from "../shared/orders.ts";
 import { Db } from "../src/db.ts";
+import { Engine } from "../src/engine.ts";
 import { DEFAULT_PACE, Indexer, nextDelay } from "../src/indexer.ts";
 
 const limited = () =>
@@ -93,9 +95,9 @@ test(
     assert.equal(await ix.tick(), "at_head", "the last range reaches the head");
     assert.equal(await ix.tick(), "at_head", "nothing new");
     assert.deepEqual(ranges, [
-      [1_001n, 3_000n],
-      [3_001n, 5_000n],
-      [5_001n, 5_500n],
+      [1_001n, 3_000n], // never below the deploy block
+      [2_991n, 5_000n], // every later read covers the last 10 blocks again
+      [4_991n, 5_500n],
     ]);
     assert.equal(ix.cursor, 5_500n);
     assert.equal(ix.head, 5_500n);
@@ -173,7 +175,7 @@ function tradeLog(seriesId: number, maker: string, taker: string, blockNumber: b
     [{ type: "uint256" }, { type: "uint256" }, { type: "bool" }, { type: "uint64" }, { type: "uint64" }],
     [1n, 2n, true, 1n, 100n],
   );
-  return { topics, data, blockNumber, args: { seriesId: BigInt(seriesId), maker, taker } };
+  return { topics, data, blockNumber, blockHash: `0xb${blockNumber}`, transactionHash: `0xt${blockNumber}`, logIndex: 0, args: { seriesId: BigInt(seriesId), maker, taker } };
 }
 
 /**
@@ -268,7 +270,7 @@ test(
     assert.equal(await db.getMeta("holders_backfill"), "done");
     assert.deepEqual(
       reads.map((r) => `${r.kind} ${r.from}-${r.to}`),
-      ["live 5001-5200", "backfill 1-2000", "backfill 2001-4000", "backfill 4001-5000"],
+      ["live 4991-5200", "backfill 1-2000", "backfill 2001-4000", "backfill 4001-5000"],
     );
     assert.deepEqual(await db.holdersOf(3), [M, X, Y, Z].map((a) => a.toLowerCase()), "every holder once");
     assert.deepEqual(await db.holdersOf(4), [M, Y].map((a) => a.toLowerCase()));
@@ -353,5 +355,172 @@ test(
     ix.head = 9_000n; // a head read that found the cursor behind
     assert.equal(ix.holdersComplete, false, "behind the head is not complete");
     await db.close();
+  }),
+);
+
+// ---------------------------------------------------------------- lagging backends
+
+const ACCT = "0x00000000000000000000000000000000000000aa" as Hex;
+const KEY2 = "0x00000000000000000000000000000000000000bb" as Hex;
+
+/** Any clearing event as the RPC returns it. */
+function eventLog(eventName: string, args: Record<string, unknown>, blockNumber: bigint, logIndex = 0) {
+  const ev = clearingAbi.find((x: any) => x.type === "event" && x.name === eventName) as any;
+  const rest = ev.inputs.filter((i: any) => !i.indexed);
+  return {
+    topics: encodeEventTopics({ abi: [ev], eventName, args } as any),
+    data: encodeAbiParameters(rest, rest.map((i: any) => args[i.name])),
+    blockNumber,
+    blockHash: `0xb${blockNumber}`,
+    transactionHash: `0xt${blockNumber}`,
+    logIndex,
+  };
+}
+
+const newOrder = (nonce: bigint, signer: Hex, epoch: bigint) =>
+  orderToJson({ account: ACCT, signer, seriesId: 5n, isBuy: true, lots: 1n, limitPrice: 100n, tif: 0, reduceOnly: false, nonce, epoch, expiry: 9_999_999_999n });
+
+/** A real engine and database behind a chain whose getLogs sees only the blocks up to `logsHead`. */
+async function lagged(logs: ReturnType<typeof eventLog>[], count = 6) {
+  const db = await Db.open(null);
+  await db.setMeta("indexer_cursor", "98");
+  await db.setMeta("holders_backfill", "done");
+  const state = { head: 100n, logsHead: 100n, accountReads: 0, seriesCount: count };
+  const chain = {
+    clearing: "0x0000000000000000000000000000000000000001",
+    client: {
+      getBlockNumber: async () => state.head,
+      getLogs: async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) => logs.filter((l) => l.blockNumber >= fromBlock && l.blockNumber <= toBlock && l.blockNumber <= state.logsHead),
+    },
+    seriesCount: async () => state.seriesCount,
+    getSeries: async (id: number) => ({ id, expiry: 9_999_999_999, strike: 60_000, isCall: true, state: 0, collateralPerLot: 1n }),
+    async readAccount() {
+      state.accountReads++;
+      return { balance: 10n ** 12n, locked: 0n, epoch: 3n, positions: new Map(), settled: new Map(), refreshedAt: 0 };
+    },
+  };
+  const make = () => {
+    const e = new Engine(db, chain as any, { now: () => 1_800_000_000, index: null } as any, chain.clearing as Hex);
+    e.logEvents = false;
+    return e;
+  };
+  return { db, state, chain, make };
+}
+
+test(
+  "I11 a log the lagging backend left out is read by a later tick, and applied once",
+  quiet(async () => {
+    const { db, state, chain, make } = await lagged([eventLog("SeriesListed", { seriesId: 5n, expiry: 1n, strike: 1n, isCall: true, collateralPerLot: 1n }, 100n), eventLog("Deposited", { account: ACCT, amount: 7n, value: 7n }, 99n)]);
+    const e = make();
+    const ix = new Indexer(e, chain as any, db, 1n);
+    await ix.init();
+    state.logsHead = 99n; // getBlockNumber said 100, getLogs is answered one block behind, without an error
+    assert.equal(await ix.tick(), "at_head");
+    assert.equal(ix.cursor, 100n);
+    assert.equal(e.series.has(5), false);
+    state.head = 105n;
+    state.logsHead = 105n;
+    assert.equal(await ix.tick(), "at_head");
+    assert.equal(e.series.has(5), true, "picked up by the overlap");
+    assert.equal(state.accountReads, 1, "the deposit read again in the overlap costs no second account read");
+    for (state.head = 106n; state.head < 120n; state.head++) await ix.tick();
+    assert.equal(state.accountReads, 1);
+    assert.equal((ix as any).applied.size, 0, "logs below the overlap are forgotten");
+    await db.close();
+  }),
+);
+
+test(
+  "I12 every handler is idempotent: a restart applies the overlap again and nothing changes",
+  quiet(async () => {
+    const { db, state, chain, make } = await lagged([
+      eventLog("SeriesListed", { seriesId: 5n, expiry: 1n, strike: 1n, isCall: true, collateralPerLot: 1n }, 99n, 0),
+      eventLog("Deposited", { account: ACCT, amount: 7n, value: 7n }, 99n, 1),
+      eventLog("SessionAuthorized", { account: ACCT, key: KEY2, expiry: 1_900_000_000n }, 99n, 2),
+      eventLog("SessionAuthorized", { account: ACCT, key: M as Hex, expiry: 1_900_000_000n }, 99n, 3),
+      eventLog("Trade", { seriesId: 5n, maker: ACCT, taker: KEY2, makerNonce: 1n, takerNonce: 2n, takerIsBuy: true, lots: 1n, price: 100n }, 100n, 0),
+      eventLog("Withdrawn", { account: ACCT, amount: 1n, value: 1n }, 100n, 1),
+      eventLog("SessionRevoked", { account: ACCT, key: KEY2 }, 100n, 2),
+      eventLog("EpochBumped", { account: ACCT, epoch: 3n }, 100n, 3),
+      eventLog("OrderClosed", { account: ACCT, nonce: 13n }, 100n, 4),
+      eventLog("OrderClosed", { account: ACCT, nonce: 99n }, 100n, 5), // an order the matcher never saw
+      eventLog("AccountSettled", { seriesId: 5n, account: ACCT, delta: 1n }, 100n, 6),
+      eventLog("SeriesFinalized", { seriesId: 5n, kind: 1, price1e8: 1n, deficit: 0n, vaultDraw: 0n, minted: 0n }, 100n, 7),
+    ]);
+    // 11: signed by the key that is revoked. 12: from before the epoch bump. 13: closed on chain. 14: stays.
+    for (const [nonce, signer, epoch] of [[11n, KEY2, 3n], [12n, ACCT, 2n], [13n, ACCT, 3n], [14n, ACCT, 3n]] as const)
+      await db.append("order_accepted", { order: newOrder(nonce, signer, epoch), sig: "0x", instrument: "X" });
+    const view = async (e: Engine) => ({
+      orders: [...e.orders.values()].map((r) => [r.id, r.status, r.reason]),
+      sessions: [...e.sessions].sort(),
+      revoked: [...e.revokedKeys],
+      epoch: e.accounts.get(ACCT)?.epoch,
+      series: [...e.series.keys()],
+      traded: [...e.tradedSeries].map(([a, s]) => [a, [...s]]),
+      holders: await db.holdersOf(5),
+      log: (await db.readLog()).map((r) => r.kind),
+    });
+    const e = make();
+    await e.rebuild();
+    const ix = new Indexer(e, chain as any, db, 1n);
+    await ix.init();
+    assert.equal(await ix.tick(), "at_head");
+    const once = await view(e);
+    assert.deepEqual(once.orders.map((o) => o[2] ?? o[1]), ["session_revoked", "invalidated", "onchain_cancel", "open"]);
+    assert.deepEqual(once.log.slice(4).sort(), ["key_revoked", "nonce_seen", "order_closed", "order_closed", "order_closed"].sort());
+
+    // The same engine, a new indexer (its memory of applied logs is gone).
+    state.head = state.logsHead = 101n;
+    const again = new Indexer(e, chain as any, db, 1n);
+    await again.init();
+    await again.tick();
+    assert.deepEqual(await view(e), once);
+
+    // A restarted process: a new engine rebuilt from the log.
+    state.head = state.logsHead = 102n;
+    const e2 = make();
+    await e2.rebuild();
+    const third = new Indexer(e2, chain as any, db, 1n);
+    await third.init();
+    await third.tick();
+    const after = await view(e2);
+    assert.deepEqual({ ...after, traded: [...after.traded].sort() }, { ...once, traded: [...once.traded].sort() });
+    await db.close();
+  }),
+);
+
+test(
+  "I13 a series whose event was never seen is found by the count; a failed count does not hold up the event reads",
+  quiet(async () => {
+    const { db, state, chain, make } = await lagged([], 2);
+    const e = make();
+    await e.loadSeries();
+    const ix = new Indexer(e, chain as any, db, 1n, { ...DEFAULT_PACE, seriesCheckMs: 0 });
+    await ix.init();
+    state.seriesCount = 4;
+    const real = chain.seriesCount;
+    chain.seriesCount = async () => {
+      throw limited();
+    };
+    assert.equal(await ix.tick(), "at_head");
+    assert.deepEqual([...e.series.keys()], [0, 1]);
+    chain.seriesCount = real;
+    await ix.tick();
+    assert.deepEqual([...e.series.keys()], [0, 1, 2, 3]);
+    await db.close();
+  }),
+);
+
+test(
+  "I14 the overlap stays inside the most blocks the RPC answers",
+  quiet(async () => {
+    const { chain, ranges } = fakeChain(30_000n);
+    const db = fakeDb();
+    db.meta.set("indexer_cursor", "5000");
+    db.meta.set("holders_backfill", "done");
+    const ix = new Indexer({} as any, chain as any, db as any, 1n, { ...DEFAULT_PACE, rangeBlocks: 10_000n });
+    await ix.init();
+    await ix.tick();
+    assert.deepEqual(ranges, [[4_991n, 14_990n]]);
   }),
 );

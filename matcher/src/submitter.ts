@@ -1,7 +1,7 @@
-import { parseEventLogs } from "viem";
+import { hashTypedData, parseEventLogs } from "viem";
 
 import { clearingAbi } from "../shared/abi.ts";
-import type { Address, Hex } from "../shared/orders.ts";
+import { ORDER_TYPES, eip712Domain, type Address, type Hex } from "../shared/orders.ts";
 import { TransportError, type Chain, safeError } from "./chain.ts";
 import type { Db } from "./db.ts";
 import type { Engine, FillRec, Rec } from "./engine.ts";
@@ -14,8 +14,16 @@ const RETRY_MS = 1_000;
 // does not go away) is given up after this many tries, so it cannot block the
 // queue. Nothing was signed, so nothing can land.
 const MAX_UNSIGNED_ATTEMPTS = Number(process.env.MATCHER_MAX_UNSIGNED_ATTEMPTS || 60);
+// How long a fill waits before it is tried again while the filler has no gas money.
+const FUNDS_RETRY_MS = Number(process.env.MATCHER_FUNDS_RETRY_MS || 15_000);
+// A transaction the node refuses as invalid for another reason (its fee, its gas
+// limit) is signed afresh this many times before the fill is given up.
+const MAX_REFUSED_SENDS = 5;
+const ZERO_HASH = `0x${"00".repeat(32)}`;
 
 type Why = { name: string; args: readonly unknown[] };
+/** What became of one try: finished; nothing sent yet, try again; or refused for lack of gas money. */
+type Tried = "done" | "retry" | "unfunded";
 type Sub = { id: string; fill_id: string; raw: string; hash: string; nonce: number; status: string };
 
 /**
@@ -34,6 +42,8 @@ export class Submitter {
   private running = false;
   private stopped = false;
   inFlight: string | null = null;
+  /** When the submitter took up the fill in flight (ms). */
+  inFlightSince: number | null = null;
   /** Fills whose transaction the node refuses for a reason only the owner can fix (e.g. filler funds). */
   stuck = new Map<string, string>();
   /** Local test hook: hold matched fills before submission to stage races. */
@@ -68,16 +78,24 @@ export class Submitter {
   }
 
   private failures = new Map<string, number>();
+  /** Per fill, transactions refused as invalid in a row, before any was accepted. */
+  private refusals = new Map<string, number>();
 
   private async loop() {
     while (!this.stopped && !this.hold && this.engine.queue.length > 0) {
       const id = this.engine.queue[0];
       this.inFlight = id;
+      this.inFlightSince ??= Date.now();
       try {
-        const done = await this.process(id);
-        if (done) {
+        const tried = await this.process(id);
+        if (tried === "done") {
           this.engine.queue.shift();
-          this.failures.delete(id);
+          this.forget(id);
+        } else if (tried === "unfunded") {
+          // It stays at the head of the queue: every fill needs the same gas money.
+          // Giving it up would only have the crossed pair matched again at once.
+          this.inFlight = null;
+          await sleep(FUNDS_RETRY_MS);
         } else await this.retryOrGiveUp(id); // nothing reached the chain; try the same fill again
       } catch (err) {
         // If a transaction was signed, the next attempt follows it by hash; if not,
@@ -96,15 +114,23 @@ export class Submitter {
     const n = (this.failures.get(id) ?? 0) + 1;
     this.failures.set(id, n);
     const f = this.engine.fills.get(id);
-    const signed = f ? (await this.db.submissionsForFill(id).catch(() => [{}])).length > 0 : true;
+    const signed = f ? (await this.db.submissionsForFill(id).catch(() => [{ status: "unknown" }])).some((s) => s.status !== "rejected") : true;
     if (f && f.status === "matched" && !signed && n >= MAX_UNSIGNED_ATTEMPTS) {
       console.error(`[submitter] ${id}: giving up after ${n} failed pre-send attempts (nothing was signed)`);
       await this.revert(f, { name: "presend_unavailable", args: [] }, undefined);
       this.engine.queue.shift();
-      this.failures.delete(id);
+      this.forget(id);
       return;
     }
     await sleep(RETRY_MS);
+  }
+
+  /** The fill left the queue: drop what was kept about trying it. */
+  private forget(id: string) {
+    this.failures.delete(id);
+    this.refusals.delete(id);
+    this.stuck.delete(id);
+    this.inFlightSince = null;
   }
 
   private calldata(f: FillRec): Hex {
@@ -117,25 +143,26 @@ export class Submitter {
   }
 
   /**
-   * Returns true when the fill left the queue for good (sent and resolved, or
-   * given up before anything was sent). Returns false, or throws, only while
-   * nothing has been signed, so the same fill is retried.
+   * "done" when the fill left the queue for good (sent and resolved, or given
+   * up before anything was sent). Otherwise, or when it throws, no transaction
+   * of it is out, so the same fill is tried again from the start.
    */
-  private async process(id: string): Promise<boolean> {
+  private async process(id: string): Promise<Tried> {
     const f = this.engine.fills.get(id);
-    if (!f || f.status !== "matched") return true;
+    if (!f || f.status !== "matched") return "done";
     const subs = await this.db.submissionsForFill(id);
-    if (subs.length > 0) {
+    if (subs.some((s) => s.status !== "rejected")) {
       // Signed before (e.g. a retry after an error): never sign again, follow what exists.
+      // "rejected" ones were refused at the first send, so no node holds them.
       await this.reconcile(f);
-      return true;
+      return "done";
     }
 
     const pre = await this.engine.serial(() => this.engine.preflight(id));
-    if (pre.action === "skip") return true;
+    if (pre.action === "skip") return "done";
     if (pre.action === "drop") {
       await this.revert(f, { name: `presend_${pre.why}`, args: [] }, undefined);
-      return true;
+      return "done";
     }
 
     const data = this.calldata(f);
@@ -143,12 +170,12 @@ export class Submitter {
     try {
       sim = await this.chain.simulate(data);
     } catch (err) {
-      if (err instanceof TransportError) return false;
+      if (err instanceof TransportError) return "retry";
       throw err;
     }
     if (sim) {
       await this.revert(f, sim, undefined);
-      return true;
+      return "done";
     }
 
     let signed: { raw: Hex; hash: Hex; nonce: number };
@@ -156,7 +183,7 @@ export class Submitter {
       signed = await this.chain.signFill(data);
     } catch {
       this.chain.resetNonce();
-      return false;
+      return "retry";
     }
     await this.db.putSubmission({ id: signed.hash, fillId: id, raw: signed.raw, hash: signed.hash, nonce: signed.nonce, status: "signed" });
     this.crashPoint("exit_after_persist");
@@ -166,13 +193,22 @@ export class Submitter {
     if (b.outcome === "rejected") {
       await this.db.setSubmissionStatus(signed.hash, "rejected", b.message);
       this.chain.resetNonce();
+      if (isUnfunded(b.message)) {
+        this.stuck.set(id, safeError(b.message));
+        console.error(`[submitter] ${id}: the filler cannot pay for gas (${safeError(b.message)}); trying again in ${Math.round(FUNDS_RETRY_MS / 1000)}s`);
+        return "unfunded";
+      }
+      const n = (this.refusals.get(id) ?? 0) + 1;
+      this.refusals.set(id, n);
+      if (n < MAX_REFUSED_SENDS) return "retry";
       await this.revert(f, { name: "broadcast_rejected", args: [] }, signed.hash);
-      return true;
+      return "done";
     }
+    this.stuck.delete(id);
     if (b.outcome === "unknown") console.error(`[submitter] ${id}: broadcast outcome unknown (${b.message}); tracking ${signed.hash}`);
     await this.db.setSubmissionStatus(signed.hash, b.outcome === "unknown" ? "signed" : "broadcast", b.outcome === "unknown" ? b.message : undefined);
     await this.track(f, { hash: signed.hash, raw: signed.raw, nonce: signed.nonce, data });
-    return true;
+    return "done";
   }
 
   /**
@@ -248,6 +284,7 @@ export class Submitter {
     const b = await this.chain.broadcast(latest.raw as Hex);
     if (b.outcome === "sent" || b.outcome === "known") {
       await this.db.setSubmissionStatus(latest.id, "broadcast");
+      this.stuck.delete(f.id);
       return;
     }
     if (b.outcome !== "rejected") return;
@@ -376,7 +413,7 @@ export class Submitter {
       case "OrderClosedErr":
       case "NonceBoundToOtherOrder":
       case "Overfill":
-        for (const r of parts) if (await this.chain.orderClosed(r.order.account, r.order.nonce).catch(() => false)) await this.serialClose(r, "onchain_cancel");
+        await this.closeUnmatchable(f, parts);
         break;
       case "TradingClosed":
       case "SeriesNotOpen":
@@ -385,13 +422,43 @@ export class Submitter {
         await this.engine.sweepExpired();
         break;
       case "dropped":
-      case "broadcast_rejected":
       case "reverted_unknown":
+        break;
+      case "broadcast_rejected":
+        // Nobody's order is at fault, but the same pair would be matched and
+        // refused again every second: the order that asked for the trade ends.
+        await this.serialClose(taker, "fill_failed");
         break;
       default:
         // presend_* reasons already retired the orders that failed their checks.
         if (!why.name.startsWith("presend_")) await this.serialClose(taker, "fill_failed");
     }
+  }
+
+  /**
+   * The contract refuses one of these orders for good: it is closed there, its
+   * nonce belongs to another order, or it has filled more than the engine knows
+   * (a lost database). Left open it would be matched and refused every second.
+   * A backend can lag the one that refused, so the reads are repeated; if none
+   * of them shows which order it is, the taker ends, so the loop does too.
+   */
+  private async closeUnmatchable(f: FillRec, parts: Rec[]) {
+    const planned = (r: Rec) => f.legs.filter((l) => r.id === f.takerId || l.makerId === r.id).reduce((n, l) => n + l.lots, 0n);
+    for (let i = 0; i < 3; i++) {
+      let found = false;
+      for (const r of parts) {
+        const st = await this.chain.orderStateOf(r.order.account, r.order.nonce).catch(() => null);
+        if (!st) continue;
+        const digest = hashTypedData({ domain: eip712Domain(this.engine.clearing), types: ORDER_TYPES, primaryType: "Order", message: r.order as any });
+        const other = st.hash !== ZERO_HASH && st.hash.toLowerCase() !== digest.toLowerCase();
+        if (!st.closed && !other && st.filled + planned(r) <= r.order.lots) continue;
+        await this.serialClose(r, st.closed ? "onchain_cancel" : "onchain_mismatch");
+        found = true;
+      }
+      if (found) return;
+      await sleep(RETRY_MS);
+    }
+    await this.serialClose(parts[0], "fill_failed");
   }
 
   private async serialClose(r: Rec, reason: string) {
@@ -419,10 +486,12 @@ export class Submitter {
         return;
       }
     }
-    const live = subs.filter((s) => s.status === "signed" || s.status === "broadcast");
+    // "refused" is a transaction the node once took and later would not take again:
+    // it may still sit in another mempool, so only the chain can give it up.
+    const live = subs.filter((s) => s.status === "signed" || s.status === "broadcast" || s.status === "refused");
     if (live.length === 0) {
-      // Every attempt was refused or dropped and never landed: nothing happened on chain.
-      await this.revert(f, { name: subs[0]?.status === "rejected" ? "broadcast_rejected" : "dropped", args: [] }, subs[0]?.hash as Hex);
+      // Every attempt was rejected or dropped and never landed: nothing happened on chain.
+      await this.revert(f, { name: "dropped", args: [] }, subs[0]?.hash as Hex);
       return;
     }
     const s = live[live.length - 1];
@@ -476,7 +545,7 @@ export class Submitter {
         for (const f of todo) {
           try {
             const subs = await this.db.submissionsForFill(f.id);
-            if (subs.length === 0) unsent.push(f.id);
+            if (subs.every((s) => s.status === "rejected")) unsent.push(f.id);
             else await this.reconcile(f);
           } catch (err) {
             console.error(`[recover] ${f.id}:`, (err as Error).message);
@@ -501,12 +570,15 @@ export class Submitter {
     }
     // Checks that a crash may have cut short (cleanup after a verdict, deferred
     // reserve checks): run the reserve check once for every account with open orders.
-    const accounts = new Set([...this.engine.orders.values()].filter((r) => r.status === "open").map((r) => r.order.account));
+    const accounts = new Set(this.engine.openOrders().map((r) => r.order.account));
     for (const a of accounts) {
       if (this.engine.hasPendingFill(a)) continue;
       await this.engine.enforceReserve(a).catch((err) => console.error("[recover] reserve check:", (err as Error).message));
     }
   }
 }
+
+/** Did the node refuse the transaction because its sender cannot pay for it? */
+const isUnfunded = (message: string | undefined) => /insufficient funds/i.test(message ?? "");
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

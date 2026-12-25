@@ -293,7 +293,8 @@ test("R28 snapshot and report read every value at the block they record, even if
     const r = await run(["snapshot", file], { ...base, RPC_URL: p1.url });
     assert.equal(r.code, 0, r.out);
     assert.equal(p1.state.armed, false, "the deposit was mined during the snapshot");
-    const head = await s.pub.getBlockNumber();
+    // Uncached: viem keeps a block number for 4 s, and on a fast run the one from the setup is still there.
+    const head = await s.pub.getBlockNumber({ cacheTime: 0 });
     const snap = JSON.parse(readFileSync(file, "utf8"));
     assert.equal(snap.block, Number(head) - 1, "the snapshot's block is the one before the deposit");
     // Positive control: the head really differs.

@@ -9,6 +9,8 @@
  * releases the collateral.
  */
 
+import { isLive } from "./series.ts";
+
 type Pos = {
   amount_lots: number;
   average_price: number | null;
@@ -26,11 +28,11 @@ type Inst = {
 };
 
 export type PositionPhase =
-  /** Tradable: open series, before its cut-off. */
+  /** Tradable: open series, before its trading stop. */
   | { phase: "live" }
   /** Size 0: closed with trades; only the realized P&L is left. */
   | { phase: "flat" }
-  /** Open series between its cut-off and expiry: no more orders. */
+  /** Open series between its trading stop and expiry: no more orders. */
   | { phase: "cutoff"; expiry: number }
   /** Expired, no settlement price recorded yet. */
   | { phase: "awaiting"; expiry: number }
@@ -58,7 +60,7 @@ export function positionPhase(p: Pos, inst: Inst | undefined, now: number, fresh
   const sameData = state === p.series_state;
   if (state === "open") {
     // A series the instrument list does not show (hidden) keeps the row as it was.
-    if (!inst || (inst.state === "open" && inst.cutoff > now)) return { phase: "live" };
+    if (!inst || isLive(inst, now)) return { phase: "live" };
     if (inst.state === "open" && now < inst.expiry) return { phase: "cutoff", expiry: inst.expiry };
     return { phase: "awaiting", expiry: inst.expiry };
   }
@@ -164,9 +166,29 @@ export function unknownNote(count: number, s: SessionNeed): string {
 }
 
 /**
+ * The line above rows of tradable positions or open orders that are not being
+ * updated (`fresh` false): after a session has ended, or while the matcher does
+ * not answer. Without it a size, a price or an open order from before would
+ * read as the state now. `at`: when they were last updated, as text.
+ */
+export function snapshotNote(what: "positions" | "orders", at: string | null, s: SessionNeed): string {
+  const since = at ? `the last update at ${at}` : "the last update";
+  const rows =
+    what === "positions"
+      ? `Sizes are from ${since}; marks and unrealized P&L are left out, and Close is off until then`
+      : `These orders were open at ${since}; they may have filled or ended since`;
+  if (s.active)
+    return s.signedIn ? `The matcher is not answering; this page keeps trying. ${rows}.` : `The session is signing in. ${rows}.`;
+  const how = s.starting ? "A session is being started in the ticket." : s.button ? `To update, use “${s.button}” in the ticket.` : "To update, start a session in the ticket.";
+  const ends = what === "orders" ? " Orders signed by a session key end with that session." : "";
+  return `Not updated without ${s.renew ? "an active" : "a"} session. ${rows}.${ends} ${how}`;
+}
+
+/**
  * The Positions tab's label. Rows with an unknown settlement are shown apart
  * from the count, so it is not read as a firm number; without an active
- * session the label itself says one is needed.
+ * session the label itself says one is needed. `fresh` false: the count is of
+ * the last update, not of now.
  */
-export const positionsTabLabel = (counted: number, unknown: number, active: boolean) =>
-  `Positions (${counted}${unknown > 0 ? ` + ${unknown} unknown${active ? "" : ", session needed"}` : ""})`;
+export const positionsTabLabel = (counted: number, unknown: number, active: boolean, fresh = true) =>
+  `Positions (${counted}${counted > 0 && !fresh ? " not updated" : ""}${unknown > 0 ? ` + ${unknown} unknown${active ? "" : ", session needed"}` : ""})`;

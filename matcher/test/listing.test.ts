@@ -89,3 +89,22 @@ test("R29b list-series --weekly-on lists the weekly of a given Friday; a date th
     assert.equal(Number(ser.expiry), t);
   }
 });
+
+test("R29c list-series: a strike or an expiry given twice is planned once; values that are not numbers are refused", async () => {
+  const names = (out: string) => [...out.matchAll(/^list {2}(\S+)/gm)].map((m) => m[1]);
+  const twice = await run(["--short", "45", "--index", "60000", "--offsets", "0,1000,0,1000"]);
+  assert.equal(twice.code, 0, twice.out);
+  assert.equal(names(twice.out).length, 2, twice.out);
+  assert.equal(new Set(names(twice.out)).size, 2);
+  const bad: [string[], RegExp][] = [
+    [["--short", "45", "--index", "abc"], /--index abc/],
+    [["--short", "45", "--index", "60000", "--offsets", "0,x"], /--offsets: "x" is not a whole number/],
+    [["--short", "45", "--index", "60000", "--offsets", "-60000"], /is not a strike above 0/],
+    [["--short", "soon", "--index", "60000"], /--short soon/],
+  ];
+  for (const [args, message] of bad) {
+    const r = await run(args);
+    assert.notEqual(r.code, 0, args.join(" "));
+    assert.match(r.out, message);
+  }
+});

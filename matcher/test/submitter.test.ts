@@ -553,3 +553,42 @@ describe("R19 fee-bumped replacement", () => {
     assert.equal(await s.position(t, ser.id), 1n);
   });
 });
+
+describe("R30 the filler has no gas money", () => {
+  test("R30 the matched fill waits, /health says it is stuck, nothing loops, a restart keeps it, and it lands once funded", async () => {
+    const env = { MATCHER_FUNDS_RETRY_MS: "1000" };
+    const s = await Stack.start("r30", { env });
+    try {
+      const ser = await s.list(later(3 * 3600), 60_000, true);
+      const m = await s.trader(10_000n);
+      const t = await s.trader(10_000n);
+      await s.feed([{ name: ser.name, mark: 100 }]);
+      const filler = s.actor(1).address;
+      await s.anvilRpc("anvil_setBalance", [filler, "0x0"]);
+      // GTC on both sides: a reverted fill would cross again. Main keys: a session
+      // order is not sent without a valid mark, and a restart starts without one here.
+      await s.order(m, ser, { isBuy: false, lots: 1, price: 100, main: true });
+      const r = await s.order(t, ser, { isBuy: true, lots: 1, price: 100, main: true });
+      const fillId = r.fills[0].fill_id;
+      const health = async () => (await (await fetch(`${s.matcherUrl}/health`)).json()) as any;
+      await until(health, (h) => fillId in h.stuck);
+      await sleep(4_000);
+      const h = await health();
+      assert.match(h.stuck[fillId] ?? "", /insufficient funds/i);
+      assert.equal(h.fills, 1, "matched once, not once a second");
+      assert.ok(h.oldest_fill_age_s >= 4);
+      const kinds = (await s.rpc("dev/log", { limit: 10_000 })).map((x: any) => x.kind);
+      assert.deepEqual([kinds.filter((k: string) => k === "fill_matched").length, kinds.filter((k: string) => k === "fill_reverted").length], [1, 0]);
+
+      await s.kill9AndRestart(env);
+      assert.equal(await fillStatus(s, t, fillId), "matched");
+      await s.feed([{ name: ser.name, mark: 100 }]);
+      await s.anvilRpc("anvil_setBalance", [filler, "0x56BC75E2D63100000"]);
+      assert.equal(await until(() => fillStatus(s, t, fillId), (x) => x === "confirmed"), "confirmed");
+      assert.equal(await s.position(t, ser.id), 1n);
+      assert.deepEqual((await health()).stuck, {});
+    } finally {
+      await s.stop();
+    }
+  });
+});

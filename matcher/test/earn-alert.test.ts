@@ -36,6 +36,12 @@ import {
   capacityLine,
   capacityLowLine,
   capacityRate,
+  capacityView,
+  fixingIds,
+  settlementReport,
+  RECHECK_BATCH,
+  RECHECK_PARALLEL,
+  type ReportHold,
   decideCapacityLow,
   nextSamples,
   DEFAULT_CAPACITY_WARN,
@@ -273,25 +279,24 @@ describe("weekly settlement report", () => {
     assert.deepEqual(r.events, []);
     assert.equal(r.next.watch[String(FIX)].minId, "610");
     r = decide(r.next, at([]), FIX + 360, W);
-    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 360, minId: "610", firstCount: null }]);
+    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 360, firstCount: null }]);
     assert.deepEqual(r.next.watch, {});
     assert.deepEqual(decide(r.next, at([]), FIX + 420, W).events, [], "reported once");
   });
 
-  test("first seen at or after its expiry (late start, lost state): the report reads from id 1", () => {
+  test("first seen at or after its expiry (late start, lost state): the report cannot rely on the ids seen open", () => {
     const r = decide(emptyState(CORE), at([{ expiry: FIX, count: 186, minId: 640n }]), FIX + 120, W);
     assert.equal(r.next.watch[String(FIX)].minId, "1");
     const later = decide(r.next, at([{ expiry: FIX, count: 20, minId: 860n }]), FIX + 240, W);
     assert.equal(later.next.watch[String(FIX)].minId, "1", "kept once set");
-    assert.equal((decide(later.next, at([]), FIX + 300, W).events[0] as any).minId, "1");
+    assert.deepEqual(decide(later.next, at([]), FIX + 300, W).events.map((e) => e.kind), ["report"]);
   });
 
   test("a late fixing: the first alert, then one report instead of resolved", () => {
     let r = decide(emptyState(CORE), at([{ expiry: FIX, count: 37, minId: 600n }], [{ expiry: FIX, count: 37 }]), FIX + 600, W);
     assert.deepEqual(r.events.map((e) => e.kind), ["first"]);
     r = decide(r.next, at([]), FIX + 1200, W);
-    // First seen 10 min after its expiry: read from id 1.
-    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 1200, minId: "1", firstCount: 37 }]);
+    assert.deepEqual(r.events, [{ kind: "report", expiry: FIX, age: 1200, firstCount: 37 }]);
     assert.deepEqual(r.next.expiries, {});
   });
 
@@ -325,9 +330,42 @@ describe("weekly settlement report", () => {
     assert.deepEqual(decide(watched, down(), FIX + 60, W).next.watch, watched.watch);
   });
 
+  test("the fixing's ids are kept once its expiry has passed, while they settle, also by checks that did not finish", () => {
+    const key = String(FIX);
+    const open = (ids: number[]) => ({ scannedTo: 20n, open: new Map<bigint, number>([...ids.map((id) => [BigInt(id), FIX] as [bigint, number]), [15n, FIX + 604_800]]), recheck: null });
+    const obs = (ids: number[]) => ({ ...at(ids.length ? [{ expiry: FIX, count: ids.length, minId: BigInt(ids[0]) }] : []), progress: open(ids) }) as Observation;
+    let r = decide(emptyState(CORE), obs([5, 7, 9, 11]), FIX - 60, W);
+    assert.equal(r.next.watch[key].ids, undefined, "before its expiry openIds has them");
+    // The first check after the expiry runs out of time, with 5 and 7 read settled.
+    r = decide(r.next, { ok: false, core: CORE, error: "out of time for this run", progress: open([9, 11]) }, FIX + 60, W);
+    assert.deepEqual(r.next.openIds![key], [9, 11]);
+    assert.deepEqual(r.next.watch[key].ids, [5, 7, 9, 11]);
+    // 12 was written just before the expiry and is read Open only now.
+    r = decide(r.next, obs([11, 12]), FIX + 120, W);
+    assert.deepEqual(r.next.watch[key].ids, [5, 7, 9, 11, 12]);
+    const done = decide(r.next, obs([]), FIX + 180, W);
+    assert.deepEqual(done.events.map((e) => e.kind), ["report"]);
+    assert.deepEqual(fixingIds(r.next, key), [5, 7, 9, 11, 12]);
+    // An older state after its expiry knows only what is still open; none at all is fine too.
+    assert.deepEqual(fixingIds({ ...emptyState(CORE), openIds: { [key]: [11] }, watch: { [key]: { minId: "5", open: 1 } } }, key), [11]);
+    assert.deepEqual(fixingIds({ ...emptyState(CORE), watch: { [key]: { minId: "5", open: 0 } } }, key), []);
+  });
+
+  test("a report that took several runs gives the age at which all of it was found settled", () => {
+    const st: AlertState = { ...emptyState(CORE), watch: { [String(FIX)]: { minId: "5", open: 0, doneAt: FIX + 300, reportTries: 4 } } };
+    assert.equal((decide(st, at([]), FIX + 900, W).events[0] as any).age, 300);
+  });
+
+  test("whether the chain is read at all is never folded into the 'more' line", () => {
+    const short = Array.from({ length: 9 }, (_, i) => ({ kind: "first" as const, expiry: FIX + 900 * (i + 1), count: 2, age: 700 }));
+    const text = formatMessage([...short, { kind: "check_restored", since: FIX, checks: 12, age: 900 }], null);
+    assert.match(text, /the chain can be read again after 15 min/);
+    assert.match(text, /and 2 more fixings with 4 positions unsettled\.$/);
+  });
+
   test("a report and the weekly fixing's lines are never folded into the 'more' line", () => {
     const short = Array.from({ length: 9 }, (_, i) => ({ kind: "resolved" as const, expiry: FIX - 3600 + i * 60, firstCount: 1, age: 3600 }));
-    const report = { kind: "report" as const, expiry: FIX, age: 300, minId: "1", firstCount: null, report: { total: 226, open: 0, keeper: 226, writer: 0, other: 0, fallback: 0, unknown: 0, exampleTx: "0xabc", lastAt: FIX + 300 } };
+    const report = { kind: "report" as const, expiry: FIX, age: 300, firstCount: null, report: { total: 226, open: 0, keeper: 226, writer: 0, other: 0, fallback: 0, unknown: 0, exampleTx: "0xabc", lastAt: FIX + 300 } };
     const late = { kind: "first" as const, expiry: FIX + 7 * 86_400, count: 3, age: 600 };
     const text = formatMessage([...short, report, late], null, "https://explorer.test");
     const lines = text.split("\n");
@@ -338,7 +376,7 @@ describe("weekly settlement report", () => {
   });
 
   test("the report line: counts, who settled them, the late alert, an example link; a failed read says so", () => {
-    const e = { kind: "report" as const, expiry: FIX, age: 400, minId: "1", firstCount: null as number | null };
+    const e = { kind: "report" as const, expiry: FIX, age: 400, firstCount: null as number | null };
     const full = { total: 226, open: 0, keeper: 220, writer: 5, other: 1, fallback: 0, unknown: 0, exampleTx: "0xabc", lastAt: FIX + 372 };
     assert.equal(
       reportLine({ ...e, report: full }, "https://explorer.test/"),
@@ -346,7 +384,7 @@ describe("weekly settlement report", () => {
     );
     assert.equal(
       reportLine({ ...e, firstCount: 37, report: { ...full, fallback: 2, unknown: 1, keeper: 217 } }, "https://explorer.test"),
-      "Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 217, by their writer 5, by another wallet 1, at the owner's fallback price 2, log not found 1. 37 were still unsettled at the first late alert. Example: https://explorer.test/tx/0xabc",
+      "Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one with a log 6 min after expiry. Settled by the keeper 217, by their writer 5, by another wallet 1, at the owner's fallback price 2, log not found 1. 37 were still unsettled at the first late alert. Example: https://explorer.test/tx/0xabc",
     );
     assert.equal(
       reportLine({ ...e, report: { error: "RPC error -32016: rate limited" } }, "https://explorer.test"),
@@ -698,6 +736,15 @@ async function chain() {
     senders: {} as Record<string, string>,
     /** eth_getLogs answers an error (not one that is retried). */
     logsDown: false,
+    /** eth_getLogs answers an error for a range that reaches this block. */
+    logsDownFrom: Infinity,
+    /** eth_getLogs refuses more logs than this, as an RPC with a result limit does. */
+    maxLogs: Infinity,
+    /** eth_getTransactionByHash fails (not retried) once this many more have been answered; the hashes asked for. */
+    txLeft: Infinity,
+    txReads: [] as string[],
+    /** A Multicall3 call whose first id is this fails (not retried); 0: none. */
+    failRecheckFrom: 0,
     /** The head block; block n is (head - n) seconds older than now. */
     head: 100,
     /** eth_getLogs calls, as [from, to]. */
@@ -713,6 +760,9 @@ async function chain() {
     clock: 0,
     /** Milliseconds every eth_call waits before it answers. */
     delayMs: 0,
+    /** The eth_calls waiting for that answer now, and the most there were at once. */
+    waiting: 0,
+    mostWaiting: 0,
     /** eth_call fails (not retried) once this many have been answered. */
     failAfter: Infinity,
     calls: 0,
@@ -730,6 +780,20 @@ async function chain() {
     assigned: false,
     state: p.state,
   });
+  // Encoded once each: a fixing of 20,000 is asked for in many ranges.
+  const cache = new Map<object, { topics: unknown; data: Hex }>();
+  const encoded = (l: { id: number; viaFallback?: boolean }) => {
+    let e = cache.get(l);
+    if (!e) {
+      const writer = (c.positions[l.id - 1]?.writer ?? "0x00000000000000000000000000000000000000aa") as Hex;
+      e = {
+        topics: encodeEventTopics({ abi: settledEvent, eventName: "OptionSettled", args: { id: BigInt(l.id), writer } }),
+        data: encodeAbiParameters([{ type: "uint64" }, { type: "bool" }, { type: "uint128" }, { type: "bool" }], [6_000_000_000_000n, false, 0n, !!l.viaFallback]),
+      };
+      cache.set(l, e);
+    }
+    return e;
+  };
   c.url = await serve(async (_req, raw, res) => {
     const req = JSON.parse(raw);
     const answer = (body: object) => {
@@ -760,7 +824,11 @@ async function chain() {
         return answer({ error: { code: -32016, message: "rate limit exceeded" } });
       }
       if (c.calls++ >= c.failAfter) return answer({ error: { code: -32603, message: "internal error" } });
-      if (c.delayMs) await new Promise((r) => setTimeout(r, c.delayMs));
+      if (c.delayMs) {
+        c.mostWaiting = Math.max(c.mostWaiting, ++c.waiting);
+        await new Promise((r) => setTimeout(r, c.delayMs));
+        c.waiting--;
+      }
       if (String(req.params[0].to).toLowerCase() === MULTICALL3.toLowerCase()) {
         const agg = decodeFunctionData({ abi: multicallAbi, data: req.params[0].data as Hex });
         const ids: number[] = [];
@@ -772,6 +840,7 @@ async function chain() {
           ids.push(id);
           return { success: true, returnData: encodeFunctionResult({ abi: earnAbi, functionName: "getPosition", result: position(c.positions[id - 1]) as any }) };
         });
+        if (ids[0] === c.failRecheckFrom) return answer({ error: { code: -32603, message: "internal error" } });
         c.rechecks.push(ids);
         return answer({ result: encodeFunctionResult({ abi: multicallAbi, functionName: "aggregate3", result: results }) });
       }
@@ -791,15 +860,15 @@ async function chain() {
       const lo = Number(BigInt(f.fromBlock));
       const hi = Number(BigInt(f.toBlock));
       c.logRanges.push([lo, hi]);
+      if (hi >= c.logsDownFrom) return answer({ error: { code: -32603, message: "internal error" } });
       if (hi - lo + 1 > 10_000) return answer({ error: { code: -32602, message: "block range is too wide" } });
-      const logs = c.logs
-        .filter((l) => l.block >= lo && l.block <= hi)
+      const inRange = c.logs.filter((l) => l.block >= lo && l.block <= hi);
+      if (inRange.length > c.maxLogs) return answer({ error: { code: -32005, message: `query returned more than ${c.maxLogs} results` } });
+      const logs = inRange
         .map((l, i) => {
-          const writer = (c.positions[l.id - 1]?.writer ?? "0x00000000000000000000000000000000000000aa") as Hex;
           return {
             address: EARN_CORE.toLowerCase(),
-            topics: encodeEventTopics({ abi: settledEvent, eventName: "OptionSettled", args: { id: BigInt(l.id), writer } }),
-            data: encodeAbiParameters([{ type: "uint64" }, { type: "bool" }, { type: "uint128" }, { type: "bool" }], [6_000_000_000_000n, false, 0n, !!l.viaFallback]),
+            ...encoded(l),
             blockNumber: `0x${l.block.toString(16)}`,
             blockHash: `0x${"22".repeat(32)}`,
             transactionHash: l.tx,
@@ -812,6 +881,8 @@ async function chain() {
     }
     if (req.method === "eth_getTransactionByHash") {
       const hash = req.params[0] as string;
+      if (c.txLeft-- <= 0) return answer({ error: { code: -32603, message: "internal error" } });
+      c.txReads.push(hash);
       return answer({
         result: {
           hash,
@@ -901,8 +972,7 @@ describe("a check reads only what can have changed, and goes on where it stopped
     assert.deepEqual(knownProgress({ ...known, recheck: { to: "42", asOf: FIX } }, EARN_CORE, 100n).recheck, { to: 42n, asOf: FIX });
     assert.equal(knownProgress({ ...known, recheck: { to: "51", asOf: FIX } }, EARN_CORE, 100n).recheck, null, "a re-read mark past scannedTo is not trusted");
     assert.equal(knownProgress({ ...known, openIds: { [String(FIX)]: [50] } }, EARN_CORE, 100n).scannedTo, 40n, "an open id not below scannedTo is not trusted");
-    assert.equal(knownProgress(known, EARN_CORE, 45n).scannedTo, 40n, "scannedTo past nextPositionId is not trusted: the old watermark is");
-    assert.equal(knownProgress(known, EARN_CORE, 39n).scannedTo, 1n, "and neither is a watermark past it");
+    assert.throws(() => knownProgress(known, EARN_CORE, 49n), /the RPC node is behind: it has 48 positions, and 49 were read before/, "a node behind the last one is no reason to forget what was read");
     assert.equal(knownProgress({ ...known, scannedTo: "x" }, EARN_CORE, 100n).scannedTo, 40n);
     assert.equal(knownProgress(known, "0x0000000000000000000000000000000000000001", 100n).scannedTo, 1n, "a state for another core is not used");
     assert.equal(progressState({ scannedTo: 9n, open: new Map(), recheck: null }).scanFrom, "9", "nothing open: the watermark is scannedTo");
@@ -972,14 +1042,67 @@ describe("a check reads only what can have changed, and goes on where it stopped
     assert.equal(done.next.failure, null);
   });
 
+  test("a node behind the last one asked: a failed check that keeps every id read; the next good one goes on", async () => {
+    const now = nowSec();
+    reset(many(now));
+    let state = decide(emptyState(CORE), await observe(cfg(), emptyState(CORE), now, 5_000), now, CFG).next;
+    const before = structuredClone(state);
+    const all = rpc.positions;
+    rpc.positions = all.slice(0, 649); // one position short of what was read
+    const behind = await observe(cfg(), state, now, 5_000);
+    assert.equal(behind.ok, false);
+    assert.equal((behind as any).error, "the RPC node is behind: it has 649 positions, and 650 were read before");
+    state = decide(state, behind, now, CFG).next;
+    assert.deepEqual([state.scannedTo, state.openIds], [before.scannedTo, before.openIds]);
+    rpc.positions = all;
+    rpc.pages.length = 0;
+    const good = await observe(cfg(), state, now, 5_000);
+    assert.ok(good.ok);
+    assert.deepEqual(rpc.pages, [], "nothing is read twice for it");
+    assert.equal(openCount(good), 217);
+  });
+
+  test("a node that stopped following the chain is a failed check, not a count", async () => {
+    const now = nowSec();
+    reset(many(now));
+    rpc.clock = -2 * 3600;
+    const obs = await observe(cfg(), emptyState(CORE), now, 5_000);
+    assert.equal(obs.ok, false);
+    assert.match((obs as any).error, /^the RPC node is behind: its newest block is 2 h 00 min old$/);
+    rpc.clock = -240;
+    assert.ok((await observe(cfg(), emptyState(CORE), now, 5_000)).ok, "a few minutes is a slow chain, not a dead node");
+  });
+
+  test("a large fixing is read again a few calls at a time, and a failure part way keeps only what comes before it", async () => {
+    const now = nowSec();
+    reset(Array.from({ length: 8 * RECHECK_BATCH }, () => ({ expiry: now + 600, state: OPEN })));
+    let state = decide(emptyState(CORE), await observe(cfg(), emptyState(CORE), now, 20_000), now, CFG).next;
+    rpc.clock = 3600;
+    rpc.delayMs = 500;
+    rpc.mostWaiting = 0;
+    const obs = await observe(cfg(), state, now + 3600, 20_000);
+    assert.ok(obs.ok);
+    assert.equal(rpc.mostWaiting, RECHECK_PARALLEL, "that many at once: not one by one, and not all eight");
+    // The third call of the first group fails: the fourth's answer is not taken either.
+    rpc.delayMs = 0;
+    rpc.failRecheckFrom = 2 * RECHECK_BATCH + 1;
+    const bad = await observe(cfg(), state, now + 3600, 5_000);
+    rpc.failRecheckFrom = 0;
+    assert.equal(bad.ok, false);
+    assert.match((bad as any).error, /read 1000 of 4000 positions past expiry again/);
+    state = decide(state, bad, now + 3600, CFG).next;
+    assert.deepEqual(state.recheck, { to: "1001", asOf: state.recheck!.asOf });
+  });
+
   test("a fixing too large to read again in one run: the next run goes on, each position read once per pass", async () => {
     const now = nowSec();
-    reset(Array.from({ length: 1600 }, () => ({ expiry: now + 600, state: OPEN })));
+    const N = 3 * RECHECK_PARALLEL * RECHECK_BATCH;
+    reset(Array.from({ length: N }, () => ({ expiry: now + 600, state: OPEN })));
     let state = emptyState(CORE);
-    let obs = await observe(cfg(), state, now, 10_000);
+    let obs = await observe(cfg(), state, now, 20_000);
     assert.ok(obs.ok);
     state = decide(state, obs, now, CFG).next;
-    // An hour on, all 1,600 are past expiry; every fourth has settled.
+    // An hour on, all of them are past expiry; every fourth has settled.
     rpc.clock = 3600;
     rpc.positions.forEach((p, i) => {
       if (i % 4 === 0) p.state = 2;
@@ -994,42 +1117,44 @@ describe("a check reads only what can have changed, and goes on where it stopped
       if (obs.ok) break;
     }
     assert.equal(runs[0].ok, false);
-    assert.match((runs[0] as any).error, /^out of time for this run \(incomplete: read \d+ of 1600 positions past expiry again; the next check goes on from there\)$/);
+    assert.match((runs[0] as any).error, /^out of time for this run \(incomplete: read \d+ of 6000 positions past expiry again; the next check goes on from there\)$/);
     const last = runs.at(-1)!;
     assert.ok(last.ok, "a later run completes");
     const read = rpc.rechecks.flat();
-    assert.deepEqual(read, Array.from({ length: 1600 }, (_, i) => i + 1), "each position read again once, none skipped");
-    assert.deepEqual(last.groups, [{ expiry: now + 600, count: 1200 }]);
+    assert.deepEqual(read.sort((a, b) => a - b), Array.from({ length: N }, (_, i) => i + 1), "each position read again once, none skipped");
+    assert.deepEqual(last.groups, [{ expiry: now + 600, count: (N * 3) / 4 }]);
     assert.equal(state.recheck, null, "a complete pass starts the next one afresh");
     rpc.delayMs = 0;
     rpc.rechecks.length = 0;
     obs = await observe(cfg(), state, now + 3600, 10_000);
     assert.ok(obs.ok);
-    assert.equal(rpc.rechecks.flat().length, 1200, "the next pass reads the 1,200 still open again");
+    assert.equal(rpc.rechecks.flat().length, (N * 3) / 4, "the next pass reads the ones still open again");
   });
 
   test("a position whose expiry passes while a pass is under way is read again, even below the mark", async () => {
     const now = nowSec();
-    reset(Array.from({ length: 1000 }, (_, i) => ({ expiry: i === 6 ? now + 5400 : now + 600, state: OPEN })));
+    const first = RECHECK_PARALLEL * RECHECK_BATCH; // one group of calls
+    const N = first + 500;
+    reset(Array.from({ length: N }, (_, i) => ({ expiry: i === 6 ? now + 5400 : now + 600, state: OPEN })));
     let state = emptyState(CORE);
     let obs = await observe(cfg(), state, now, 10_000);
     assert.ok(obs.ok);
     state = decide(state, obs, now, CFG).next;
-    rpc.clock = 3600; // 999 past expiry; id 7 not yet
+    rpc.clock = 3600; // all past expiry but id 7
     rpc.delayMs = 120;
     rpc.rechecks.length = 0;
     obs = await observe(cfg(), state, now + 3600, 200);
     assert.equal(obs.ok, false);
     state = decide(state, obs, now + 3600, CFG).next;
-    assert.deepEqual(rpc.rechecks, [Array.from({ length: 501 }, (_, i) => i + 1).filter((id) => id !== 7)]);
-    assert.deepEqual(state.recheck, { to: "502", asOf: now + 3600 });
+    assert.deepEqual(rpc.rechecks.flat().sort((a, b) => a - b), Array.from({ length: first + 1 }, (_, i) => i + 1).filter((id) => id !== 7));
+    assert.equal(state.recheck!.to, String(first + 2));
     rpc.clock = 7200; // id 7's expiry has passed too
     rpc.delayMs = 0;
     obs = await observe(cfg(), state, now + 7200, 10_000);
     assert.ok(obs.ok, (obs as any).error);
-    assert.deepEqual(rpc.rechecks.at(-1)!.slice(0, 2), [7, 502], "id 7 is below the mark but was not read after its expiry");
-    assert.equal(rpc.rechecks.flat().length, 1000);
-    assert.deepEqual(obs.groups, [{ expiry: now + 600, count: 999 }, { expiry: now + 5400, count: 1 }]);
+    assert.deepEqual(rpc.rechecks.at(-1)!.slice(0, 2), [7, first + 2], "id 7 is below the mark but was not read after its expiry");
+    assert.equal(rpc.rechecks.flat().length, N);
+    assert.deepEqual(obs.groups, [{ expiry: now + 600, count: N - 1 }, { expiry: now + 5400, count: 1 }]);
   });
 
   test("only Open positions whose expiry has passed are read again, at the check's block; a settled one leaves the record", async () => {
@@ -1376,8 +1501,7 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
     let r = await cli([], env());
     assert.equal(r.code, 0, r.stderr);
     assert.match(hook.hits[0].body.text, /^Writ Earn: 3 positions of the .* fixing are still unsettled 20 min after expiry\./);
-    // First seen 20 min after its expiry, so its report reads from id 1.
-    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).watch, { [String(expiry)]: { minId: "1", open: 3 } });
+    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).watch, { [String(expiry)]: { minId: "1", open: 3, ids: [2, 3, 4] } });
 
     rpc.positions[1].state = 2;
     rpc.positions[2].state = 2;
@@ -1547,6 +1671,132 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
 
 // ------------------------------------------------------------- capacity watch
 
+describe("the report of a fixing of 20,000 positions", () => {
+  const N = 20_000;
+  const PER_TX = 40;
+  const KEEPER = DESK_KEEPER.toLowerCase();
+  const WRITER = "0x00000000000000000000000000000000000000aa";
+  const txOf = (i: number) => `0x${(i + 1).toString(16).padStart(64, "0")}` as Hex;
+  const expiry = Math.floor(Date.now() / 1000) - 3600;
+  let rpc: Awaited<ReturnType<typeof chain>>;
+  let hook: Awaited<ReturnType<typeof webhook>>;
+  let state = "";
+  const cfg = (): Config => ({ target: null, afterSec: 600, repeatSec: 900, stateFile: "", rpcUrl: rpc.url, healthUrl: null, core: EARN_CORE, secrets: [], report: "all", keepers: [DESK_KEEPER], explorer: "https://x.test" });
+  const env = (over: Record<string, string> = {}) => ({
+    ALERT_RPC_URL: rpc.url,
+    ALERT_HEALTH_URL: "off",
+    ALERT_STATE_FILE: state,
+    ALERT_WEBHOOK_KIND: "slack",
+    ALERT_WEBHOOK_URL: `${hook.url}/services/T/B/SLACK-TOKEN-do-not-print`,
+    ALERT_REPORT: "all",
+    ALERT_EXPLORER_URL: "https://explorer.test",
+    ...over,
+  });
+  const ids = Array.from({ length: N }, (_, i) => i + 101);
+  const want = { total: N, open: 0, keeper: N - 80, writer: 40, other: 40, fallback: 0, unknown: 0 };
+  const counts = (r: any) => Object.fromEntries(Object.keys(want).map((k) => [k, r[k]]));
+
+  before(async () => {
+    rmSync(resolve(DIR, "large"), { recursive: true, force: true });
+    mkdirSync(resolve(DIR, "large"), { recursive: true });
+    state = resolve(DIR, "large/state.json");
+    rpc = await chain();
+    hook = await webhook();
+    rpc.head = 50_000;
+    // 100 of another fixing that settle among them, then the 20,000: 500
+    // transactions of 40 within 250 blocks, whose logs are over viem's 10 MiB.
+    const block = rpc.head - 3000;
+    rpc.positions = [...Array.from({ length: 100 }, () => ({ expiry: expiry - 900, state: 2 })), ...ids.map(() => ({ expiry, state: 2 }))];
+    rpc.logs = [
+      ...ids.map((id, i) => ({ id, tx: txOf(Math.floor(i / PER_TX)), block: block + Math.floor(i / PER_TX / 2) })),
+      ...Array.from({ length: 100 }, (_, i) => ({ id: i + 1, tx: txOf(9_000), block: block + 60 })),
+    ];
+    for (let t = 0; t < N / PER_TX; t++) rpc.senders[txOf(t)] = t === 3 ? WRITER : t === 7 ? "0x00000000000000000000000000000000000000ee" : KEEPER;
+    rpc.senders[txOf(9_000)] = KEEPER;
+  });
+
+  test("the logs in one range are over the HTTP answer's size limit, and the RPC's own limit is met too", async () => {
+    const hold: ReportHold = { known: ids };
+    const r = await settlementReport(cfg(), expiry, hold, 50_000);
+    assert.deepEqual(counts(r), want);
+    assert.ok(rpc.logRanges.length > 3, "ranges were cut");
+    rpc.maxLogs = 2_000;
+    assert.deepEqual(counts(await settlementReport(cfg(), expiry, { known: ids }, 50_000)), want);
+    rpc.maxLogs = Infinity;
+  });
+
+  test("read over several runs: each goes on where the last one stopped, nothing counted twice", async () => {
+    rpc.txReads.length = 0;
+    let progress: ReportHold["progress"];
+    let r: any = null;
+    let runs = 0;
+    for (; runs < 12 && !r; runs++) {
+      rpc.txLeft = 150; // then the reads of this run fail
+      const hold: ReportHold = { known: runs ? [] : ids, progress };
+      r = await settlementReport(cfg(), expiry, hold, 50_000).catch((err) => {
+        assert.ok(hold.moved, `run ${runs} got further: ${err.message}`);
+        return null;
+      });
+      progress = JSON.parse(JSON.stringify(hold.progress)); // as the state file keeps it
+    }
+    rpc.txLeft = Infinity;
+    assert.ok(runs > 1, "it did not fit in one");
+    assert.deepEqual(counts(r), want);
+    assert.equal(new Set(rpc.txReads).size, N / PER_TX, "the other fixing's transaction is not read");
+    assert.ok(rpc.txReads.length < (N / PER_TX) * 2, `${rpc.txReads.length} reads for ${N / PER_TX} transactions`);
+  });
+
+  test("a node behind the block where all was seen settled is not read from", async () => {
+    await assert.rejects(settlementReport(cfg(), expiry, { known: ids, seenAt: 50_001n }, 5_000), /the RPC node is behind: its newest block is 50000/);
+  });
+
+  test("a state from before the ids were kept, with its fixing settled: the logs tell which are its own", async () => {
+    writeState(state, { ...emptyState(CORE), scanFrom: String(N + 101), scannedTo: String(N + 101), openIds: {}, watch: { [String(expiry)]: { minId: "1", open: 12, reportTries: 3 } } });
+    hook.hits.length = 0;
+    const r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(hook.hits.length, 1);
+    assert.match(hook.hits[0].body.text, /^Writ Earn: all 20000 positions of the .* fixing are settled, the last one \d+ min after expiry\. Settled by the keeper 19920, by their writer 40, by another wallet 40\. Example: /);
+    assert.deepEqual(JSON.parse(readFileSync(state, "utf8")).watch, {});
+  });
+
+  test("a run that stops part way keeps the report's place in the state, and does not count as a failed try", async () => {
+    const key = String(expiry);
+    writeState(state, { ...emptyState(CORE), scanFrom: String(N + 101), scannedTo: String(N + 101), openIds: {}, watch: { [key]: { minId: "101", open: 12, ids, reportTries: 4 } } });
+    hook.hits.length = 0;
+    // The logs of the later half cannot be read.
+    const cut = rpc.head - 3000 + 125;
+    rpc.logsDownFrom = cut;
+    let r = await cli([], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stderr, /report goes on with the next run \(read below block \d+, up to 50000\): RPC error -32603/);
+    assert.equal(hook.hits.length, 0);
+    const w = JSON.parse(readFileSync(state, "utf8")).watch[key];
+    assert.equal(w.progress.from, String(cut));
+    assert.equal(w.progress.missing.length, N / 2);
+    assert.equal(w.reportTries, undefined);
+    assert.equal(w.ids, undefined, "not kept twice");
+    rpc.logsDownFrom = Infinity;
+    r = await cli([], env());
+    assert.equal(hook.hits.length, 1, r.stderr);
+    assert.match(hook.hits[0].body.text, /^Writ Earn: all 20000 positions .* Settled by the keeper 19920, by their writer 40, by another wallet 40\./);
+  });
+
+  test("--report without any state reads every position, and with some still open says so", async () => {
+    rmSync(state, { force: true });
+    hook.hits.length = 0;
+    rpc.positions[N + 99].state = OPEN;
+    const logs = rpc.logs;
+    rpc.logs = logs.filter((l) => l.id !== N + 100);
+    const r = await cli(["--report", String(expiry)], env());
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(hook.hits[0].body.text, /^Writ Earn: 19999 of 20000 positions .* Settled by the keeper 19919, by their writer 40, by another wallet 40\. 1 position still open\./);
+    assert.equal(existsSync(state), false, "no state written");
+    rpc.positions[N + 99].state = 2;
+    rpc.logs = logs;
+  });
+});
+
 describe("capacity watch (ALERT_CAPACITY)", () => {
   const T0 = FIX + 3600;
   const closedBoth = { json: { ok: true, checks: { capacity: { ok: false, roomUsdc: "2.81", roomBtc: "0.00000000", put: { state: "closed" }, call: { state: "closed" } } } } };
@@ -1642,7 +1892,7 @@ describe("capacity watch (ALERT_CAPACITY)", () => {
     r = decideCapacity(r.next, u, T0 + 1380, CFG);
     assert.equal(r.events.length, 1, "failing for 10 min: unknown, said at once (a change)");
     assert.equal(r.events[0].kind, "capacity_unknown");
-    assert.equal((r.events[0] as any).age, 1380, "counted from the start of the problem");
+    assert.equal((r.events[0] as any).age, 600, "the time it could not be read, not the time it was closed");
     r = decideCapacity(r.next, c, T0 + 1440, CFG);
     assert.equal(r.events.length, 1, "readable and still closed: said at once (a change)");
     assert.equal(r.events[0].kind, "capacity_out");
@@ -1667,7 +1917,7 @@ describe("capacity watch (ALERT_CAPACITY)", () => {
     assert.deepEqual(sent.slice(4), ["71:capacity_back"]);
   });
 
-  test("unknown, then the desk reads closed: closed is said at once, timed from the start of the problem", () => {
+  test("unknown, then the desk reads closed: closed is said at once, timed from the reading that said so", () => {
     const u = capacityFromHealth({ error: "HTTP 502" });
     let r = decideCapacity(null, u, T0, CFG);
     r = decideCapacity(r.next, u, T0 + 600, CFG);
@@ -1675,7 +1925,80 @@ describe("capacity watch (ALERT_CAPACITY)", () => {
     r = decideCapacity(r.next, capacityFromHealth(closedBoth), T0 + 660, CFG);
     assert.equal(r.events.length, 1);
     assert.equal(r.events[0].kind, "capacity_out");
-    assert.equal((r.events[0] as any).age, 660);
+    assert.equal((r.events[0] as any).age, 0);
+    assert.match(capacityLine(r.events[0] as any), /^Writ Earn capacity: no new puts or calls can open, as of this check\. /);
+    r = decideCapacity(r.next, capacityFromHealth(closedBoth), T0 + 660 + 900, CFG);
+    assert.match(capacityLine(r.events[0] as any), /can open, for 15 min \(unchanged\)/);
+  });
+
+  test("one failed health read in eight, all others open: never a problem, however long it goes on", () => {
+    const u = capacityFromHealth({ error: "rate limited" });
+    const o = capacityFromHealth(openBoth);
+    let next: any = null;
+    for (let m = 0; m <= 180; m++) {
+      const r = decideCapacity(next, m % 8 === 0 ? u : o, T0 + m * 60, CFG);
+      assert.deepEqual(r.events, [], `minute ${m}`);
+      next = r.next;
+    }
+  });
+
+  test("a message's time is that of what it names: each side's own, and shorter readings that said otherwise are told", () => {
+    const u = capacityFromHealth({ error: "HTTP 502" });
+    const feed = (views: any[]) => {
+      let next: any = null;
+      const lines: string[] = [];
+      views.forEach((v, m) => {
+        const r = decideCapacity(next, v, T0 + m * 60, CFG);
+        next = JSON.parse(JSON.stringify(r.next)); // as the state file keeps it
+        lines.push(...r.events.map((e) => `${m}: ${eventLine(e)}`));
+      });
+      return lines;
+    };
+    const times = (n: number, h: any) => Array.from({ length: n }, () => (h.known === false ? h : capacityFromHealth(h)));
+    // Puts closed for 3 h, then calls too: both only since then.
+    let lines = feed([...times(180, putOnly), ...times(1, closedBoth)]);
+    assert.match(lines.at(-1)!, /^180: .*no new puts or calls can open, as of this check\./);
+    // Closed for 3 h, then unreadable.
+    lines = feed([...times(180, closedBoth), ...times(11, u)]);
+    assert.match(lines.at(-1)!, /^190: .*could not be read for 10 min:/);
+    // Open on every other reading.
+    lines = feed(Array.from({ length: 11 }, (_, m) => capacityFromHealth(m % 2 ? openBoth : closedBoth)));
+    assert.match(lines[0], /^10: .*can open, on and off for 10 min\./);
+    // Unreadable for a few of them.
+    lines = feed([...times(4, closedBoth), ...times(3, u), ...times(4, closedBoth)]);
+    assert.match(lines[0], /^10: .*can open, for 10 min, with some checks unreadable\./);
+    // Unreadable, said, readable and open for good: back after the unreadable time.
+    lines = feed([...times(12, u), ...times(12, openBoth)]);
+    assert.match(lines.at(-1)!, /^22: .*capacity can be read again after 12 min /);
+  });
+
+  test("an older state file, which knows only since when there was a problem, is read on", () => {
+    const old = { problem: "closed" as const, closed: ["put"], since: T0, lastSentAt: T0 + 600, sentKey: "closed:put", okSince: null, unknownSince: null };
+    let r = decideCapacity(old, capacityFromHealth(putOnly), T0 + 1500, CFG);
+    assert.equal((r.events[0] as any).age, 1500);
+    r = decideCapacity(old, capacityFromHealth(closedBoth), T0 + 1500, CFG);
+    assert.equal((r.events[0] as any).age, 0, "calls were not closed before");
+    const unknown = { problem: "unknown" as const, closed: [], since: T0, lastSentAt: T0 + 600, sentKey: "unknown", okSince: null, unknownSince: null };
+    r = decideCapacity(unknown, capacityFromHealth({ error: "HTTP 502" }), T0 + 1500, CFG);
+    assert.equal((r.events[0] as any).age, 1500);
+  });
+
+  test("a side that cannot be read is said to be unknown next to a closed one, never open", () => {
+    const h = { json: { ok: true, checks: { capacity: { roomUsdc: "5", roomBtc: "0", put: { state: "closed" }, call: { state: "unknown" } } } } };
+    let r = decideCapacity(null, capacityFromHealth(h), T0, CFG);
+    r = decideCapacity(r.next, capacityFromHealth(h), T0 + 600, CFG);
+    assert.match(capacityLine(r.events[0] as any), /no new puts can open \(whether calls can is unknown\), for 10 min\./);
+    const both = capacityFromHealth({ json: { checks: { capacity: { put: { state: "unknown" }, call: { state: "unknown" } } } } });
+    r = decideCapacity(null, both, T0, CFG);
+    r = decideCapacity(r.next, both, T0 + 600, CFG);
+    assert.match(capacityLine(r.events[0] as any), /the desk reports puts and calls as unknown\./);
+  });
+
+  test("a desk that stops reporting its capacity is unknown; one that never did is not watched", () => {
+    const none = { json: { ok: true, checks: { settlement: {} } } };
+    assert.deepEqual(capacityView(none, false), { unsupported: true });
+    assert.deepEqual(capacityView(none, true), { known: false, reason: "/api/health no longer reports it" });
+    assert.deepEqual(capacityView(openBoth, true), capacityFromHealth(openBoth));
   });
 
   test("a desk that does not report capacity keeps the state and sends nothing", () => {
@@ -1781,7 +2104,7 @@ describe("capacity early warning (puts and calls apart)", () => {
     assert.deepEqual(s.map((x) => x.at), [T0 + SAMPLE_SEC, T0 + WARN.rateSec + 2 * SAMPLE_SEC], "the oldest one dropped");
   });
 
-  test("rate: net fall over the window, hours left at it; unknown until half the window is covered; none when it grows", () => {
+  test("rate: net fall over the window, hours left at it; unknown until half the window is covered; none when it only grows", () => {
     const now = T0 + 7 * 3600;
     const s = history(now, [8, 5], [400_000, 340_000]);
     const put = capacityRate(s, "put", now, 5, WARN.rateSec);
@@ -1790,11 +2113,67 @@ describe("capacity early warning (puts and calls apart)", () => {
     assert.equal(put.span, 6 * 3600);
     const call = capacityRate(s, "call", now, 340_000, WARN.rateSec);
     assert.ok(Math.abs(call.hours! - 34) < 1e-9);
-    // Funded since: grew, no estimate.
-    assert.deepEqual({ ...capacityRate(s, "put", now, 9, WARN.rateSec), span: 0 }, { perHour: -1 / 6, hours: null, span: 0 });
+    // Funded since: the deposit is not netted against the fall.
+    const funded = capacityRate(s, "put", now, 9, WARN.rateSec);
+    assert.ok(Math.abs(funded.added! - (9 - s.at(-1)!.putBtc)) < 1e-9);
+    assert.ok(Math.abs(funded.perHour! - (8 - s.at(-1)!.putBtc) / 6) < 1e-9, "what it fell before the deposit");
+    // Only grew: no fall, no estimate.
+    assert.equal(capacityRate(history(now, [5, 5], [1, 1]), "put", now, 9, WARN.rateSec).hours, null);
     // Two hours of samples only: not known yet.
     const short = s.filter((x) => x.at >= now - 2 * 3600);
     assert.deepEqual(capacityRate(short, "put", now, 5, WARN.rateSec).perHour, null);
+  });
+
+  test("a deposit does not hide the fall: the warning comes ALERT_CAPACITY_WARN_HOURS ahead, not in the last hour", () => {
+    let room = 45;
+    let s: any[] = [];
+    let first: { left: number; line: string } | null = null;
+    let st: any = null;
+    for (let m = 0; m <= 24 * 60 && !first; m++) {
+      room -= 3 / 60;
+      if (m === 8 * 60) room += 15;
+      const now = T0 + m * 60;
+      const lv = { putBtc: room, callUsdc: 1e6, putMaxBtc: null, callMaxBtc: null };
+      s = nextSamples(s, lv, now, WARN.rateSec);
+      const r = decideCapacityLow(st, lv, { put: capacityRate(s, "put", now, room, WARN.rateSec), call: capacityRate(s, "call", now, 1e6, WARN.rateSec) }, view(health(String(room), "1000000")), now, WARN);
+      st = r.next;
+      if (r.events.length) first = { left: room / 3, line: eventLine(r.events[0]) };
+    }
+    assert.ok(first!.left > 11 && first!.left <= 12, `said ${first!.left.toFixed(1)} h ahead`);
+    // An hour later, with the deposit in the window: the true rate, and what was left out of it.
+    const now = T0 + 9 * 3600;
+    const hist = history(now, [24, 24], [1, 1]).map((x, i, a) => ({ ...x, putBtc: 24 - 3 * (i / a.length) * 6 + (i >= 60 ? 15 : 0) }));
+    const rate = capacityRate(hist, "put", now, 21, WARN.rateSec);
+    assert.ok(Math.abs(rate.perHour! - 3) < 0.05, `${rate.perHour}`);
+    assert.match(capacityLowLine({ kind: "capacity_low", side: "put", room: 21, warnAt: 2, rate, maxBtc: null, age: 600, repeat: false }), /it fell 2\.9583 BTC an hour \(leaving out 14\.7500 BTC that came in\): about 7 h 05 min left/);
+  });
+
+  test("quotes held for a minute and small rises do not read as money spent: the rate stays the net one", () => {
+    const now = T0 + 7 * 3600;
+    const flat = history(now, [10, 10], [1, 1]);
+    const held = flat.map((x, i) => ({ ...x, putBtc: i % 5 === 2 ? 7 : 10 }));
+    assert.equal(capacityRate(held, "put", now, 10, WARN.rateSec).perHour, 0);
+    const wobble = flat.map((x, i) => ({ ...x, putBtc: 10 + 0.4 * Math.sin(i) }));
+    const r = capacityRate(wobble, "put", now, 10, WARN.rateSec);
+    assert.equal(r.added, undefined);
+    assert.equal(r.perHour, (wobble[0].putBtc - 10) / 6);
+  });
+
+  test("time nobody could read is not time a side was fine: 'no longer low' starts over", () => {
+    const low = capacityLevels(health("1", "500000"))!;
+    const fine = capacityLevels(health("3", "500000"))!;
+    const rate = { perHour: null, hours: null, span: 0 };
+    const rates = { put: rate, call: rate };
+    const v = view(health("3", "500000"));
+    let r = decideCapacityLow(null, low, rates, v, T0, WARN);
+    r = decideCapacityLow(r.next, low, rates, v, T0 + 600, WARN);
+    assert.equal(r.events.length, 1);
+    r = decideCapacityLow(r.next, fine, rates, v, T0 + 660, WARN);
+    for (let m = 12; m < 21; m++) r = decideCapacityLow(r.next, null, null, view({ error: "HTTP 502" }), T0 + m * 60, WARN);
+    r = decideCapacityLow(r.next, fine, rates, v, T0 + 1260, WARN);
+    assert.deepEqual(r.events, [], "one good reading after nine unreadable minutes");
+    r = decideCapacityLow(r.next, fine, rates, v, T0 + 1860, WARN);
+    assert.deepEqual(r.events.map((e) => e.kind), ["capacity_low_over"]);
   });
 
   test("a side under its level: said after ALERT_AFTER_MIN, apart from the other side, repeated, and over once", () => {
@@ -1937,6 +2316,7 @@ describe("capacity watch end to end (stand-in chain, health and webhook)", () =>
 
     // Ten minutes later, as far as the state knows.
     saved.capacity.since -= 600;
+    saved.capacity.sides = { put: saved.capacity.sides.put - 600, call: saved.capacity.sides.call - 600 };
     writeFileSync(state, JSON.stringify(saved));
     r = await cli([], env());
     assert.equal(r.code, 0, r.stderr);
@@ -1975,6 +2355,7 @@ describe("capacity watch end to end (stand-in chain, health and webhook)", () =>
     assert.equal(hook.hits.length, 0);
     const st = JSON.parse(readFileSync(state, "utf8"));
     st.capacity.since -= 600;
+    st.capacity.unknownSince -= 600;
     writeFileSync(state, JSON.stringify(st));
     r = await cli([], env());
     assert.equal(hook.hits.length, 1);

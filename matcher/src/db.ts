@@ -137,9 +137,10 @@ export class Db {
     ]);
   }
 
+  /** Submissions that may still land. "refused": a node that took the transaction once would not take it again. */
   async openSubmissions(): Promise<{ id: string; fill_id: string; raw: string; hash: string; nonce: number; status: string }[]> {
     const r = await this.pg.query<any>(
-      "select id, fill_id, raw, hash, nonce, status from submissions where status in ('signed','broadcast') order by created_at asc",
+      "select id, fill_id, raw, hash, nonce, status from submissions where status in ('signed','broadcast','refused') order by created_at asc",
     );
     return r.rows;
   }

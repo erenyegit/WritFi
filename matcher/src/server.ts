@@ -1,5 +1,5 @@
 import { Api } from "./api.ts";
-import { Chain } from "./chain.ts";
+import { Chain, safeError } from "./chain.ts";
 import type { Config } from "./config.ts";
 import { Db } from "./db.ts";
 import { Engine } from "./engine.ts";
@@ -56,7 +56,22 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
   indexer.start();
   keeper?.start();
   relayer.start();
+  // A restart forgets every session; the ends of those behind open orders are read
+  // again here (after a refused read, not before 15 s), so sweepExpired sees them.
+  let sessionsAt = 0;
+  let loadingSessions = false;
+  const loadSessions = async () => {
+    if (loadingSessions || Date.now() < sessionsAt) return;
+    loadingSessions = true;
+    await engine.loadOpenSessions().catch((err) => {
+      sessionsAt = Date.now() + 15_000;
+      console.error("[sweep] sessions:", safeError(err));
+    });
+    loadingSessions = false;
+  };
+  const idle = setInterval(() => api.dropIdle(), 60_000);
   const sweep = setInterval(() => {
+    void loadSessions();
     void engine
       .sweepExpired()
       .then(() => engine.uncross())
@@ -77,6 +92,7 @@ export async function startMatcher(cfg: Config, opts: { nowFn?: () => number; li
     api,
     async stop() {
       clearInterval(sweep);
+      clearInterval(idle);
       relayer.stop();
       keeper?.stop();
       indexer.stop();

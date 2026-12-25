@@ -36,7 +36,7 @@ one that holds anything. Before quoting on the shared preview, tell the team:
 pilot users see these orders and can trade with them.
 
 The session key is saved in `maker/.local/example-session-<account>.json`
-and reused while it is valid; keep that file between runs. A new key on
+before the join is sent, and reused unless it was revoked; keep that file between runs. A new key on
 every run soon hits the limits: 3 sponsored joins per account and 10 per IP
 a day, and at most 5 active session keys per account.
 
@@ -85,9 +85,22 @@ a day, and at most 5 active session keys per account.
   session order. The same check runs when a resting session order would
   trade: without a valid mark it is skipped, and outside the band it is
   cancelled (`price_band`). Re-quote from the ticker's band.
-- **Limits.** 1 to 100 lots per order; 10 orders a second and 100 open
-  orders per account. One fill carries at most 10 maker orders: an IOC gets
+- **Limits.** 1 to 100 lots per order; 10 order attempts a second and 100
+  open orders per account; per client IP 50 order attempts a second, 60 logins
+  a minute and 100 WebSocket connections. Cancels and reads are not limited.
+  An order over a limit is answered `rejected` / `rate_limited`; nothing is
+  recorded and its nonce is not used up, so the same signed order may be sent
+  again. (The team maker waits 130 ms before each order: at most 7.7 a
+  second.) A login over the limit is error `-32005`. One fill carries at most 10 maker orders: an IOC gets
   one fill, and a GTC that still crosses goes on into further fills.
+- **Rejected orders.** The answer always has `status: "rejected"`, the
+  `reason` and the order. Malformed, badly signed and rate-limited orders are
+  not in `private/get_orders`, nor are rejections beyond 30 a minute.
+  `client_order_id` is a string of at most 128 characters.
+- **Orders the chain refuses.** An order the contract cannot fill any more is
+  closed: `onchain_cancel` (closed on chain), `onchain_mismatch` (its nonce
+  carries another order there, or more of it is filled than the matcher
+  knows) or `fill_failed`. Send a new order with a new nonce.
 - **Self-match.** An order that would trade with the same account's own
   resting order is cancelled.
 - **Collateral.** A sell that opens a short locks collateral per lot: a call

@@ -22,6 +22,8 @@ import {
 import { AccountPolls, pollGate, refreshThrough } from "../lib/account-poll";
 import { ApiError, Channels, OutcomeUnknownError, READ_TIMEOUT_MS, rpc, WRITE_TIMEOUT_MS, writeOutcome } from "../lib/api";
 import { cfg } from "../lib/config";
+import { fmtDay, fmtSeconds, fmtStamp, fmtTime } from "../lib/format";
+import { BookOrder, indexFresh, markText, mergeTickers, mergeTrades, QUOTE_MAX_AGE, quoteFresh, shownTrades, type Held } from "../lib/market";
 import { closeExecution, orderStatus, tradeStatus } from "../lib/order-status";
 import {
   RELAY_ERR,
@@ -59,11 +61,13 @@ import {
   positionsFresh,
   positionsTabLabel,
   settlementUnknown,
+  snapshotNote,
   unknownNote as unknownNoteFor,
   type PositionPhase,
 } from "../lib/positions";
-import { isLive, linkedSeries, liveExpiries, nearStrikes, nextExpiry, pickSeries } from "../lib/series";
+import { isLive, linkedSeries, liveExpiries, nearStrikes, nextExpiry, pickSeries, tradeStop } from "../lib/series";
 import { forgetSession, loadSession, newSessionKey } from "../lib/session";
+import { freeLots, restingEnd, restingText, ticketEffect } from "../lib/ticket";
 import {
   AccountChangedError,
   answerPrompt,
@@ -77,6 +81,7 @@ import {
   restoreWallet,
   useWallet,
 } from "../lib/wallet";
+import Modal from "./Modal";
 import PayoffChart from "./PayoffChart";
 
 type Inst = {
@@ -97,6 +102,9 @@ type Inst = {
 };
 type Ticker = {
   instrument_name: string;
+  /** When the matcher answered (ms) and the time of its BTC index (s); an older matcher sends neither. */
+  timestamp?: number;
+  index_time?: number;
   mark_price: number | null;
   mark_status: string;
   index_price: number | null;
@@ -134,16 +142,10 @@ const GAS_ETH = cfg.local ? "ETH on the local chain (Get gas)" : "GIWA Sepolia E
 
 const btc = (lots: number) => (lots / 100).toFixed(2);
 const usd = (v: number, d = 2) => v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d });
-const fmtTime = (t: number) => new Date(t * 1000).toISOString().slice(11, 16) + " UTC";
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const at8 = (t: number) => {
   const d = new Date(t * 1000);
   return d.getUTCHours() === 8 && d.getUTCMinutes() === 0;
-};
-const fmtDay = (t: number) => {
-  const d = new Date(t * 1000);
-  return `${MONTHS[d.getUTCMonth()]} ${d.getUTCDate()}`;
 };
 /** "Dec 4" for the weekly 08:00 UTC expiries, "Dec 1 14:30 UTC" for a short test series. */
 const fmtExpiry = (t: number) => (at8(t) ? fmtDay(t) : `${fmtDay(t)} ${fmtTime(t)}`);
@@ -262,7 +264,9 @@ export default function Terminal() {
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", close); };
   }, []);
   const [instruments, setInstruments] = useState<Inst[]>([]);
-  const [tickers, setTickers] = useState<Record<string, Ticker>>({});
+  /** The last read of the instrument list failed. */
+  const [listFailed, setListFailed] = useState(false);
+  const [tickers, setTickers] = useState<Record<string, Held<Ticker>>>({});
   const [expiry, setExpiry] = useState<number | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   /** The expiry whose series is still picked automatically (on load and after a roll); null once settled or after the user picks. */
@@ -275,6 +279,8 @@ export default function Terminal() {
   const [now, setNow] = useState(() => Date.now() / 1000);
   const [bookFor, setBookFor] = useState<string | null>(null);
   const [book, setBook] = useState<{ bids: Level[]; asks: Level[]; publish_id: number }>({ bids: [], asks: [], publish_id: 0 });
+  /** When the shown book arrived (ms); without the live socket it can be old. */
+  const [bookAt, setBookAt] = useState(0);
   const [marketTrades, setMarketTrades] = useState<any[]>([]);
   const [wsUp, setWsUp] = useState(false);
 
@@ -283,11 +289,18 @@ export default function Terminal() {
   const [restoredFor, setRestoredFor] = useState<Address | null>(null);
   const [sessionOnChain, setSessionOnChain] = useState<{ expiry: number; revoked: boolean } | null>(null);
   const [token, setToken] = useState<string | null>(null);
+  /** The last read of the wallet and its session on GIWA failed. */
+  const [chainFailed, setChainFailed] = useState(false);
   const [chainState, setChainState] = useState<{ eth: bigint; walletUsdc: bigint; clearing: bigint; faucetWait: number } | null>(null);
   const [balance, setBalance] = useState<any>(null);
   const [positions, setPositions] = useState<any[]>([]);
   /** The login token whose poll returned `positions` (null once polls keep failing); rows from an earlier session are a snapshot. */
   const [positionsFrom, setPositionsFrom] = useState<string | null>(null);
+  /** When the account rows were last updated (ms). */
+  const [accountAt, setAccountAt] = useState<number | null>(null);
+  /** An order was sent and the rows do not show its effect yet: lots counted as free may be in use by it. */
+  const [rowsBehind, setRowsBehind] = useState(false);
+  const orderSentAt = useRef(0);
   const [openOrders, setOpenOrders] = useState<any[]>([]);
   const [orders, setOrders] = useState<any[]>([]);
   const [myTrades, setMyTrades] = useState<any[]>([]);
@@ -348,11 +361,22 @@ export default function Terminal() {
   }, []);
 
   useEffect(() => {
-    void loadInstruments().catch(() => undefined);
-    const t = setInterval(() => void loadInstruments().catch(() => undefined), 15_000);
+    let stop = false;
+    let t: ReturnType<typeof setTimeout> | undefined;
+    const load = async () => {
+      const ok = await loadInstruments().then(
+        () => true,
+        () => false,
+      );
+      if (stop) return;
+      setListFailed(!ok);
+      t = setTimeout(load, ok ? 15_000 : 3_000);
+    };
+    void load();
     const clock = setInterval(() => setNow(Date.now() / 1000), 5_000);
     return () => {
-      clearInterval(t);
+      stop = true;
+      clearTimeout(t);
       clearInterval(clock);
     };
   }, [loadInstruments]);
@@ -404,17 +428,24 @@ export default function Terminal() {
     }));
   }, [instruments, expiry]);
 
+  /** Counts the rounds of ticker reads; they can overlap when answers are slow. */
+  const tickerRound = useRef(0);
   useEffect(() => {
     let stop = false;
     const poll = async () => {
+      const round = ++tickerRound.current;
       const names = instruments.filter((i) => i.expiry === expiry || i.instrument_name === selected).map((i) => i.instrument_name);
-      const res = await Promise.all(names.map((n) => rpc<Ticker>("public/get_ticker", { instrument_name: n }).catch(() => null)));
-      if (stop) return;
-      setTickers((prev) => {
-        const next = { ...prev };
-        for (const r of res) if (r) next[r.instrument_name] = r;
-        return next;
-      });
+      // Timed one by one: the round ends with its slowest answer.
+      const res = await Promise.all(
+        names.map((n) =>
+          rpc<Ticker>("public/get_ticker", { instrument_name: n }).then(
+            (t) => ({ ...t, round, received: Date.now() }),
+            () => null,
+          ),
+        ),
+      );
+      // Set also when every read failed: the render then sees how old the held ones are.
+      if (!stop) setTickers((prev) => mergeTickers(prev, res));
     };
     void poll();
     const t = setInterval(poll, 2_000);
@@ -439,12 +470,17 @@ export default function Terminal() {
     if (pick.twoSided || Date.now() - autoSince.current > AUTO_PICK_MS) setAutoFor(null);
   }, [autoFor, instruments, tickers, now]);
 
+  /** The contract the user clicked; any other one in the ticket was put there by the page. */
+  const chosen = useRef<string | null>(null);
   /** A series the user picked: it replaces any automatic pick. */
   const chooseSeries = (name: string) => {
     setAutoFor(null);
     setFollow(null);
+    chosen.current = name;
     setSelected(name);
   };
+  /** The user is filling in the ticket: the contract in it stays. */
+  const keepContract = () => setAutoFor(null);
 
   // An expiry tab carries the selection over: the same strike and type in the
   // new expiry, once its quote has arrived. Without that series, or without a
@@ -472,33 +508,57 @@ export default function Terminal() {
     setFollow(null);
   }, [follow, tickers]);
 
+  /** Reads the shown contract's book and trades over HTTP. */
+  const readMarket = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!selected || !channels.current) return;
     let live = true;
+    const order = new BookOrder();
+    const show = (snapshot: typeof book) => {
+      setBook(snapshot);
+      setBookFor(selected);
+      setBookAt(Date.now());
+    };
     setBookFor(null);
-    const receive = (snapshot: typeof book) => { if (live) { setBook(snapshot); setBookFor(selected); } };
     setBook({ bids: [], asks: [], publish_id: 0 });
     setMarketTrades([]);
-    void rpc("public/get_order_book", { instrument_name: selected }).then(receive).catch(() => undefined);
-    void rpc("public/get_trade_history", { instrument_name: selected }).then(setMarketTrades).catch(() => undefined);
-    // Each message is a full snapshot with an increasing publish_id. A gap means a
-    // message was missed: take a fresh snapshot instead of trusting what we have.
-    let lastId = -1;
+    const read = () => {
+      const usable = order.read();
+      void rpc("public/get_order_book", { instrument_name: selected })
+        .then((b) => live && usable() && show(b))
+        .catch(() => undefined);
+      void rpc("public/get_trade_history", { instrument_name: selected })
+        .then((h) => live && setMarketTrades((t) => mergeTrades(t, h)))
+        .catch(() => undefined);
+    };
+    readMarket.current = read;
+    read();
+    // Each message is a full book, so one that was missed needs no repair.
     const offBook = channels.current.subscribe(`orderbook.${selected}`, (d) => {
-      if (lastId >= 0 && d.publish_id > lastId + 1) {
-        void rpc("public/get_order_book", { instrument_name: selected }).then(receive).catch(() => undefined);
-      } else receive(d);
-      lastId = d.publish_id;
+      order.pushed();
+      show(d);
     });
-    const offTrades = channels.current.subscribe(`trades.${selected}`, (d) => setMarketTrades((t) => [d, ...t].slice(0, 50)));
+    const offTrades = channels.current.subscribe(`trades.${selected}`, (d) => setMarketTrades((t) => mergeTrades(t, [d])));
     return () => {
       live = false;
+      readMarket.current = null;
       offBook();
       offTrades();
     };
   }, [selected]);
 
+  // Without the live socket the book and the trades are read like the tickers.
+  // Once it is back it pushes the book at once, but not the trades missed meanwhile.
+  useEffect(() => {
+    readMarket.current?.();
+    if (wsUp) return;
+    const t = setInterval(() => readMarket.current?.(), 2_000);
+    return () => clearInterval(t);
+  }, [wsUp]);
+
   const tk = selected ? tickers[selected] : undefined;
+  /** The selected contract's ticker while its answer is recent; prices and the band come from it only. */
+  const tkNow = quoteFresh(tk, Date.now()) ? tk : undefined;
   // Keep the initial chain compact; IV and delta remain available on demand.
   const [showGreeks, setShowGreeks] = useState(false);
   const [showAccountDetails, setShowAccountDetails] = useState(false);
@@ -526,7 +586,7 @@ export default function Terminal() {
   const sessionRef = useRef<Session | null>(null);
   sessionRef.current = session;
 
-  const refreshChain = useCallback(async () => {
+  const readChain = useCallback(async () => {
     if (!account) return;
     const session = sessionRef.current;
     const [eth, walletUsdc, clearingBal, wait, sess] = await Promise.all([
@@ -549,6 +609,15 @@ export default function Terminal() {
     setSessionOnChain(sess ? { expiry: Number(sess[0]), revoked: sess[1] } : null);
     if (session) setRestoredFor(account);
   }, [account, session]);
+  /** Never rejects: a failed read is said where the ticket waits for it, and the next one follows by itself. */
+  const refreshChain = useCallback(async () => {
+    try {
+      await readChain();
+      if (isCurrentAccount(account)) setChainFailed(false);
+    } catch {
+      if (isCurrentAccount(account)) setChainFailed(true);
+    }
+  }, [readChain, account]);
 
   // After a reload: the wallet comes back without a prompt, then its session
   // key from this browser, then the login (below) with that key.
@@ -744,6 +813,9 @@ export default function Terminal() {
     setToken(null);
     tokenRef.current = null;
     setChainState(null);
+    setChainFailed(false);
+    setAccountAt(null);
+    setRowsBehind(false);
     setBalance(null);
     setPositions([]);
     setPositionsFrom(null);
@@ -797,6 +869,7 @@ export default function Terminal() {
   // already been shown (AccountPolls).
   const refreshAccount = useCallback(async () => {
     if (!token || !account) return;
+    const asked = Date.now();
     await refreshThrough(
       polls.current,
       () =>
@@ -817,6 +890,8 @@ export default function Terminal() {
         setOrders(h);
         setMyTrades(t);
         setLoadedFor(account);
+        setAccountAt(Date.now());
+        if (asked >= orderSentAt.current) setRowsBehind(false);
       },
       () => setPositionsFrom(null),
       () => isCurrentAccount(account),
@@ -894,7 +969,14 @@ export default function Terminal() {
       requireGas(chainState.walletUsdc === 0n ? "Starting a session this way" : "The deposit");
       const amount = chainState.walletUsdc;
       const expiry = Math.floor(Date.now() / 1000) + SESSION_TTL;
-      const s = await newSessionKey(account, expiry);
+      // Stored only once the wallet has sent the transaction: a refused prompt
+      // leaves the previous key in place, and a reload while it is being
+      // confirmed still finds the new one.
+      const key = generatePrivateKey();
+      const signer = privateKeyToAccount(key);
+      // The transaction is on its way by then, so a browser that cannot store it only loses it on a reload.
+      const storeKey = () =>
+        newSessionKey(account, expiry, key).catch(() => toast("This browser did not store the session key: after a reload you will need a new session.", true));
       if (amount === 0n) {
         // Funds are already in the clearing account (a session ended or was
         // revoked): only a new session key is needed, one transaction.
@@ -904,11 +986,12 @@ export default function Terminal() {
             address: cfg.clearing,
             abi: clearingAbi,
             functionName: "authorizeSession",
-            args: [s.signer.address, BigInt(expiry)],
+            args: [signer.address, BigInt(expiry)],
           },
           account,
+          storeKey,
         );
-        if (isCurrentAccount(account)) setSession({ signer: s.signer, expiry });
+        if (isCurrentAccount(account)) setSession({ signer, expiry });
         toast("Session key active for 24 h");
         return;
       }
@@ -937,12 +1020,13 @@ export default function Terminal() {
           address: cfg.clearing,
           abi: clearingAbi,
           functionName: "depositWithPermit",
-          args: [amount, deadline, vv, r, ss, s.signer.address, BigInt(expiry)],
+          args: [amount, deadline, vv, r, ss, signer.address, BigInt(expiry)],
         },
         account,
+        storeKey,
       );
       // The key is stored for this account either way; it is shown only while the wallet is still on it.
-      if (isCurrentAccount(account)) setSession({ signer: s.signer, expiry });
+      if (isCurrentAccount(account)) setSession({ signer, expiry });
       toast("Deposited. Session key active for 24 h");
     });
 
@@ -1130,30 +1214,9 @@ export default function Terminal() {
 
   // --------------------------------------------------------------- orders
 
-  const signAndSend = async (o: Omit<Order, "account" | "signer" | "nonce" | "epoch" | "expiry">, opts: { main?: boolean; expirySec?: number } = {}) => {
-    if (!account || !token || !inst) throw new Error("not ready");
-    if (!isCurrentAccount(account)) throw new AccountChangedError();
-    const epoch = (await publicClient.readContract({ address: cfg.clearing, abi: clearingAbi, functionName: "epoch", args: [account] })) as bigint;
-    const now = Math.floor(Date.now() / 1000);
-    const order: Order = {
-      ...o,
-      account,
-      signer: opts.main ? account : session!.signer.address,
-      nonce: newNonce(),
-      epoch,
-      expiry: BigInt(Math.min(inst.cutoff, now + (opts.expirySec ?? 86_400))),
-    };
-    const typed = { domain: eip712Domain(cfg.clearing), types: ORDER_TYPES, primaryType: "Order" as const, message: order };
-    const signature = opts.main
-      ? await mainSignTypedData("Sign one reduce-only exit order with your main wallet", typed, account)
-      : await session!.signer.signTypedData(typed);
-    // The wallet moved to another account since this order was started: the
-    // previous account's session places nothing.
-    if (!isCurrentAccount(account)) throw new AccountChangedError();
-    const r = await privWrite("private/order", { order: orderToJson(order), signature });
-    void refreshAccount().catch(() => undefined);
-    return r;
-  };
+  /** The account refresh that follows the last order sent; it never rejects. */
+  const afterOrder = useRef<Promise<void>>(Promise.resolve());
+  const rejectText = (reason: string) => (reason === "trading_closed" ? "trading in this contract has stopped" : reason);
 
   const submitTicket = () =>
     run("Order", async () => {
@@ -1162,7 +1225,8 @@ export default function Terminal() {
       const p = Number(price);
       if (!(l >= 1) || !Number.isInteger(l)) throw new Error("amount must be whole lots (0.01 BTC each)");
       if (!(p >= 1) || !Number.isInteger(p)) throw new Error("price must be a whole USDC per BTC");
-      const r = await signAndSend({
+      const end = restingEnd(Date.now() / 1000, tradeStop(inst), sessionOnChain?.expiry ?? null);
+      const r = await signAndSendFor(inst, {
         seriesId: BigInt(inst.series_id),
         isBuy: side === "buy",
         lots: BigInt(l),
@@ -1171,7 +1235,7 @@ export default function Terminal() {
         reduceOnly: tif === "ioc" && reduceOnly,
       });
       if (r.status === "rejected") {
-        toast(`Order rejected: ${r.reason}`, true);
+        toast(`Order rejected: ${rejectText(r.reason)}`, true);
         return;
       }
       const legs = r.fills.flatMap((f: any) => f.legs) as { lots: number; price: number }[];
@@ -1187,10 +1251,13 @@ export default function Terminal() {
           : r.reason === "ioc_remainder"
             ? "IOC cancels what does not fill at once"
             : r.reason ?? st;
-      const restText = rest <= 0 ? "" : st === "open" ? `; ${btc(rest)} BTC rests in the book at ${p}` : `; the other ${btc(rest)} BTC was cancelled (${why})`;
-      if (got) toast(`${side === "buy" ? "Bought" : "Sold"} ${btc(got)} BTC for ${usd(amount)} tUSDC${restText}`);
-      else if (st === "open") toast(`Order rests in the book: ${btc(l)} BTC at ${p}`);
+      const restText = rest <= 0 ? "" : st === "open" ? `; ${btc(rest)} BTC rests in the book at ${p}, ${restingText(end)}` : `; the other ${btc(rest)} BTC was cancelled (${why})`;
+      // Matched is not traded yet: the chain still decides the fill, and can execute less or none of it.
+      if (got) toast(`Matched, awaiting confirmation: ${side} ${btc(got)} BTC for ${usd(amount)} tUSDC${restText}`);
+      else if (st === "open") toast(`Order rests in the book: ${btc(l)} BTC at ${p}, ${restingText(end)}`);
       else toast(`Nothing filled: ${why}`, r.reason === "self_match");
+      // The button stays off until the rows show this order, so the next one is priced with it.
+      await afterOrder.current;
     });
 
   const cancel = (nonce: string) =>
@@ -1331,6 +1398,8 @@ export default function Terminal() {
   const signAndSendFor = async (pi: Inst, o: Omit<Order, "account" | "signer" | "nonce" | "epoch" | "expiry">, opts: { main?: boolean; expirySec?: number } = {}) => {
     if (!account || !token) throw new Error("not ready");
     if (!isCurrentAccount(account)) throw new AccountChangedError();
+    // The page's clock moves in steps; this is the moment that counts.
+    if (!isLive(pi, Date.now() / 1000)) throw new Error(`trading in this contract stopped at ${fmtSeconds(tradeStop(pi))}; nothing was signed`);
     const epoch = (await publicClient.readContract({ address: cfg.clearing, abi: clearingAbi, functionName: "epoch", args: [account] })) as bigint;
     const now = Math.floor(Date.now() / 1000);
     const order: Order = {
@@ -1348,9 +1417,18 @@ export default function Terminal() {
     // The wallet moved to another account since this order was started: the
     // previous account's session places nothing.
     if (!isCurrentAccount(account)) throw new AccountChangedError();
-    const r = await privWrite("private/order", { order: orderToJson(order), signature });
-    void refreshAccount().catch(() => undefined);
-    return r;
+    // Until a refresh asked for after this one is shown, the rows do not know the order.
+    const sent = () => {
+      orderSentAt.current = Date.now();
+      setRowsBehind(true);
+    };
+    sent();
+    try {
+      return await privWrite("private/order", { order: orderToJson(order), signature });
+    } finally {
+      sent();
+      afterOrder.current = refreshAccount().catch(() => undefined);
+    }
   };
 
   // Only counter orders that pass their own rules right now (session band and
@@ -1424,7 +1502,7 @@ export default function Terminal() {
         return;
       }
       const filled = r.fills.reduce((a: number, f: any) => a + f.legs.reduce((x: number, l: any) => x + l.lots, 0), 0);
-      toast(filled ? `Manual exit matched ${filled} lot(s)` : "Nothing filled: the counter orders changed before your order arrived.", !filled);
+      toast(filled ? `Manual exit matched ${filled} lot(s), awaiting confirmation` : "Nothing filled: the counter orders changed before your order arrived.", !filled);
     });
 
   /**
@@ -1495,7 +1573,7 @@ export default function Terminal() {
           if (e.code === RELAY_ERR.NOT_SPONSORED) toast(`Nothing to close: no active session and no open orders${n ? ` (${n} order(s) cancelled)` : ""}. The key is removed from this browser.`);
           else
             toast(
-              `Session closed for trading: ${n} open order(s) cancelled and the matcher refuses this key. ${relayProblem(e).text}, so it is not revoked on chain; the key is deleted from this browser and expires on chain at ${fmtTime(session.expiry)}.`,
+              `Session closed for trading: ${n} open order(s) cancelled and the matcher refuses this key. ${relayProblem(e).text}, so it is not revoked on chain; the key is deleted from this browser and expires on chain on ${fmtDay(session.expiry)} at ${fmtTime(session.expiry)}.`,
             );
           return;
         }
@@ -1560,14 +1638,20 @@ export default function Terminal() {
   const [heldFor, setHeldFor] = useState<string | null>(null);
   const shownSeries = useRef<string | null>(null);
   const priceInput = useRef<HTMLInputElement | null>(null);
-  // When the ticket moves the limit by itself the button waits a moment, so a
-  // click aimed at the old amount does not send the new one.
+  // When the ticket moves the limit or the contract by itself the button waits
+  // a moment, so a click aimed at the old order does not send the new one.
   const [settling, setSettling] = useState(false);
   const settleTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(settleTimer.current), []);
+  const settle = () => {
+    setSettling(true);
+    clearTimeout(settleTimer.current);
+    settleTimer.current = setTimeout(() => setSettling(false), 800);
+  };
   const quoteFor = (t: Ticker, s: "buy" | "sell") => String(Math.max(1, Math.round(s === "buy" ? (t.best_ask_price ?? t.mark_price!) : (t.best_bid_price ?? t.mark_price!))));
-  const sideQuote = side === "buy" ? (tk?.best_ask_price ?? null) : (tk?.best_bid_price ?? null);
-  const hasMark = tk?.mark_price != null && tk.mark_price > 0;
+  const sideQuote = side === "buy" ? (tkNow?.best_ask_price ?? null) : (tkNow?.best_bid_price ?? null);
+  // A mark made from an old BTC index is no price to start from.
+  const hasMark = indexFresh(tk, Date.now()) && tk?.mark_price != null && tk.mark_price > 0;
   const here = selected ? `${selected}:${side}` : null;
   const held = !!selected && (heldFor === selected || heldFor === here);
   useEffect(() => {
@@ -1577,6 +1661,7 @@ export default function Terminal() {
       shownSeries.current = selected;
       pricedFor.current = null;
       fresh = true;
+      if (selected && selected !== chosen.current) settle();
       // An automatic pick can switch the series under a field that keeps its
       // focus: the new series' quote is shown once and then held, as a focus would.
       hold = priceInput.current != null && document.activeElement === priceInput.current ? here : null;
@@ -1592,11 +1677,7 @@ export default function Terminal() {
     const next = quoteFor(tk, side);
     if (next === price) return;
     setPrice(next);
-    if (requote) {
-      setSettling(true);
-      clearTimeout(settleTimer.current);
-      settleTimer.current = setTimeout(() => setSettling(false), 800);
-    }
+    if (requote) settle();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selected, side, sideQuote, hasMark, heldFor]);
   /** True while the ticket follows the quote, not a limit the user took. */
@@ -1607,33 +1688,53 @@ export default function Terminal() {
   const p = Number(price) || 0;
   const lotsOk = Number.isInteger(l) && l >= 1 && l <= 100;
   const priceOk = Number.isInteger(p) && p >= 1;
+  const collPerLot = inst ? Number(inst.collateral_per_lot) : 0;
+  const reducing = tif === "ioc" && reduceOnly;
+  // Positions are polled only with a session (token). Until the current
+  // session's poll answers (or while it keeps failing), the rows are a snapshot.
+  const positionsAreFresh = positionsFresh(token, positionsFrom);
+  /** The rows show every order sent. While one is being sent the button is off, and its figures stay as they were. */
+  const rowsKnown = positionsAreFresh && (!rowsBehind || busy === "Order");
+  // Rows that are not current cover nothing: the ticket then shows the most a sell can lock.
+  const free = selected && rowsKnown ? freeLots(myPos, selected, side, openOrders, myTrades) : 0;
+  const effect = ticketEffect({ side, lots: lotsOk ? l : 0, price: priceOk ? p : 0, free, reduceOnly: reducing, collPerLot });
+  /** A reduce-only order with nothing to close is refused by the matcher. */
+  const nothingToClose = reducing && lotsOk && effect.acts === 0;
   // Prices are tUSDC per 1 BTC and a lot is 0.01 BTC: premium = lots x price x 0.01.
   // There is no trading fee, so at the limit this is the most a buy pays.
-  const premium = lotsOk && priceOk ? formatUsdc(premiumOf(BigInt(l), BigInt(p))) : null;
-  const premiumNum = lotsOk && priceOk ? (l * p) / 100 : 0;
-  const collPerLot = inst ? Number(inst.collateral_per_lot) : 0;
-  const opening = side === "sell" ? Math.max(0, l - Math.max(0, myPos)) : 0;
-  const lockNew = side === "sell" && !(tif === "ioc" && reduceOnly) ? opening * collPerLot : 0;
+  const premium = lotsOk && priceOk && !nothingToClose ? formatUsdc(premiumOf(BigInt(effect.acts), BigInt(p))) : null;
+  const premiumNum = premium ? (effect.acts * p) / 100 : 0;
+  const lockNew = effect.lock;
   const breakeven = inst ? (inst.option_type === "call" ? inst.strike + p : inst.strike - p) : 0;
   // The order opens a new position only when it does not trade against one
   // this account already holds; otherwise it closes those lots first, and its
   // own payoff picture would mislead.
-  const offsets = side === "buy" ? myPos < 0 : myPos > 0;
+  const offsets = free > 0;
+  /** The side of the position this order would trade against, and how much of it other orders of this account already use. */
+  const against = side === "buy" ? Math.max(0, -myPos) : Math.max(0, myPos);
+  const inUse = rowsKnown ? against - free : 0;
+  const band = tkNow?.band ?? null;
   const bandWarn =
-    tk?.band && p > 0 ? (side === "buy" ? (tk.band.cap < 1 || p > tk.band.cap ? `above the session band (max ${tk.band.cap})` : null) : p < tk.band.floor ? `below the session band (min ${tk.band.floor})` : null) : null;
+    band && p > 0 ? (side === "buy" ? (band.cap < 1 || p > band.cap ? `above the session band (max ${band.cap})` : null) : p < band.floor ? `below the session band (min ${band.floor})` : null) : null;
 
+  /** The shown expiry's trading stop; all its series share one. */
+  const stopAt = tradeStop(instruments.find((i) => i.expiry === expiry) ?? { cutoff: (expiry ?? 0) - 60 });
   const localFeed = tk?.index_source === "coinbase_spot" || tk?.iv_source?.startsWith("local_fixture");
   // From a ticker that is still polled (the selected series, else the shown
   // expiry), not the first one ever seen, which goes stale after a roll.
-  const anyTicker = tk ?? chainRows.map((r) => tickers[r.call?.instrument_name ?? ""] ?? tickers[r.put?.instrument_name ?? ""]).find(Boolean);
-  const spotPx = anyTicker?.index_price ?? null;
+  const polled = [tk, ...chainRows.flatMap((r) => [tickers[r.call?.instrument_name ?? ""], tickers[r.put?.instrument_name ?? ""]])].filter((t) => t != null);
+  const anyTicker = polled.find((t) => indexFresh(t, Date.now())) ?? polled[0];
+  /** The last BTC index seen, and the same only while it is current: nothing old is shown as "now" or moves a result. */
+  const lastIndex = anyTicker?.index_price ?? null;
+  const spotPx = indexFresh(anyTicker, Date.now()) ? lastIndex : null;
+  const quotesOld = polled.length > 0 && !polled.some((t) => quoteFresh(t, Date.now()));
   // The strikes shown: near the index unless "All strikes" is on, and always
   // those the user acts on in this expiry (the selected contract, open orders,
   // positions), so a price move hides nothing of theirs.
   const keepStrikes = instruments
     .filter((i) => i.expiry === expiry && (i.instrument_name === selected || openOrders.some((o) => o.instrument_name === i.instrument_name) || positions.some((p) => p.instrument_name === i.instrument_name && p.amount_lots !== 0)))
     .map((i) => i.strike);
-  const nearSet = nearStrikes(chainRows.map((r) => r.strike), spotPx, keepStrikes);
+  const nearSet = nearStrikes(chainRows.map((r) => r.strike), lastIndex, keepStrikes);
   const shownRows = allStrikes ? chainRows : chainRows.filter((r) => nearSet.has(r.strike));
   const hiddenStrikes = chainRows.length - chainRows.filter((r) => nearSet.has(r.strike)).length;
   // Where the BTC index falls between the strikes shown.
@@ -1646,6 +1747,7 @@ export default function Terminal() {
 
   // ------------------------------------------------------------------- render
 
+  const listText = listFailed ? "Could not load the option chain: the matcher is not answering. This page keeps trying…" : "Loading the option chain…";
   const onboardingNeeded = !!account && !sessionActive && !restoring;
   // The account tables say "none" only once the matcher has answered for this account.
   const accountLoaded = !!account && loadedFor === account;
@@ -1702,9 +1804,6 @@ export default function Terminal() {
     return i ? titleOf(i) : n;
   };
   // Positions that can still trade or are not settled yet first, then the ones that ended.
-  // Positions are polled only with a session (token). Until the current
-  // session's poll answers (or while it keeps failing), the rows are a snapshot.
-  const positionsAreFresh = positionsFresh(token, positionsFrom);
   const posRows = positions
     .map((ps) => ({ ps, ph: positionPhase(ps, instruments.find((x) => x.instrument_name === ps.instrument_name), now, positionsAreFresh) }))
     .sort((a, b) => Number(isOpenPosition(b.ph)) - Number(isOpenPosition(a.ph)));
@@ -1721,13 +1820,14 @@ export default function Terminal() {
       : usdcOk && !busy
         ? gasPathLabel
         : null;
-  const unknownNote = unknownNoteFor(unknownCount, {
-    active: sessionActive,
-    signedIn: !!token,
-    renew: renewing,
-    starting: sessionStarting,
-    button: sessionButton,
-  });
+  const sessionNeed = { active: sessionActive, signedIn: !!token, renew: renewing, starting: sessionStarting, button: sessionButton };
+  const unknownNote = unknownNoteFor(unknownCount, sessionNeed);
+  const lastUpdate = accountAt != null ? fmtStamp(accountAt / 1000) : null;
+  const spendable = balance && `Spendable ${usd(Number(balance.free))} tUSDC${positionsAreFresh ? "" : " at the last update"}. `;
+  /** An order or fill that was still open is only known to have been so at the last update. */
+  const asOf = (st: { label: string; tone: string }, open: boolean) => (open && !positionsAreFresh ? { ...st, label: `${st.label} at the last update` } : st);
+  const orderState = (o: any) => asOf(orderStatus(o), o.order_status === "open");
+  const tradeState = (t: any) => asOf(tradeStatus(t.status), t.status === "matched");
   /** The Realized hover of an ended row: premium of the lots held at the end, settlement cash, earlier closed trades. */
   const pnlSplit = (trades: number, cash: number, total: number) => {
     const sg = (v: number) => `${v > 0 ? "+" : ""}${usd(v)}`;
@@ -1776,8 +1876,15 @@ export default function Terminal() {
     }
   };
   const bestPx = sideQuote;
+  const bookOld = !wsUp && bookFor === selected && Date.now() - bookAt > QUOTE_MAX_AGE * 1000;
+  const recentTrades = shownTrades(marketTrades);
   // Taking the best quote hands the limit back to the quote it follows.
+  const editLots = (v: string) => {
+    keepContract();
+    setLots(v);
+  };
   const setTicketPrice = (v: number) => {
+    keepContract();
     pricedFor.current = here;
     setHeldFor(null);
     setPrice(String(Math.max(1, Math.round(v))));
@@ -1789,15 +1896,27 @@ export default function Terminal() {
   // line under the headline, which keeps the ticket's height. A limit outside
   // the session band is refused instead (its own line below says so), and with
   // no valid mark there is no band and the matcher takes no order at all.
-  const missText = !priceOk || bandWarn || !tk?.band
-    ? null
-    : side === "buy"
-      ? bestPx != null && p >= bestPx
-        ? null
-        : `${bestPx != null ? `Below the best ask ${usd(bestPx, 0)}` : "No ask right now"}: ${tif === "ioc" ? "as IOC nothing fills and it is cancelled at once" : `it rests in the book until someone sells at ${usd(p, 0)} or less`}.`
-      : bestPx != null && p <= bestPx
-        ? null
-        : `${bestPx != null ? `Above the best bid ${usd(bestPx, 0)}` : "No bid right now"}: ${tif === "ioc" ? "as IOC nothing fills and it is cancelled at once" : `it rests in the book until someone buys at ${usd(p, 0)} or more`}.`;
+  const resting = inst ? restingText(restingEnd(Date.now() / 1000, tradeStop(inst), sessionActive ? sessionOnChain!.expiry : null)) : "";
+  const reaches = bestPx != null && (side === "buy" ? p >= bestPx : p <= bestPx);
+  const missText =
+    tk && !tkNow
+      ? "Prices are not updated: the matcher is not answering. This page keeps trying."
+      : tkNow && !band
+        ? `No valid mark right now (${markText(tkNow.mark_status)}), so the matcher takes no order in this contract.`
+        : !tkNow || !priceOk || bandWarn || reaches
+          ? null
+          : `${bestPx != null ? `${side === "buy" ? "Below the best ask" : "Above the best bid"} ${usd(bestPx, 0)}` : `No ${side === "buy" ? "ask" : "bid"} right now`}: ${
+              tif === "ioc"
+                ? "as IOC nothing fills and it is cancelled at once"
+                : `it rests in the book for a ${side === "buy" ? "seller" : "buyer"} at ${usd(p, 0)} or ${side === "buy" ? "less" : "more"}, ${resting}`
+            }.`;
+  const nothingText = !account
+    ? "Reduce-only closes an open position; connect a wallet that holds one."
+    : !rowsKnown
+      ? "Reduce-only closes an open position, and your positions are not updated right now."
+      : inUse > 0
+        ? "Nothing to close: these lots are already used by your own earlier orders. Cancel those first."
+        : `Nothing to close: you hold no ${side === "sell" ? "long" : "short"} position in this contract.`;
   const lotsError = lotsOk ? null : Number.isInteger(l) && l > 100 ? "One order takes at most 100 lots (1 BTC)." : "Enter a whole number of lots (1 lot = 0.01 BTC).";
   const isCall = inst?.option_type === "call";
   const strikeTxt = inst ? `$${inst.strike.toLocaleString("en-US")}` : "";
@@ -2045,7 +2164,7 @@ export default function Terminal() {
     </div>
   ) : restoring ? (
     <div className="muted" data-testid="session-restoring">
-      Looking up the session key saved in this browser…
+      {chainFailed ? "Could not read your session from GIWA. This page keeps trying…" : "Looking up the session key saved in this browser…"}
     </div>
   ) : onboardingNeeded ? (
     onboardingBlock
@@ -2057,10 +2176,10 @@ export default function Terminal() {
         onClick={submitTicket}
         disabled={!!busy || !token || !premium || !!lotsError || settling}
       >
-        {side === "buy" ? "Buy" : "Sell"} {l} {inst?.option_type} lot{l === 1 ? "" : "s"}
+        {side === "buy" ? "Buy" : "Sell"} {l} lot{l === 1 ? "" : "s"} · {strikeTxt} {isCall ? "Call" : "Put"}
       </button>
       <div className="dim small">
-        {balance ? `Spendable ${usd(Number(balance.free))} tUSDC. ` : ""}Signed in this browser with your session key; your wallet does not open.
+        {spendable}Signed in this browser with your session key; your wallet does not open.
       </div>
     </div>
   ) : null;
@@ -2083,12 +2202,12 @@ export default function Terminal() {
           <summary><span className={`connection-dot ${wsUp ? "live" : ""}`} /><span>GIWA Sepolia</span><span className="connection-chevron" aria-hidden="true">⌄</span></summary>
           <div className="connection-popover">
             <div className="eyebrow">Environment & session</div>
-            {account && <div className="kv"><span>Spendable · tUSDC</span><span className="num" data-testid="hdr-free">{balance ? usd(Number(balance.free)) : "—"}</span></div>}
+            {account && <div className="kv"><span>{balance && !positionsAreFresh ? "Spendable at the last update · tUSDC" : "Spendable · tUSDC"}</span><span className="num" data-testid="hdr-free">{balance ? usd(Number(balance.free)) : "—"}</span></div>}
             <div className="kv"><span>Network</span><span data-testid="network-tag">GIWA Sepolia testnet</span></div>
             <div className="kv"><span>Funds</span><span data-testid="test-money-tag">Test USDC · no real value</span></div>
             <div className="kv"><span>Market data</span><span>{wsUp ? "Live connection" : "Offline — reconnecting"}</span></div>
             {localFeed && <div className="dim small">Local test feed · not market data</div>}
-            {account && <><div className="kv"><span>Session</span><span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `until ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span></div><div className="kv"><span>Wallet requests</span><span className="num" data-testid="wallet-requests">{wallet.requests}</span></div></>}
+            {account && <><div className="kv"><span>Session</span><span data-testid="hdr-session">{restoring ? "checking…" : sessionActive ? `until ${fmtDay(sessionOnChain!.expiry)} ${fmtTime(sessionOnChain!.expiry)}` : "none"}</span></div><div className="kv"><span>Wallet requests</span><span className="num" data-testid="wallet-requests">{wallet.requests}</span></div></>}
             {sessionActive && (
               <div className="session-tools">
                 <button
@@ -2133,7 +2252,7 @@ export default function Terminal() {
 
       <main className="workspace">
         <div className="left">
-          <div className="market-heading"><div><h1>Bitcoin options</h1><p>Cash-settled in test USDC</p></div><div className="index-summary"><span>BTC / USD · {sourceName(anyTicker?.index_source)} index</span><strong className="num" data-testid="btc-spot">{spotPx != null ? `$${usd(spotPx)}` : "—"}</strong></div></div>
+          <div className="market-heading"><div><h1>Bitcoin options</h1><p>Cash-settled in test USDC</p></div><div className="index-summary"><span>BTC / USD · {sourceName(anyTicker?.index_source)} index{lastIndex != null && spotPx == null && <span data-testid="btc-spot-old"> · not updated{anyTicker?.index_time ? ` since ${fmtSeconds(anyTicker.index_time)}` : ""}</span>}</span><strong className="num" style={lastIndex != null && spotPx == null ? { color: "var(--dim)" } : undefined} data-testid="btc-spot">{lastIndex != null ? `$${usd(lastIndex)}` : "—"}</strong></div></div>
         <div className="market">
         <section className="panel chain-panel">
           <div className="chain-head"><h2>Option chain</h2><button className="btn link chain-details" onClick={()=>setShowGreeks(!showGreeks)} aria-expanded={showGreeks} data-testid="chain-details">{showGreeks ? "Hide IV / delta" : "IV / delta"}</button>
@@ -2187,8 +2306,11 @@ export default function Terminal() {
               </thead>
               <tbody>
                 {shownRows.flatMap((r, idx) => {
-                  const c = r.call ? tickers[r.call.instrument_name] : undefined;
-                  const pu = r.put ? tickers[r.put.instrument_name] : undefined;
+                  // A quote that is no longer updated is left out, and so is a mark or delta made from an old index.
+                  const quote = (i: Inst | undefined) => (i && quoteFresh(tickers[i.instrument_name], Date.now()) ? tickers[i.instrument_name] : undefined);
+                  const model = (i: Inst | undefined) => (i && indexFresh(tickers[i.instrument_name], Date.now()) ? tickers[i.instrument_name] : undefined);
+                  const c = quote(r.call);
+                  const pu = quote(r.put);
                   const selCall = !!r.call && selected === r.call.instrument_name;
                   const selPut = !!r.put && selected === r.put.instrument_name;
                   // In the money now: a call below the index, a put above it.
@@ -2213,8 +2335,8 @@ export default function Terminal() {
                   const row = (
                     <tr key={r.strike}>
                       {!noIv && cell(r.call, c?.iv ? `${(c.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selCall, itmCall)}
-                      {!noDelta && cell(r.call, c?.delta?.toFixed(2) ?? "—", "dim", "delta", selCall, itmCall)}
-                      {cell(r.call, px(c?.mark_price), "mark", "mark", selCall, itmCall)}
+                      {!noDelta && cell(r.call, model(r.call)?.delta?.toFixed(2) ?? "—", "dim", "delta", selCall, itmCall)}
+                      {cell(r.call, px(model(r.call)?.mark_price), "mark", "mark", selCall, itmCall)}
                       {cell(r.call, px(c?.best_bid_price), "bid", "bid", selCall, itmCall)}
                       {cell(r.call, px(c?.best_ask_price), "ask edge", "ask", selCall, itmCall)}
                       <td className={`strike num${selCall || selPut ? " on" : ""}`} data-testid={`chain-strike-${r.strike}`}>
@@ -2223,8 +2345,8 @@ export default function Terminal() {
                       </td>
                       {cell(r.put, px(pu?.best_bid_price), "bid edge", "bid", selPut, itmPut)}
                       {cell(r.put, px(pu?.best_ask_price), "ask", "ask", selPut, itmPut)}
-                      {cell(r.put, px(pu?.mark_price), "mark", "mark", selPut, itmPut)}
-                      {!noDelta && cell(r.put, pu?.delta?.toFixed(2) ?? "—", "dim", "delta", selPut, itmPut)}
+                      {cell(r.put, px(model(r.put)?.mark_price), "mark", "mark", selPut, itmPut)}
+                      {!noDelta && cell(r.put, model(r.put)?.delta?.toFixed(2) ?? "—", "dim", "delta", selPut, itmPut)}
                       {!noIv && cell(r.put, pu?.iv ? `${(pu.iv * 100).toFixed(1)}%` : "—", "dim", "iv", selPut, itmPut)}
                     </tr>
                   );
@@ -2250,7 +2372,7 @@ export default function Terminal() {
             </table>
             {expiry && (
               <div className="chain-note">
-                Quotes in tUSDC per BTC
+                {quotesOld ? <span data-testid="quotes-old">Quotes are not updated: the matcher is not answering</span> : "Quotes in tUSDC per BTC"}
                 {!allStrikes && hiddenStrikes > 0 && (
                   <button className="btn link" onClick={() => setAllStrikes(true)} data-testid="strikes-hidden">
                     {hiddenStrikes} more {hiddenStrikes === 1 ? "strike" : "strikes"} away from spot
@@ -2294,8 +2416,8 @@ export default function Terminal() {
                   ))}
                   <tr ref={spreadRow}>
                     <td colSpan={4} className="spread num">
-                      <span className="book-mark"><span>Mark</span><strong>{tk?.mark_price != null ? usd(tk.mark_price) : "—"}</strong></span>
-                      <span className="book-spread">{book.asks[0] && book.bids[0] ? `Spread ${usd(book.asks[0].price - book.bids[0].price, 0)}` : "No two-sided market"} · {tk?.mark_status === "ok" ? "Mark valid" : tk?.mark_status ?? "Waiting"}</span>
+                      <span className="book-mark"><span>Mark</span><strong>{hasMark ? usd(tk!.mark_price!) : "—"}</strong></span>
+                      <span className="book-spread">{bookOld ? "Order book not updated" : book.asks[0] && book.bids[0] ? `Spread ${usd(book.asks[0].price - book.bids[0].price, 0)}` : "No two-sided market"} · {tk && !tkNow ? "Mark not updated" : markText(tk?.mark_status)}</span>
                     </td>
                   </tr>
                   <tr className="book-side-label"><td colSpan={4} className="bid">Bids</td></tr>
@@ -2321,8 +2443,8 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
-                  {!marketTrades.length && <tr><td colSpan={3} className="market-empty">No trades in this contract yet.</td></tr>}
-                  {marketTrades.slice(0, 12).map((t) =>
+                  {!recentTrades.length && <tr><td colSpan={3} className="market-empty">No trades in this contract yet.</td></tr>}
+                  {recentTrades.slice(0, 12).map((t) =>
                     t.legs.map((l: any, i: number) => (
                       <tr key={`${t.fill_id}-${i}`}>
                         <td className={`l num ${t.taker_direction === "buy" ? "bid" : "ask"}`}>{l.price}</td>
@@ -2338,7 +2460,7 @@ export default function Terminal() {
           ) : (
             <div className="empty" data-testid="book-empty">
               {!instruments.length
-                ? "Loading the option chain…"
+                ? listText
                 : !expiries.length
                   ? "No live series right now."
                   : autoFor != null
@@ -2366,9 +2488,9 @@ export default function Terminal() {
                   {{
                     // Rows whose settlement is unknown (not freshly polled) are shown apart, so the count is not read as a firm 0.
                     positions: accountLoaded
-                      ? positionsTabLabel(posRows.filter((r) => isOpenPosition(r.ph)).length, unknownCount, sessionActive)
+                      ? positionsTabLabel(posRows.filter((r) => isOpenPosition(r.ph)).length, unknownCount, sessionActive, positionsAreFresh)
                       : "Positions",
-                    open: accountLoaded ? `Open orders (${openOrders.length})` : "Open orders",
+                    open: accountLoaded ? `Open orders (${openOrders.length}${openOrders.length > 0 && !positionsAreFresh ? " not updated" : ""})` : "Open orders",
                     history: "Order history",
                     trades: "Trades",
                     balance: "Balance",
@@ -2408,8 +2530,17 @@ export default function Terminal() {
                       </td>
                     </tr>
                   )}
+                  {!positionsAreFresh && posRows.some((r) => r.ph.phase === "live") && (
+                    <tr>
+                      <td colSpan={8} className="l stale-note" data-testid="positions-not-updated">
+                        {snapshotNote("positions", lastUpdate, sessionNeed)}
+                      </td>
+                    </tr>
+                  )}
                   {posRows.map(({ ps, ph }) => {
                     const live = ph.phase === "live";
+                    // The matcher makes both from its BTC index; without a current one they say nothing about now.
+                    const marked = live && positionsAreFresh && ps.mark_status !== "index_stale";
                     const final = ph.phase === "settled" || ph.phase === "cancelled" ? ph : null;
                     return (
                       <tr key={ps.instrument_name} className={live ? undefined : "ended"} data-testid={`position-${ps.instrument_name}`}>
@@ -2423,8 +2554,8 @@ export default function Terminal() {
                         </td>
                         <td className={`num ${ps.amount_lots > 0 ? "pos" : ps.amount_lots < 0 ? "neg" : ""}`}>{btc(ps.amount_lots)}</td>
                         <td className="num">{ps.average_price ?? "—"}</td>
-                        <td className="num">{live ? (ps.mark_price ?? "—") : "—"}</td>
-                        <td className={`num ${live ? ((ps.unrealized_pnl ?? 0) >= 0 ? "pos" : "neg") : ""}`}>{live && ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
+                        <td className="num">{marked ? (ps.mark_price ?? "—") : "—"}</td>
+                        <td className={`num ${marked && ps.unrealized_pnl != null ? (ps.unrealized_pnl >= 0 ? "pos" : "neg") : ""}`}>{marked && ps.unrealized_pnl != null ? usd(ps.unrealized_pnl) : "—"}</td>
                         {final?.total != null ? (
                           <td
                             className={`num ${final.total >= 0 ? "pos" : "neg"}`}
@@ -2438,7 +2569,7 @@ export default function Terminal() {
                         )}
                         <td className="num">{usd(Number(ps.collateral_locked))}</td>
                         <td>
-                          {live && (
+                          {live && positionsAreFresh && (
                             <>
                               <button className="btn small" data-testid={`close-${ps.instrument_name}`} onClick={() => openClose(ps)} disabled={!!busy}>
                                 Close
@@ -2480,6 +2611,13 @@ export default function Terminal() {
                   </tr>
                 </thead>
                 <tbody>
+                  {!positionsAreFresh && openOrders.length > 0 && (
+                    <tr>
+                      <td colSpan={9} className="l stale-note" data-testid="orders-not-updated">
+                        {snapshotNote("orders", lastUpdate, sessionNeed)}
+                      </td>
+                    </tr>
+                  )}
                   {openOrders.map((o) => (
                     <tr key={o.order_id}>
                       <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
@@ -2489,9 +2627,9 @@ export default function Terminal() {
                       <td className="num">{btc(o.filled_lots)}</td>
                       <td className="num">{btc(o.pending_lots)}</td>
                       <td>{o.time_in_force}</td>
-                      <td><span className={`order-state ${orderStatus(o).tone}`} title={`Signed by ${o.signed_by}`}>{orderStatus(o).label}</span></td>
+                      <td><span className={`order-state ${orderState(o).tone}`} title={`Signed by ${o.signed_by}`}>{orderState(o).label}</span></td>
                       <td>
-                        <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy}>
+                        <button className="btn small" data-testid={`cancel-${o.nonce}`} onClick={() => cancel(o.nonce)} disabled={!!busy || !token}>
                           Cancel
                         </button>{" "}
                         <button
@@ -2532,7 +2670,7 @@ export default function Terminal() {
                 <tbody>
                   {orders.map((o) => (
                     <tr key={o.order_id}>
-                      <td className="l num dim">{new Date(o.creation_timestamp).toISOString().slice(11, 19)}</td>
+                      <td className="l num dim">{fmtStamp(o.creation_timestamp / 1000)}</td>
                       <td className="l" title={o.instrument_name}>{nameOf(o.instrument_name)}</td>
                       <td className={o.direction === "buy" ? "bid" : "ask"}>
                         {o.direction}
@@ -2541,7 +2679,7 @@ export default function Terminal() {
                       <td className="num">{o.limit_price}</td>
                       <td className="num">{btc(o.amount_lots)}</td>
                       <td className="num">{btc(o.filled_lots)}</td>
-                      <td data-testid={`status-${o.nonce}`}><span className={`order-state ${orderStatus(o).tone}`}>{orderStatus(o).label}</span></td>
+                      <td data-testid={`status-${o.nonce}`}><span className={`order-state ${orderState(o).tone}`}>{orderState(o).label}</span></td>
                       <td className="l dim">{o.cancel_reason ?? ""}</td>
                     </tr>
                   ))}
@@ -2566,14 +2704,14 @@ export default function Terminal() {
                 <tbody>
                   {myTrades.map((t, i) => (
                     <tr key={`${t.fill_id}-${i}`}>
-                      <td className="l num dim">{new Date(t.timestamp).toISOString().slice(11, 19)}</td>
+                      <td className="l num dim">{fmtStamp(t.timestamp / 1000)}</td>
                       <td className="l" title={t.instrument_name}>{nameOf(t.instrument_name)}</td>
                       <td className={t.direction === "buy" ? "bid" : "ask"}>{t.direction}</td>
                       <td className="num">{t.price}</td>
                       <td className="num">{btc(t.lots)}</td>
                       <td>{t.liquidity}</td>
                       <td className="l dim">{teamFlag(t.counterparty_team_maker)}</td>
-                      <td><span className={`order-state ${tradeStatus(t.status).tone}`}>{tradeStatus(t.status).label}</span></td>
+                      <td><span className={`order-state ${tradeState(t).tone}`}>{tradeState(t).label}</span></td>
                       <td className="l num">
                         {t.tx_hash ? cfg.local ? short(t.tx_hash) : <a href={`${cfg.explorer}/tx/${t.tx_hash}`} target="_blank" rel="noreferrer">{short(t.tx_hash)}</a> : "pending"}
                       </td>
@@ -2584,6 +2722,7 @@ export default function Terminal() {
             )}
             {tab === "balance" && balance && (
               <div style={{ padding: 12, maxWidth: 520 }}>
+                {!positionsAreFresh && <div className="dim" data-testid="balance-not-updated" style={{ marginBottom: 6 }}>Not updated now{lastUpdate ? `; as of ${lastUpdate}` : ""}.</div>}
                 <div className="kv">
                   <span>Spendable (free)</span>
                   <span className="num">{usd(Number(balance.free))}</span>
@@ -2620,7 +2759,7 @@ export default function Terminal() {
             )}
           </div>
         </section>
-        <div className="market-footer"><span>{expiry ? `Trading stops at ${fmtTime(expiry-60)}` : "Waiting for series"}</span><span title="Test tokens only; this is not a mainnet risk engine">{inst?.label || "Test USDC · no real value"}</span></div>
+        <div className="market-footer"><span>{expiry ? `Trading stops at ${fmtSeconds(stopAt)}` : "Waiting for series"}</span><span title="Test tokens only; this is not a mainnet risk engine">{inst?.label || "Test USDC · no real value"}</span></div>
         </div>
 
         <section className="panel ticket-panel" data-side={side}>
@@ -2644,10 +2783,10 @@ export default function Terminal() {
                   )}
                 </div>
                 <div className="seg">
-                  <button className={`buy ${side === "buy" ? "on" : ""}`} aria-pressed={side === "buy"} data-testid="side-buy" onClick={() => setSide("buy")}>
+                  <button className={`buy ${side === "buy" ? "on" : ""}`} aria-pressed={side === "buy"} data-testid="side-buy" onClick={() => { keepContract(); setSide("buy"); }}>
                     Buy
                   </button>
-                  <button className={`sell ${side === "sell" ? "on" : ""}`} aria-pressed={side === "sell"} data-testid="side-sell" onClick={() => setSide("sell")}>
+                  <button className={`sell ${side === "sell" ? "on" : ""}`} aria-pressed={side === "sell"} data-testid="side-sell" onClick={() => { keepContract(); setSide("sell"); }}>
                     Sell
                   </button>
                 </div>
@@ -2655,11 +2794,11 @@ export default function Terminal() {
                   <div className="field">
                     <label htmlFor="ticket-lots">Amount</label>
                     <div className="stepper">
-                      <button type="button" aria-label="One lot less" data-testid="lots-minus" onClick={() => setLots(String(Math.max(1, (Math.floor(l) || 1) - 1)))} disabled={l <= 1}>
+                      <button type="button" aria-label="One lot less" data-testid="lots-minus" onClick={() => editLots(String(Math.max(1, (Math.floor(l) || 1) - 1)))} disabled={l <= 1}>
                         −
                       </button>
-                      <input id="ticket-lots" className="num" inputMode="numeric" data-testid="ticket-lots" value={lots} onChange={(e) => setLots(e.target.value.trim())} />
-                      <button type="button" aria-label="One lot more" data-testid="lots-plus" onClick={() => setLots(String(Math.min(100, (Math.floor(l) || 0) + 1)))} disabled={l >= 100}>
+                      <input id="ticket-lots" className="num" inputMode="numeric" data-testid="ticket-lots" value={lots} onFocus={keepContract} onChange={(e) => editLots(e.target.value.trim())} />
+                      <button type="button" aria-label="One lot more" data-testid="lots-plus" onClick={() => editLots(String(Math.min(100, (Math.floor(l) || 0) + 1)))} disabled={l >= 100}>
                         +
                       </button>
                     </div>
@@ -2673,7 +2812,10 @@ export default function Terminal() {
                       data-testid="ticket-price"
                       value={price}
                       ref={priceInput}
-                      onFocus={() => setHeldFor((h) => (h === selected ? h : here))}
+                      onFocus={() => {
+                        keepContract();
+                        setHeldFor((h) => (h === selected ? h : here));
+                      }}
                       onChange={(e) => {
                         setHeldFor(selected);
                         setPrice(e.target.value.trim());
@@ -2690,15 +2832,15 @@ export default function Terminal() {
                         <b className="num premium-amount" data-testid="ticket-premium-total">
                           {premium}<span className="premium-currency"> tUSDC</span>
                         </b>
-                        <span className="premium-basis">{btc(l)} BTC × {usd(p, 0)} tUSDC / BTC · {l} lot{l===1?"":"s"}</span>
+                        <span className="premium-basis">{btc(effect.acts)} BTC × {usd(p, 0)} tUSDC / BTC · {effect.acts} lot{effect.acts===1?"":"s"}</span>
                       </div>
 
                     </>
                   ) : (
-                    <div className="dim">{lotsError ?? "Enter a whole price in tUSDC per BTC."}</div>
+                    <div className="dim">{lotsError ?? (nothingToClose ? nothingText : "Enter a whole price in tUSDC per BTC.")}</div>
                   )}
                 </div>
-                {premium && side === "sell" && <div className="collateral-summary" data-tour="collateral"><span>{offsets ? "Additional collateral to lock" : "Collateral to lock"}</span><strong className="num" data-testid="ticket-lock">{usd(lockNew)} tUSDC</strong></div>}
+                {premium && side === "sell" && <div className="collateral-summary" data-tour="collateral"><span>{offsets ? "Additional collateral to lock" : against > 0 && !rowsKnown ? "Collateral to lock, at most" : "Collateral to lock"}</span><strong className="num" data-testid="ticket-lock">{usd(lockNew)} tUSDC</strong></div>}
                 <div className="ticket-state">                      {missText ? (
                         <div className="dim miss" data-testid="ticket-misses">
                           {missText}
@@ -2709,14 +2851,17 @@ export default function Terminal() {
                         </div>
                       )}</div>
                 {premium && offsets && (<div className="note" data-testid="ticket-offsets">
-                        You hold {btc(Math.abs(myPos))} BTC {myPos > 0 ? "long" : "short"} in this contract. This {side} closes{" "}
-                        {btc(Math.min(l, Math.abs(myPos)))} BTC of it first
-                        {l > Math.abs(myPos) ? ` and opens ${btc(l - Math.abs(myPos))} BTC ${side === "buy" ? "long" : "short"}` : ""}. Close in Positions shows
+                        You hold {btc(against)} BTC {myPos > 0 ? "long" : "short"} in this contract{inUse > 0 ? `, ${btc(inUse)} of it already used by your own earlier orders` : ""}. This {side} closes{" "}
+                        {btc(effect.closes)} BTC of it first
+                        {effect.opens > 0 ? ` and opens ${btc(effect.opens)} BTC ${side === "buy" ? "long" : "short"}` : ""}{reducing && l > effect.acts ? "; reduce-only leaves the rest of the order unfilled" : ""}. Close in Positions shows
                         what a close returns.
                       </div>)}
+                {premium && !offsets && side === "sell" && inUse > 0 && (<div className="note" data-testid="ticket-in-use">
+                        Your {btc(against)} BTC long here is already used by your own earlier sells, so this sell locks full collateral. Cancel those to sell the long instead.
+                      </div>)}
                 {bandWarn && <div className="neg">Limit is {bandWarn}; it will be rejected.</div>}
-                {account && balance && side === "buy" && premiumNum > Number(balance.free) && (
-                  <div className="neg">This is more than your spendable balance ({usd(Number(balance.free))} tUSDC).</div>
+                {account && balance && premium && effect.needs > Number(balance.free) && (
+                  <div className="neg" data-testid="ticket-too-much">{side === "sell" ? "The collateral" : "This"} is more than your spendable balance ({usd(Number(balance.free))} tUSDC{positionsAreFresh ? "" : " at the last update"}); the order {rowsKnown ? "would" : "may"} be rejected.</div>
                 )}
                 {/* The button (or the Join step) sits right under the amounts it acts on; the payoff chart follows, so both sides fit a 768 px screen. */}
                 {action}
@@ -2751,22 +2896,22 @@ export default function Terminal() {
                   </summary>
                   <div className="row2">
                     <div className="field">
-                      <label>Time in force</label>
-                      <select data-testid="ticket-tif" value={tif} onChange={(e) => setTif(e.target.value as any)}>
+                      <label htmlFor="ticket-tif">Time in force</label>
+                      <select id="ticket-tif" data-testid="ticket-tif" value={tif} onFocus={keepContract} onChange={(e) => setTif(e.target.value as any)}>
                         <option value="gtc">GTC (rests)</option>
                         <option value="ioc">IOC</option>
                       </select>
                     </div>
                     <div className="field">
-                      <label>Reduce-only</label>
-                      <select value={reduceOnly ? "yes" : "no"} disabled={tif !== "ioc"} onChange={(e) => setReduceOnly(e.target.value === "yes")}>
+                      <label htmlFor="ticket-reduce-only">Reduce-only</label>
+                      <select id="ticket-reduce-only" onFocus={keepContract} value={reduceOnly ? "yes" : "no"} disabled={tif !== "ioc"} onChange={(e) => setReduceOnly(e.target.value === "yes")}>
                         <option value="no">No</option>
                         <option value="yes">Yes</option>
                       </select>
                     </div>
                   </div>
                   <div className="dim small">
-                    GTC rests in the book until it fills, you cancel it, or trading stops. IOC fills what it can at once and cancels the rest.
+                    GTC rests in the book until it fills or you cancel it, {resting}. IOC fills what it can at once and cancels the rest.
                   </div>
                 </details>
                 <details className="more" data-testid="contract-details">
@@ -2793,23 +2938,23 @@ export default function Terminal() {
                   </div>
                   <div className="kv">
                     <span>Trading stops</span>
-                    <span className="num">{fmtTime(inst.cutoff)}</span>
+                    <span className="num">{fmtSeconds(tradeStop(inst))}</span>
                   </div>
                   <div className="kv">
                     <span>Mark (model)</span>
                     <span className="num">
-                      {tk?.mark_price != null ? usd(tk.mark_price) : "—"} · {tk?.mark_status ?? "—"}
+                      {hasMark ? usd(tk!.mark_price!) : "—"} · {tk && !tkNow ? "not updated" : markText(tk?.mark_status)}
                     </span>
                   </div>
                   <div className="kv">
                     <span>IV · delta</span>
                     <span className="num">
-                      {tk?.iv ? `${(tk.iv * 100).toFixed(1)}%` : "—"} ({tk?.iv_source ?? "—"}) · {tk?.delta?.toFixed(2) ?? "—"}
+                      {tkNow?.iv ? `${(tkNow.iv * 100).toFixed(1)}%` : "—"} ({tk?.iv_source ?? "—"}) · {(hasMark && tk?.delta?.toFixed(2)) || "—"}
                     </span>
                   </div>
                   <div className="kv">
                     <span>Session band</span>
-                    <span className="num">{tk?.band ? `${tk.band.floor} – ${tk.band.cap || "no buys"}` : tk?.mark_status ?? "—"}</span>
+                    <span className="num">{band ? `${band.floor} – ${band.cap || "no buys"}` : "—"}</span>
                   </div>
                   <div className="kv">
                     <span>Short collateral per lot</span>
@@ -2818,7 +2963,7 @@ export default function Terminal() {
                   <div className="kv">
                     <span>Index</span>
                     <span className="num">
-                      {tk?.index_price != null ? usd(tk.index_price) : "—"} · {sourceName(tk?.index_source)}
+                      {tk?.index_price != null ? usd(tk.index_price) : "—"} · {sourceName(tk?.index_source)}{tk?.index_price != null && !indexFresh(tk, Date.now()) ? " · not updated" : ""}
                     </span>
                   </div>
                   <div className="dim small">
@@ -2841,7 +2986,7 @@ export default function Terminal() {
             ) : (
               <>
                 <div className="empty">
-                  {!instruments.length ? "Loading the option chain…" : !expiries.length ? "No live series right now." : "Click a call or a put in the chain to open it here."}
+                  {!instruments.length ? listText : !expiries.length ? "No live series right now." : "Click a call or a put in the chain to open it here."}
                 </div>
                 {account && (restoring || onboardingNeeded) && <div className="ticket">{action}</div>}
               </>
@@ -2851,9 +2996,8 @@ export default function Terminal() {
       </main>
 
       {wallet.prompt && (
-        <div className="overlay">
-          <div className="modal">
-            <h4>Main wallet · {wallet.prompt.kind}</h4>
+        <Modal labelledBy="wallet-prompt-title" onClose={() => answerPrompt(false)}>
+            <h4 id="wallet-prompt-title">Main wallet · {wallet.prompt.kind}</h4>
             <div className="muted">{wallet.prompt.label}</div>
             <div className="dim">Local test wallet {account && short(account)} on chain {CHAIN_ID}.</div>
             <div className="row2">
@@ -2864,16 +3008,14 @@ export default function Terminal() {
                 Approve
               </button>
             </div>
-          </div>
-        </div>
+        </Modal>
       )}
 
       {closeFlow && closeCalc && (
-        <div className="overlay">
-          <div className="modal close-modal" data-testid="close-modal">
+        <Modal labelledBy="close-title" className="close-modal" testId="close-modal" onClose={closeFlow.stage === "sending" ? undefined : () => setCloseFlow(null)}>
             {closeFlow.stage === "unknown" ? (
               <>
-                <h4 data-testid="close-result-title">Outcome not known · {titleOf(closeFlow.pi)}</h4>
+                <h4 id="close-title" data-testid="close-result-title">Outcome not known · {titleOf(closeFlow.pi)}</h4>
                 <div className="muted" data-testid="close-unknown">
                   {closeFlow.unknown}
                 </div>
@@ -2883,7 +3025,7 @@ export default function Terminal() {
               </>
             ) : closeFlow.stage !== "done" || !closeFlow.result ? (
               <>
-                <h4>Close · {titleOf(closeFlow.pi)}</h4>
+                <h4 id="close-title">Close · {titleOf(closeFlow.pi)}</h4>
                 <div className="muted">
                   You hold {btc(closeFlow.held)} BTC {closeFlow.long ? "long" : "short"}
                   {closeFlow.avg != null ? `, ${closeFlow.long ? "bought" : "sold"} on average at ${usd(closeFlow.avg, 0)} tUSDC per BTC` : ""}.
@@ -3026,7 +3168,7 @@ export default function Terminal() {
                 const execution = closeExecution(matched.orderId, matched.fillIds, orders, myTrades);
                 if (execution.state === "pending") return (
                   <>
-                    <h4>Close matched · awaiting confirmation</h4>
+                    <h4 id="close-title">Close matched · awaiting confirmation</h4>
                     <div className="close-stage-label estimate" data-testid="close-confirmation-pending">Awaiting blockchain confirmation</div>
                     <div className="note">The order has been matched. The final amount and position change appear here after confirmation; the matched indication is not a completed trade.</div>
                     <button className="btn wide" data-testid="close-done" onClick={() => setCloseFlow(null)}>Done</button>
@@ -3044,7 +3186,7 @@ export default function Terminal() {
                 const tx = fills.find((t) => t.tx_hash)?.tx_hash;
                 return (
                   <>
-                    <h4 data-testid="close-result-title">
+                    <h4 id="close-title" data-testid="close-result-title">
                       {r.filled === 0 ? "Nothing closed" : r.remaining > 0 ? "Partly closed" : "Position closed"} · {titleOf(closeFlow.pi)}
                     </h4>
                     {r.filled > 0 && <div className="close-stage-label confirmed">Executed · confirmed fill</div>}
@@ -3120,14 +3262,12 @@ export default function Terminal() {
                 );
               })()
             )}
-          </div>
-        </div>
+        </Modal>
       )}
 
       {manualExit && (
-        <div className="overlay">
-          <div className="modal">
-            <h4>Manual exit · {manualExit.p.instrument_name}</h4>
+        <Modal labelledBy="exit-title" onClose={busy ? undefined : () => setManualExit(null)}>
+            <h4 id="exit-title">Manual exit · {manualExit.p.instrument_name}</h4>
             <div className="muted">
               Close {btc(Math.abs(manualExit.p.amount_lots))} BTC with one reduce-only IOC order signed by your main wallet. It expires in 60 s.
               The session band does not apply; your own price limit protects you. Counter orders keep their own rules.
@@ -3171,12 +3311,12 @@ export default function Terminal() {
             )}
             <div className="row2">
               <div className="field">
-                <label>Amount (lots, max {exitCap(manualExit.p, manualExit.quote)})</label>
-                <input className="num" data-testid="exit-lots" value={manualLots} onChange={(e) => setManualLots(e.target.value)} />
+                <label htmlFor="exit-lots">Amount (lots, max {exitCap(manualExit.p, manualExit.quote)})</label>
+                <input id="exit-lots" className="num" data-testid="exit-lots" value={manualLots} onChange={(e) => setManualLots(e.target.value)} />
               </div>
               <div className="field">
-                <label>{manualExit.long ? "Lowest price you accept" : "Highest price you accept"}</label>
-                <input className="num" data-testid="exit-price" placeholder="you decide" value={manualPrice} onChange={(e) => setManualPrice(e.target.value)} />
+                <label htmlFor="exit-price">{manualExit.long ? "Lowest price you accept" : "Highest price you accept"}</label>
+                <input id="exit-price" className="num" data-testid="exit-price" placeholder="you decide" value={manualPrice} onChange={(e) => setManualPrice(e.target.value)} />
               </div>
             </div>
             {!manualExit.best && <div className="neg">There is no executable counter order right now. Signing will not create liquidity.</div>}
@@ -3196,11 +3336,10 @@ export default function Terminal() {
             <button className="btn primary" data-testid="exit-sign" onClick={confirmManualExit} disabled={!manualExit.best || !!busy}>
               Sign with main wallet
             </button>
-          </div>
-        </div>
+        </Modal>
       )}
 
-      <div className="toasts">
+      <div className="toasts" role="status" aria-live="polite" aria-atomic="false" data-live="">
         {toasts.map((t) => (
           <div key={t.id} className={`toast${t.err ? " err" : ""}${t.unknown ? " unknown" : ""}`} data-testid={t.unknown ? "toast-unknown" : undefined}>
             {t.text}

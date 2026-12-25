@@ -172,6 +172,10 @@ export class Stack {
         ...process.env,
         MATCHER_FAULT: "",
         TEAM_MAKER_ADDRESS: "",
+        // Every actor of a test shares 127.0.0.1; the tests of these limits set their own.
+        MATCHER_ORDERS_PER_IP_S: "0",
+        MATCHER_LOGINS_PER_IP_MIN: "0",
+        MATCHER_RELAY_PER_IP_MIN: "0",
         ...extraEnv,
         DEPLOYMENT_FILE: resolve(this.dir, "deployment.json"),
         DATA_DIR: resolve(this.dir, "db"),

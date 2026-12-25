@@ -52,6 +52,9 @@ const p1Only = process.argv.includes("--p1-only");
 const DEPOSIT = 500_000n * USDC;
 const INTERVAL_MS = Number(process.env.MAKER_INTERVAL_MS || 5_000);
 const SESSION_DAYS = 6;
+// Quotes stay on the book while a call hangs, so a call that gets no answer ends
+// and the next round starts over from what the matcher shows.
+const RPC_TIMEOUT_MS = Number(process.env.MAKER_RPC_TIMEOUT_MS || 15_000);
 
 const chain = { id: CHAIN_ID, name: "GIWA Sepolia", nativeCurrency: { name: "Ether", symbol: "ETH", decimals: 18 }, rpcUrls: { default: { http: [RPC] } } } as const;
 const pub = createPublicClient({ chain, transport: http(RPC) });
@@ -97,6 +100,7 @@ async function rpc(method: string, params: unknown = {}, auth?: string) {
     method: "POST",
     headers: { "content-type": "application/json", ...(auth ? { authorization: `Bearer ${auth}` } : {}) },
     body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    signal: AbortSignal.timeout(RPC_TIMEOUT_MS),
   });
   const body = (await res.json()) as any;
   if (body.error) throw new RpcFailure(method, Number(body.error.code), String(body.error.message));

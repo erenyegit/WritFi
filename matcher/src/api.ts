@@ -8,11 +8,12 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { instrumentName, loginMessage, orderFromJson, type Address, type Hex, type OrderJson } from "../shared/orders.ts";
 import { safeError } from "./chain.ts";
 import { localReportAllowed, readTraderFunnel } from "./trader-funnel.ts";
-import type { Config } from "./config.ts";
+import { DEFAULT_IP_LIMITS, type Config } from "./config.ts";
 import type { Engine } from "./engine.ts";
 import type { Indexer } from "./indexer.ts";
 import type { Keeper } from "./keeper.ts";
-import { RelayError, type Relayer } from "./relayer.ts";
+import { RateLimiter } from "./ratelimit.ts";
+import { RELAY_ERR, RelayError, type Relayer } from "./relayer.ts";
 import type { Submitter } from "./submitter.ts";
 
 interface Auth {
@@ -45,9 +46,10 @@ export class Api {
   server: Server;
   private wss: WebSocketServer;
   private tokens = new Map<string, Auth>();
-  private subs = new Map<WebSocket, { channels: Set<string>; auth?: Auth }>();
+  private subs = new Map<WebSocket, { channels: Set<string>; auth?: Auth; ip: string; alive: boolean }>();
   private publishIds = new Map<string, number>();
   private tickerTimer: NodeJS.Timeout | null = null;
+  private pingTimer: NodeJS.Timeout | null = null;
 
   private cfg: Config;
   private engine: Engine;
@@ -56,6 +58,12 @@ export class Api {
   private keeper: Keeper | null;
   private relayer: Relayer | null;
   private trusted: BlockList;
+  private socketsPerIp: number;
+  /** Per client IP: a new account costs nothing to make, so an account's own limit does not hold one client. */
+  private orderRate: RateLimiter;
+  private loginRate: RateLimiter;
+  private relayRate: RateLimiter;
+  private revokeRate: RateLimiter;
 
   constructor(cfg: Config, engine: Engine, submitter: Submitter, indexer: Indexer, keeper: Keeper | null = null, relayer: Relayer | null = null) {
     this.cfg = cfg;
@@ -65,6 +73,13 @@ export class Api {
     this.keeper = keeper;
     this.relayer = relayer;
     this.trusted = trustedProxyList(cfg.trustedProxies ?? []);
+    const lim = cfg.ipLimits ?? DEFAULT_IP_LIMITS;
+    this.socketsPerIp = lim.sockets;
+    this.orderRate = new RateLimiter(lim.ordersPerSecond, 1_000);
+    this.loginRate = new RateLimiter(lim.loginsPerMinute, 60_000);
+    this.relayRate = new RateLimiter(lim.relayPerMinute, 60_000);
+    // Its own count, so that nothing else a client does can use up its emergency revokes.
+    this.revokeRate = new RateLimiter(lim.relayPerMinute, 60_000);
     this.server = createServer((req, res) =>
       void this.http(req, res).catch((err) => {
         console.error("[api] http:", (err as Error).message);
@@ -79,6 +94,7 @@ export class Api {
 
   listen(port: number, host = this.cfg.host): Promise<void> {
     this.tickerTimer = setInterval(() => this.publishTickers(), 1_000);
+    this.pingTimer = setInterval(() => this.pingSockets(), PING_MS);
     return new Promise((res, rej) => {
       this.server.once("error", rej);
       this.server.listen(port, host, () => res());
@@ -87,9 +103,30 @@ export class Api {
 
   async close() {
     if (this.tickerTimer) clearInterval(this.tickerTimer);
+    if (this.pingTimer) clearInterval(this.pingTimer);
     for (const ws of this.subs.keys()) ws.terminate();
     await new Promise<void>((res) => this.wss.close(() => res()));
     await new Promise<void>((res) => this.server.close(() => res()));
+  }
+
+  /** End the sockets whose peer is gone (no answer since the last ping): they would hold their account and channels for good. */
+  pingSockets() {
+    for (const [ws, st] of this.subs) {
+      if (!st.alive) ws.terminate();
+      else {
+        st.alive = false;
+        ws.ping();
+      }
+    }
+  }
+
+  /** Forget logins that ran out and accounts nobody uses. */
+  dropIdle() {
+    const now = Date.now();
+    for (const [t, a] of this.tokens) if (a.expiresAt < now) this.tokens.delete(t);
+    const connected = new Set<string>();
+    for (const st of this.subs.values()) if (st.auth) connected.add(st.auth.account.toLowerCase());
+    this.engine.evictIdle((a) => connected.has(a));
   }
 
   // ------------------------------------------------------------------ transport
@@ -145,8 +182,13 @@ export class Api {
   private ws(ws: WebSocket, peerLocal: boolean, ip: string | null) {
     // loginGen: the last login sent on this socket is the one that counts, also
     // when an earlier one (another account, before a wallet switch) finishes later.
-    const state = { channels: new Set<string>(), auth: undefined as Auth | undefined, loginGen: 0 };
+    const state = { channels: new Set<string>(), auth: undefined as Auth | undefined, loginGen: 0, ip: ip ?? NO_IP, alive: true };
+    if (this.socketsPerIp > 0 && [...this.subs.values()].filter((s) => s.ip === state.ip).length >= this.socketsPerIp) {
+      ws.on("error", () => ws.terminate());
+      return ws.close(1013, "too many connections from this IP address");
+    }
     this.subs.set(ws, state);
+    ws.on("pong", () => (state.alive = true));
     ws.on("close", () => this.subs.delete(ws));
     // A broken frame or a reset socket ends this connection, never the process.
     ws.on("error", () => ws.terminate());
@@ -168,6 +210,8 @@ export class Api {
             const isPrivate = lc.startsWith("0x");
             // Account channels: only the logged-in account's own, and only while its login holds.
             if (isPrivate && (!/^0x[0-9a-f]{40}\./.test(lc) || !this.authValid(state.auth) || !lc.startsWith(state.auth.account.toLowerCase() + "."))) continue;
+            // Past the limit a channel is left out of the answer, like any other that was not accepted.
+            if (state.channels.size >= MAX_CHANNELS && !state.channels.has(isPrivate ? lc : c)) continue;
             state.channels.add(isPrivate ? lc : c);
             ok.push(c);
           }
@@ -253,12 +297,16 @@ export class Api {
   private async dispatch(method: string, p: any, auth?: Auth, ip: string | null = null): Promise<unknown> {
     const e = this.engine;
     switch (method) {
-      // Sponsored (zero-ETH) join and emergency revoke; see relayer.ts.
+      // Sponsored (zero-ETH) join and emergency revoke; see relayer.ts. Their daily
+      // limits count recorded requests only; these bound the chain reads of the rest.
       case "public/relay_info":
+        if (p?.account != null) this.limitRelay(this.relayRate, ip);
         return this.relayer ? this.relayer.info(p, ip) : RELAY_OFF;
       case "public/relay_session_grant":
+        this.limitRelay(this.relayRate, ip);
         return this.relay().grant(p, ip);
       case "public/relay_revoke":
+        this.limitRelay(this.revokeRate, ip, { offchain_applied: false });
         return this.relay().revoke(p, ip);
       case "public/relay_status":
         return this.relay().requestStatus(p);
@@ -278,8 +326,8 @@ export class Api {
       }
       case "public/get_trade_history": {
         const s = this.seriesByName(p.instrument_name);
-        return [...e.fills.values()]
-          .filter((f) => f.seriesId === s.id && f.status === "confirmed")
+        return e.fillsIn(s.id)
+          .filter((f) => f.status === "confirmed")
           .sort((a, b) => b.seq - a.seq)
           .slice(0, 50)
           .map((f) => {
@@ -289,14 +337,22 @@ export class Api {
           .filter((v) => v.legs.length > 0);
       }
       case "private/login":
-        return this.login(p);
+        return this.login(p, ip);
       case "private/order": {
         const a = this.need(auth);
         const order = orderFromJson(p.order as OrderJson);
         if (order.account.toLowerCase() !== a.account.toLowerCase()) throw new RpcError(-32003, "order account does not match login");
-        const r = await e.submit(order, p.signature as Hex, p.client_order_id);
-        const rec = e.orders.get(r.order_id);
-        const fills = [...e.fills.values()].filter((f) => f.takerId === r.order_id).map((f) => e.fillView(f));
+        const tag = p.client_order_id;
+        if (tag != null && typeof tag !== "number" && (typeof tag !== "string" || tag.length > MAX_CLIENT_ORDER_ID))
+          throw new RpcError(-32602, `client_order_id must be a string of at most ${MAX_CLIENT_ORDER_ID} characters`);
+        const r = this.orderRate.take(ip ?? NO_IP) ? await e.submit(order, p.signature as Hex, tag) : e.refuse(order, p.signature as Hex, "rate_limited");
+        // A refused order that was not recorded is shown as it was sent.
+        const rec = e.orders.get(r.order_id) ?? r.rec;
+        // An order's fills are all newer than the order, so an account's long history is not walked.
+        const mine = e.fillsOf(a.account);
+        let from = mine.length;
+        while (from > 0 && !r.rec && rec && mine[from - 1].seq > rec.seq) from--;
+        const fills = mine.slice(from).filter((f) => f.takerId === r.order_id).map((f) => e.fillView(f));
         return { order: rec ? e.orderView(rec) : null, status: r.status, reason: r.reason ?? null, fills };
       }
       case "private/cancel": {
@@ -310,15 +366,14 @@ export class Api {
       }
       case "private/get_open_orders": {
         const a = this.need(auth);
-        return [...e.orders.values()]
-          .filter((r) => r.status === "open" && r.order.account.toLowerCase() === a.account.toLowerCase())
+        return e
+          .openOrdersOf(a.account)
           .sort((x, y) => y.seq - x.seq)
           .map((r) => e.orderView(r));
       }
       case "private/get_orders": {
         const a = this.need(auth);
-        return [...e.orders.values()]
-          .filter((r) => r.order.account.toLowerCase() === a.account.toLowerCase())
+        return [...e.ordersOf(a.account)]
           .sort((x, y) => y.seq - x.seq)
           .slice(0, Number(p.limit ?? 100))
           .map((r) => e.orderView(r));
@@ -401,11 +456,18 @@ export class Api {
     }
   }
 
-  private async login(p: { account: Address; signer: Address; timestamp: number; signature: Hex }) {
+  private limitRelay(rate: RateLimiter, ip: string | null, data?: unknown) {
+    if (!rate.take(ip ?? NO_IP)) throw new RelayError(RELAY_ERR.busy, "too many requests from this IP address: try again in a minute", data);
+  }
+
+  private async login(p: { account: Address; signer: Address; timestamp: number; signature: Hex }, ip: string | null = null) {
+    // Anyone can sign a login with a key made for it, and each one reads the chain.
+    if (!this.loginRate.take(ip ?? NO_IP)) throw new RpcError(-32005, "too many logins from this IP address: try again in a minute");
     const ts = Number(p?.timestamp);
     if (!Number.isSafeInteger(ts) || Math.abs(Date.now() - ts) > 5 * 60_000) throw new RpcError(-32002, "stale login timestamp");
     if (!/^0x[0-9a-fA-F]{40}$/.test(String(p.account)) || !/^0x[0-9a-fA-F]{40}$/.test(String(p.signer))) throw new RpcError(-32602, "bad address");
-    const rec = await recoverMessageAddress({ message: loginMessage(p.account, p.signer, ts), signature: p.signature });
+    // A signature that is not one makes the recovery throw: that is the client's error, not the matcher's.
+    const rec = await recoverMessageAddress({ message: loginMessage(p.account, p.signer, ts), signature: p.signature }).catch(() => "");
     if (rec.toLowerCase() !== p.signer.toLowerCase()) throw new RpcError(-32002, "bad login signature");
     let expiresAt = Date.now() + this.cfg.loginTtlMs;
     if (p.signer.toLowerCase() !== p.account.toLowerCase()) {
@@ -415,8 +477,6 @@ export class Api {
       expiresAt = Math.min(expiresAt, s.expiry * 1000);
     }
     await this.engine.refreshAccount(p.account);
-    const now = Date.now();
-    for (const [t, a] of this.tokens) if (a.expiresAt < now) this.tokens.delete(t);
     await this.engine.db.recordTraderLogin(p.account);
     const token = randomBytes(24).toString("hex");
     this.tokens.set(token, { account: p.account, signer: p.signer, expiresAt });
@@ -510,7 +570,7 @@ export class Api {
   tradesOf(account: Address) {
     const acct = account.toLowerCase();
     const out: any[] = [];
-    for (const f of [...this.engine.fills.values()].sort((a, b) => b.seq - a.seq)) {
+    for (const f of [...this.engine.fillsOf(acct)].sort((a, b) => b.seq - a.seq)) {
       const t = this.engine.orders.get(f.takerId);
       if (!t) continue;
       for (const l of f.legs) {
@@ -582,9 +642,32 @@ export class Api {
     return out;
   }
 
+  /**
+   * What does not work now: "feeds" (no index for a minute, or an IV older than
+   * marks accept), "indexer" (no successful read for 2 minutes), "keeper" (nothing
+   * done for 5 minutes, or a series still open 15 minutes past its expiry). A
+   * pause, a retry or a catch-up is not down.
+   */
+  private down(): string[] {
+    const { feeds } = this.engine;
+    const now = feeds.now();
+    const out: string[] = [];
+    const indexDown = this.cfg.indexSource !== "manual" && (!feeds.index || now - feeds.index.time > 60);
+    const ivDown = this.cfg.ivSource !== "manual" && now - feeds.ivFetchedAt > 300;
+    if (indexDown || ivDown) out.push("feeds");
+    if (Date.now() - this.indexer.lastReadAt > 120_000) out.push("indexer");
+    const k = this.keeper?.status();
+    if (k && (k.last_progress_age_s > 300 || Object.values(k.unfinalized).some((s) => s > 900))) out.push("keeper");
+    return out;
+  }
+
   status() {
+    const down = this.down();
+    const oldest = this.engine.oldestPendingFill();
+    const since = this.submitter.inFlightSince;
     return {
-      ok: true,
+      ok: down.length === 0,
+      down,
       local: this.cfg.local,
       clearing: this.cfg.clearing,
       token: this.cfg.token,
@@ -595,6 +678,10 @@ export class Api {
       feed_error: this.engine.feeds.lastError,
       queue: this.engine.queue.length,
       in_flight: this.submitter.inFlight,
+      // Seconds since the submitter took up the fill it is on, and since the oldest
+      // fill without a verdict was matched (one transaction at a time: all wait for it).
+      in_flight_age_s: this.submitter.inFlight && since !== null ? Math.floor((Date.now() - since) / 1000) : null,
+      oldest_fill_age_s: oldest ? Math.floor((Date.now() - oldest.at) / 1000) : null,
       recovering: this.submitter.recovering,
       keeper: this.keeper?.status() ?? null,
       relayer: this.relayer?.status() ?? { enabled: false },
@@ -623,7 +710,11 @@ export class Api {
       // A socket whose login ran out or whose session key was revoked stops getting account data,
       // and so does one that logged in as another account since it subscribed (a wallet switch).
       if (isPrivate && (!this.authValid(st.auth) || !channel.toLowerCase().startsWith(st.auth!.account.toLowerCase() + "."))) continue;
-      if (ws.readyState === ws.OPEN) ws.send(msg);
+      if (ws.readyState !== ws.OPEN) continue;
+      // It does not read what it is sent. Its unsent data sits in this process's
+      // memory; every message is a full snapshot, so it can reconnect and go on.
+      if (ws.bufferedAmount > MAX_BUFFERED) ws.terminate();
+      else ws.send(msg);
     }
   }
 
@@ -758,6 +849,15 @@ function isLoopback(addr: string | undefined): boolean {
   const a = addr.startsWith("::ffff:") ? addr.slice(7) : addr;
   return a === "::1" || a.startsWith("127.");
 }
+
+/** The bucket of a request whose peer address is not known. */
+const NO_IP = "unknown";
+/** Channels one socket may hold (the terminal uses under ten). */
+const MAX_CHANNELS = 500;
+const MAX_CLIENT_ORDER_ID = 128;
+/** Unsent bytes after which a socket is ended. */
+const MAX_BUFFERED = 4 * 1024 * 1024;
+const PING_MS = 30_000;
 
 /** Largest accepted HTTP body or WebSocket frame (an order is well under 2 KB). */
 const MAX_BODY = 64 * 1024;

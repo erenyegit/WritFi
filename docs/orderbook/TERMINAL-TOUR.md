@@ -4,8 +4,10 @@ A first visit gets a small invitation after the selected order book loads.
 Nothing is dimmed until the visitor chooses **Take a quick tour**. The four
 steps cover the selected contract, best bid/ask, current ticket premium and
 account tabs. Copy follows the selected call/put and Buy/Sell ticket, including
-additional collateral and an existing long being offset. Missing quotes are
-reported as missing.
+additional collateral and an existing long being offset. Lots of that long
+which the account's own earlier sells already use are not counted as offset, so
+the collateral is the ticket's and the matcher's. Missing quotes are reported
+as missing.
 
 The spotlight reveals the original UI through an SVG mask. Its border animates
 once per step; price renders keep the same ring identity. Reduced-motion users

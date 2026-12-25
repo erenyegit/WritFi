@@ -3,14 +3,14 @@
 //   node --test trader/lib/positions.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FAILED_POLLS_BEFORE_STALE, isOpenPosition, positionPhase, positionsFresh, positionsTabLabel, settlementUnknown, unknownNote } from "./positions.ts";
+import { FAILED_POLLS_BEFORE_STALE, isOpenPosition, positionPhase, positionsFresh, positionsTabLabel, settlementUnknown, snapshotNote, unknownNote } from "./positions.ts";
 
 const T = Date.UTC(2026, 11, 1, 15, 15) / 1000; // the Dec 1 15:15 UTC short series
 const inst = (over: any = {}) => ({ state: "open", cutoff: T - 60, expiry: T, collateral_per_lot: "610.000000", settlement_price: null, payoff_per_lot: null, ...over });
 const pos = (over: any = {}) => ({ amount_lots: 1, average_price: 535, realized_pnl: 0, series_state: "open", settled: false, ...over });
 
 test("live before the cut-off; counted", () => {
-  const ph = positionPhase(pos(), inst(), T - 61);
+  const ph = positionPhase(pos(), inst(), T - 66);
   assert.equal(ph.phase, "live");
   assert.ok(isOpenPosition(ph));
 });
@@ -19,6 +19,11 @@ test("between cut-off and expiry: trading closed, still counted", () => {
   const ph = positionPhase(pos(), inst(), T - 30);
   assert.deepEqual(ph, { phase: "cutoff", expiry: T });
   assert.ok(isOpenPosition(ph));
+});
+
+test("once the matcher takes no more orders the row says so, a few seconds before the cut-off", () => {
+  assert.equal(positionPhase(pos(), inst(), T - 66).phase, "live");
+  assert.equal(positionPhase(pos(), inst(), T - 64).phase, "cutoff");
 });
 
 test("expired with no price: awaiting, still counted", () => {
@@ -246,4 +251,22 @@ test("positionsTabLabel: unknown rows apart from the count; 'session needed' onl
   assert.equal(positionsTabLabel(0, 0, true), "Positions (0)");
   assert.equal(positionsTabLabel(0, 2, false), "Positions (0 + 2 unknown, session needed)");
   assert.equal(positionsTabLabel(1, 1, true), "Positions (1 + 1 unknown)"); // signing in or waiting for the next poll
+  assert.equal(positionsTabLabel(2, 0, false, false), "Positions (2 not updated)");
+  assert.equal(positionsTabLabel(2, 1, false, false), "Positions (2 not updated + 1 unknown, session needed)");
+  assert.equal(positionsTabLabel(0, 0, true, false), "Positions (0)");
+});
+
+test("snapshotNote: rows that are not updated say since when, why, and what to press", () => {
+  const none = { active: false, signedIn: false, renew: false, starting: false, button: "Join" };
+  const at = "Dec 11, 07:58:55 UTC";
+  const p = snapshotNote("positions", at, none);
+  assert.match(p, /^Not updated without a session\. Sizes are from the last update at Dec 11, 07:58:55 UTC;/);
+  assert.match(p, /marks and unrealized P&L are left out.*use “Join” in the ticket\.$/);
+  const o = snapshotNote("orders", at, { ...none, renew: true, button: "Renew" });
+  assert.match(o, /^Not updated without an active session\. These orders were open at the last update at .*may have filled or ended since\./);
+  assert.match(o, /end with that session\. To update, use “Renew”/);
+  // The session is fine and the matcher is not: nothing to press.
+  const down = snapshotNote("orders", null, { ...none, active: true, signedIn: true });
+  assert.match(down, /^The matcher is not answering; this page keeps trying\./);
+  assert.doesNotMatch(down, /in the ticket/);
 });

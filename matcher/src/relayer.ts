@@ -1111,7 +1111,7 @@ export class Relayer {
       const a = e.args;
       if (e.eventName === "SessionAuthorized") this.engine.sessions.set(`${a.account}:${a.key}`.toLowerCase(), { expiry: Number(a.expiry), revoked: false });
       else if (e.eventName === "SessionRevoked") void this.engine.onSessionRevoked(a.account, a.key).catch(() => undefined);
-      else if (e.eventName === "EpochBumped") void this.engine.onEpoch(a.account).catch(() => undefined);
+      else if (e.eventName === "EpochBumped") void this.engine.onEpoch(a.account, BigInt(a.epoch)).catch(() => undefined);
       else if (e.eventName === "FaucetCredited") void this.engine.refreshAccount(a.account).catch(() => undefined);
     }
   }

@@ -43,7 +43,9 @@
  * and prints the message instead of sending it. --send-test sends one example
  * message, to check the webhook, and touches no state. --report <expiry> (ISO
  * time or unix seconds) builds the settlement report of that expiry from the
- * chain and sends it (or prints it with --dry-run), touching no state.
+ * chain and sends it (or prints it with --dry-run). It only reads the state (what
+ * it already knows saves reading every position again), changes nothing in it,
+ * takes no lock, and may take several minutes for a large fixing.
  * --telegram-chats lists the chats the bot has seen (getUpdates), to find
  * ALERT_TELEGRAM_CHAT_ID: it takes the token from ALERT_TELEGRAM_BOT_TOKEN or
  * asks for it without echoing it, and sends nothing.
@@ -76,7 +78,7 @@ import { closeSync, existsSync, openSync, readFileSync, renameSync, rmSync, stat
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createPublicClient, decodeEventLog, decodeFunctionResult, encodeEventTopics, encodeFunctionData, http, isAddress, parseAbi, type Address, type Hex, type PublicClient } from "viem";
+import { createPublicClient, decodeEventLog, decodeFunctionResult, encodeFunctionData, http, isAddress, parseAbi, type Address, type Hex, type PublicClient } from "viem";
 
 import { isRetryableRead } from "../src/chain.ts";
 
@@ -130,6 +132,22 @@ const MAX_LINES = 8;
 /** The public RPC answers at most 10,000 blocks per eth_getLogs. */
 const LOG_CHUNK = 10_000n;
 /**
+ * A report's first eth_getLogs range. A Friday fixing settles thousands of
+ * positions within minutes, and an answer can be refused for its size (viem
+ * stops at 10 MiB, about 13,000 logs; an RPC may stop earlier): the range is
+ * halved when that happens, and doubled while the answers are small.
+ */
+const LOG_START = 500n;
+/** Under this many logs in an answer, the next range may be twice as wide. */
+const LOG_FEW = 1_000;
+/** Settlement transactions a report reads before it records how far it is: few enough for the shortest run left over by a slow check. */
+const REPORT_TXS = 64;
+/** Reads in flight at once: settlement transactions, and Multicall3 calls. */
+const TX_PARALLEL = 8;
+export const RECHECK_PARALLEL = 4;
+/** A newest block older than this is not the chain's present: the node has stopped following it. */
+export const STALE_BLOCK_SEC = 5 * 60;
+/**
  * Chain reads of one run (the check and any reports) stop starting after this
  * long; one already started may take its 10 s timeout. With a send's three
  * tries the run stays under 2 minutes, well inside the 3-minute stale lock.
@@ -137,11 +155,20 @@ const LOG_CHUNK = 10_000n;
 export const RUN_READ_MS = 55_000;
 /** A report whose reads fail waits for this many runs, then goes out saying so. */
 export const REPORT_TRIES = 5;
+/** --report is run by hand and holds no lock: each of its two parts may read this long. */
+export const REPORT_READ_MS = 10 * 60_000;
 
 /** A run's chain reads ran out of time (RUN_READ_MS). */
 export class OutOfTime extends Error {
   constructor() {
     super("out of time for this run");
+  }
+}
+
+/** The RPC node answers from an older chain than one already seen: nothing it says is about now. */
+export class NodeBehind extends Error {
+  constructor(detail: string) {
+    super(`the RPC node is behind: ${detail}`);
   }
 }
 
@@ -171,8 +198,35 @@ export interface WatchState {
   /** The lowest id seen Open for it. Positions settle only after their expiry, so every one of them is at or above it. */
   minId: string;
   open: number;
-  /** Runs whose report could not be read so far. */
+  /**
+   * The ids seen Open for it, kept once its expiry has passed (openIds drops
+   * each one as it settles). They tell the report which logs to look for; one
+   * missing here (an older state, a late start) is found by its log.
+   */
+  ids?: number[];
+  /** When a check first found all of it settled (unix seconds), while its report is still being read. */
+  doneAt?: number;
+  /** What the report has read so far; the next run goes on from there. */
+  progress?: ReportProgress;
+  /** Runs in a row whose report got no further. */
   reportTries?: number;
+}
+
+/** A settlement report part way: everything in blocks below `from` is counted. */
+export interface ReportProgress {
+  from: string;
+  /** The last block to read, fixed when the report starts. */
+  to: string;
+  keeper: number;
+  writer: number;
+  other: number;
+  fallback: number;
+  /** The block of the last settlement counted. */
+  last: string | null;
+  /** The keeper's transaction that settled the most so far, else any that did. */
+  example: { tx: string; n: number; keeper: boolean } | null;
+  /** Ids known to belong to the fixing whose log has not been read yet. */
+  missing: number[];
 }
 
 export type ReportScope = "weekly" | "all" | "off";
@@ -231,9 +285,22 @@ export interface CapacityState {
   sentKey: string | null;
   /** Since when every side has been fine again; the problem ends once that has lasted ALERT_AFTER_MIN. */
   okSince?: number | null;
-  /** Since when a closed desk's capacity could not be read; it is said to be unknown once that has lasted ALERT_AFTER_MIN. */
+  /** Since when the capacity could not be read; a closed desk is said to be unknown once that has lasted ALERT_AFTER_MIN. */
   unknownSince?: number | null;
+  /**
+   * Since when each side has been closed. `since` only times the first message;
+   * a message states the age of what it names. Absent in older state files,
+   * which only know `since`.
+   */
+  sides?: Partial<Record<"put" | "call", number>>;
+  /**
+   * A shorter reading said otherwise since then: "other" when it contradicted
+   * the problem (open, or readable), "unread" when it could not be had.
+   */
+  gap?: CapacityGap;
 }
+
+export type CapacityGap = "other" | "unread";
 
 /** The room each side draws on, from /api/health's checks.capacity. */
 export interface CapacityLevels {
@@ -261,6 +328,8 @@ export interface CapacityRate {
   hours: number | null;
   /** Seconds the rate was measured over. */
   span: number;
+  /** What came in meanwhile (deposits, settlements) and is not netted against the fall. */
+  added?: number;
 }
 
 /** A side under its warning level, seen and not yet over. */
@@ -355,8 +424,8 @@ export type AlertEvent =
   | {
       kind: "report";
       expiry: number;
+      /** Seconds from the expiry to the check that found all of it settled. */
       age: number;
-      minId: string;
       /** The count of the first late alert, when there was one. */
       firstCount: number | null;
       /** Filled in by main before the message is written. */
@@ -364,8 +433,8 @@ export type AlertEvent =
     }
   | { kind: "check_failing"; since: number; checks: number; error: string; age: number }
   | { kind: "check_restored"; since: number; checks: number; age: number }
-  | { kind: "capacity_out"; closed: string[]; partial: string[]; age: number; repeat: boolean; roomUsdc: string; roomBtc: string; siteOk: boolean | null }
-  | { kind: "capacity_unknown"; age: number; repeat: boolean; reason: string }
+  | { kind: "capacity_out"; closed: string[]; partial: string[]; unknown?: string[]; age: number; gap?: CapacityGap; repeat: boolean; roomUsdc: string; roomBtc: string; siteOk: boolean | null }
+  | { kind: "capacity_unknown"; age: number; gap?: CapacityGap; repeat: boolean; reason: string }
   | { kind: "capacity_back"; was: "closed" | "unknown"; age: number; put: CapacitySide; call: CapacitySide; roomUsdc: string; roomBtc: string }
   | { kind: "capacity_low"; side: "put" | "call"; room: number; warnAt: number; rate: CapacityRate; maxBtc: number | null; age: number; repeat: boolean }
   | { kind: "capacity_low_over"; side: "put" | "call"; room: number; age: number };
@@ -453,7 +522,9 @@ export function progressState(p: ScanProgress): Pick<AlertState, "scanFrom" | "s
  * still to read, and openIds are the ones below it last read Open. A state
  * from before scannedTo (or one that does not fit) starts from its scanFrom
  * watermark, below which every id is Settled, with nothing known Open: the
- * check reads from there, over as many runs as it takes.
+ * check reads from there, over as many runs as it takes. A chain with fewer
+ * positions than were already read is a node behind the one asked before, not
+ * a reason to forget them: that throws, and the check fails with its state kept.
  */
 export function knownProgress(state: AlertState, core: string, next: bigint): ScanProgress {
   const fallback = (): ScanProgress => ({ scannedTo: scanStart(state, core, next), open: new Map(), recheck: null });
@@ -464,7 +535,8 @@ export function knownProgress(state: AlertState, core: string, next: bigint): Sc
   } catch {
     return fallback();
   }
-  if (scannedTo < 1n || scannedTo > next) return fallback();
+  if (scannedTo < 1n) return fallback();
+  if (scannedTo > next) throw new NodeBehind(`it has ${next - 1n} positions, and ${scannedTo - 1n} were read before`);
   const open = new Map<bigint, number>();
   for (const [key, ids] of Object.entries(state.openIds)) {
     const expiry = Number(key);
@@ -499,6 +571,18 @@ export function scanStart(state: AlertState, core: string, next: bigint): bigint
 }
 
 /**
+ * The ids known to belong to a fixing past its expiry: those kept so far (or,
+ * the first time, those last read Open), and any read Open on this check.
+ */
+export function fixingIds(base: AlertState, key: string, progress?: ScanProgress): number[] {
+  const known = base.watch?.[key]?.ids ?? base.openIds?.[key];
+  const ids = new Set<number>(Array.isArray(known) ? known.filter((id) => Number.isSafeInteger(id) && id > 0) : []);
+  const expiry = Number(key);
+  for (const [id, e] of progress?.open ?? []) if (e === expiry) ids.add(Number(id));
+  return [...ids].sort((a, b) => a - b);
+}
+
+/**
  * What to send for one observation, and the state to keep once it is sent.
  * `next` is only written after a successful send (or when nothing is sent).
  */
@@ -525,8 +609,15 @@ export function decide(
       events.push({ kind: "check_failing", since: f.since, checks: f.checks, error: obs.error, age: now - f.since });
       f.lastSentAt = now;
     }
+    // An incomplete check may have found some of a fixing settled already, which
+    // drops their ids from openIds: they are kept for its report first.
+    const watch: Record<string, WatchState> = {};
+    for (const [key, w] of Object.entries(base.watch ?? {})) {
+      const ids = now >= Number(key) && !w.progress ? fixingIds(base, key, obs.progress) : [];
+      watch[key] = ids.length ? { ...w, ids } : w;
+    }
     // What an incomplete check did read is kept: the next one goes on from there.
-    return { events, next: { ...base, ...(obs.progress ? progressState(obs.progress) : {}), failure: f } };
+    return { events, next: { ...base, ...(obs.progress ? progressState(obs.progress) : {}), watch, failure: f } };
   }
 
   const expiries: Record<string, ExpiryState> = {};
@@ -565,9 +656,11 @@ export function decide(
     if (!inScope(g.expiry)) continue;
     const w = base.watch?.[key];
     // First seen at or after its expiry (a late start, a lost state): some of it
-    // may be settled already, below the lowest Open id, so its report reads from 1.
+    // may be settled already, below the lowest Open id. The report finds those by
+    // their logs; minId is kept for an older version of this script.
     const minId = w ? (BigInt(w.minId) < g.minId ? BigInt(w.minId) : g.minId) : now >= g.expiry ? 1n : g.minId;
-    watch[key] = { minId: String(minId), open: g.count, ...(w?.reportTries ? { reportTries: w.reportTries } : {}) };
+    const ids = now >= g.expiry ? fixingIds(base, key, obs.progress) : [];
+    watch[key] = { minId: String(minId), open: g.count, ...(ids.length ? { ids } : {}) };
   }
   const reported = new Set<string>();
   for (const [key, w] of Object.entries(base.watch ?? {})) {
@@ -575,7 +668,7 @@ export function decide(
     // Still open, out of scope now, or gone before its expiry: nothing to report.
     if (openNow.has(key) || !inScope(expiry) || now < expiry) continue;
     reported.add(key);
-    events.push({ kind: "report", expiry, age: now - expiry, minId: w.minId, firstCount: base.expiries[key]?.firstCount ?? null });
+    events.push({ kind: "report", expiry, age: (w.doneAt ?? now) - expiry, firstCount: base.expiries[key]?.firstCount ?? null });
   }
   // Alerted before and no longer in the list: every position of it is settled
   // (said by its report instead, when it has one).
@@ -634,6 +727,10 @@ export function decideCapacity(
   cfg: { afterSec: number; repeatSec: number },
 ): { events: AlertEvent[]; next: CapacityState | null } {
   if ("unsupported" in view) return { events: [], next: prev ?? null };
+  const noGap = (c: CapacityState): CapacityState => {
+    const { gap: _, ...rest } = c;
+    return rest;
+  };
   const hold = cfg.afterSec - SLACK_SEC;
   const closed = view.known ? (["put", "call"] as const).filter((k) => view[k] === "closed") : [];
   const problem: CapacityState["problem"] | null = !view.known
@@ -645,12 +742,14 @@ export function decideCapacity(
         : null;
 
   if (!problem) {
-    if (!prev) return { events: [], next: null };
+    // A read that failed now and then between good ones was never a problem that
+    // lasted: only a said one waits below for its end.
+    if (!prev || (prev.problem === "unknown" && prev.lastSentAt == null)) return { events: [], next: null };
     const okSince = prev.okSince ?? now;
-    if (now - okSince < hold) return { events: [], next: { ...prev, okSince, unknownSince: null } };
+    if (now - okSince < hold) return { events: [], next: { ...prev, okSince, unknownSince: prev.problem === "unknown" ? prev.unknownSince : null } };
     const events: AlertEvent[] =
       prev.lastSentAt != null && view.known
-        ? [{ kind: "capacity_back", was: prev.problem, age: okSince - prev.since, put: view.put, call: view.call, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc }]
+        ? [{ kind: "capacity_back", was: prev.problem, age: okSince - statedSince(prev), put: view.put, call: view.call, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc }]
         : [];
     return { events, next: null };
   }
@@ -659,7 +758,10 @@ export function decideCapacity(
   // anyone knows, until the reads have failed for afterSec.
   if (problem === "unknown" && prev?.problem === "closed") {
     const unknownSince = prev.unknownSince ?? now;
-    if (now - unknownSince < hold) return { events: [], next: { ...prev, okSince: null, unknownSince } };
+    if (now - unknownSince < hold) {
+      const gap: CapacityGap | undefined = prev.okSince != null ? "other" : prev.gap;
+      return { events: [], next: { ...noGap(prev), okSince: null, unknownSince, ...(gap ? { gap } : {}) } };
+    }
   }
 
   const key = problem === "closed" ? `closed:${closed.join(",")}` : "unknown";
@@ -667,6 +769,12 @@ export function decideCapacity(
   const long = now - since >= hold;
   const changed = prev?.sentKey != null && prev.sentKey !== key;
   const due = prev?.lastSentAt == null || now - prev.lastSentAt >= cfg.repeatSec - SLACK_SEC;
+  const same = prev?.problem === problem;
+  const sides: NonNullable<CapacityState["sides"]> = {};
+  // A side is closed since it was first read closed, across reads that failed
+  // for less than afterSec; coming from "unknown", since now.
+  for (const k of closed) sides[k] = (same ? (prev.sides ? prev.sides[k] : prev.closed.includes(k) ? prev.since : undefined) : undefined) ?? now;
+  const gap: CapacityGap | undefined = !same ? undefined : prev.okSince != null ? "other" : prev.gap ?? (problem === "closed" && prev.unknownSince != null ? "unread" : undefined);
   const next: CapacityState = {
     problem,
     closed: [...closed],
@@ -674,22 +782,46 @@ export function decideCapacity(
     lastSentAt: prev?.lastSentAt ?? null,
     sentKey: prev?.sentKey ?? null,
     okSince: null,
-    unknownSince: null,
+    unknownSince: problem === "unknown" ? (prev?.unknownSince ?? (same ? prev.since : now)) : null,
+    ...(closed.length ? { sides } : {}),
+    // Nothing closed before this reading: nothing to say about gaps in it.
+    ...(gap && (problem === "unknown" || Object.values(sides).some((t) => t < now)) ? { gap } : {}),
   };
+  const age = now - statedSince(next);
   const events: AlertEvent[] = [];
   if (long && (changed || due)) {
     const repeat = prev?.sentKey === key;
     if (view.known && problem === "closed") {
       const partial = (["put", "call"] as const).filter((k) => view[k] === "partial");
-      events.push({ kind: "capacity_out", closed: [...closed], partial: [...partial], age: now - since, repeat, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc, siteOk: view.siteOk });
+      const unread = (["put", "call"] as const).filter((k) => view[k] === "unknown");
+      events.push({ kind: "capacity_out", closed: [...closed], partial: [...partial], ...(unread.length ? { unknown: [...unread] } : {}), age, ...(next.gap ? { gap: next.gap } : {}), repeat, roomUsdc: view.roomUsdc, roomBtc: view.roomBtc, siteOk: view.siteOk });
     } else {
-      const reason = view.known ? `the desk reports ${view.put === "unknown" ? "puts" : "calls"} as unknown` : view.reason;
-      events.push({ kind: "capacity_unknown", age: now - since, repeat, reason });
+      const reason = view.known ? `the desk reports ${(["put", "call"] as const).filter((k) => view[k] === "unknown").map(sideName).join(" and ")} as unknown` : view.reason;
+      events.push({ kind: "capacity_unknown", age, ...(next.gap ? { gap: next.gap } : {}), repeat, reason });
     }
     next.lastSentAt = now;
     next.sentKey = key;
   }
   return { events, next };
+}
+
+/**
+ * Since when what a message names has been so: since when nothing could be
+ * read, or since when every side it calls closed has been closed.
+ */
+function statedSince(c: CapacityState): number {
+  if (c.problem === "unknown") return c.unknownSince ?? c.since;
+  const at = c.closed.map((k) => c.sides?.[k as "put" | "call"] ?? c.since);
+  return at.length ? Math.max(...at) : c.since;
+}
+
+/**
+ * The capacity part for one run. A desk that has reported its capacity and no
+ * longer does is not an old desk: that is unknown, not "nothing to watch".
+ */
+export function capacityView(h: { json: any } | { error: string }, reportedBefore: boolean): CapacityView {
+  const view = capacityFromHealth(h);
+  return "unsupported" in view && reportedBefore ? { known: false, reason: "/api/health no longer reports it" } : view;
 }
 
 export interface CapacityWarn {
@@ -730,18 +862,45 @@ export function nextSamples(prev: CapacitySample[] | undefined, levels: Capacity
   return kept;
 }
 
+/** A rise of this share of the window's highest room is money coming in, not quotes being let go. */
+export const ADDED_SHARE = 0.1;
+
 /**
- * How fast a side's room fell: from the oldest sample in the window to now,
- * net. A deposit or a settlement in the window shows as a slower fall (or a
- * rise, and then no estimate); a burst of new positions as a faster one. Not
- * known until the samples cover half the window.
+ * How fast a side's room fell, from the oldest sample in the window to now. A
+ * deposit or a settlement in the window is left out (`added`): netted, it
+ * would hide how fast the room is being used, and the warning would come far
+ * too late. Small rises are netted, as is a dip of one sample: a held quote
+ * takes from the room and gives it back within minutes. A burst of new
+ * positions shows as a faster fall. Not known until the samples cover half the
+ * window.
  */
 export function capacityRate(samples: CapacitySample[], side: "put" | "call", now: number, room: number, rateSec: number): CapacityRate {
-  const first = samples.find((s) => s.at >= now - rateSec && s.at < now);
-  const span = first ? now - first.at : 0;
-  if (!first || span < rateSec / 2) return { perHour: null, hours: null, span };
-  const perHour = ((side === "put" ? first.putBtc : first.callUsdc) - room) / (span / 3600);
-  return { perHour, hours: perHour > 0 ? Math.max(0, room) / perHour : null, span };
+  const kept = samples.filter((s) => s.at >= now - rateSec && s.at < now);
+  const span = kept.length ? now - kept[0].at : 0;
+  if (!kept.length || span < rateSec / 2) return { perHour: null, hours: null, span };
+  const raw = [...kept.map((s) => (side === "put" ? s.putBtc : s.callUsdc)), room];
+  const large = Math.max(...raw) * ADDED_SHARE;
+  const rooms = raw.map((v, i) => {
+    const beside = i > 0 && i < raw.length - 1 ? Math.min(raw[i - 1], raw[i + 1]) : v;
+    return beside - v >= large ? beside : v;
+  });
+  let added = 0;
+  let low = rooms[0];
+  let high: number | null = null; // the top of a large rise under way from `low`
+  for (const v of rooms) {
+    if (high == null) {
+      if (v < low) low = v;
+      else if (v - low >= large && v > low) high = v;
+    } else if (v > high) high = v;
+    else if (high - v >= large) {
+      added += high - low;
+      low = v;
+      high = null;
+    }
+  }
+  if (high != null) added += high - low;
+  const perHour = (rooms[0] + added - room) / (span / 3600);
+  return { perHour, hours: perHour > 0 ? Math.max(0, room) / perHour : null, span, ...(added > 0 ? { added } : {}) };
 }
 
 /**
@@ -750,7 +909,8 @@ export function capacityRate(samples: CapacitySample[], side: "put" | "call", no
  * lasted afterSec, again every repeatSec, and over once it has been fine for
  * afterSec (said only if it was said). A side the desk reports closed is the
  * capacity_out alert's: nothing is said here meanwhile, and its state is kept.
- * Without levels (health unreadable) nothing changes.
+ * Without levels (health unreadable) nothing changes, except that "fine again"
+ * starts over: time nobody could read is not time it was fine.
  */
 export function decideCapacityLow(
   prev: CapacityLowState | null | undefined,
@@ -761,7 +921,10 @@ export function decideCapacityLow(
   cfg: CapacityWarn & { afterSec: number },
 ): { events: AlertEvent[]; next: CapacityLowState | null } {
   const state: CapacityLowState = { ...(prev ?? {}) };
-  if (!levels || !rates) return { events: [], next: Object.keys(state).length ? state : null };
+  if (!levels || !rates) {
+    for (const side of ["put", "call"] as const) if (state[side]) state[side] = { ...state[side]!, okSince: null };
+    return { events: [], next: Object.keys(state).length ? state : null };
+  }
   const hold = cfg.afterSec - SLACK_SEC;
   const events: AlertEvent[] = [];
   for (const side of ["put", "call"] as const) {
@@ -825,7 +988,7 @@ export function reportLine(e: Extract<AlertEvent, { kind: "report" }>, explorer:
   }
   if (r.total === 0) return `Writ Earn: ${fix} has no positions left to settle.${late}`;
   const all = r.open === 0 ? `all ${positions(r.total)}` : `${r.total - r.open} of ${positions(r.total)}`;
-  const when = r.lastAt != null ? `, the last one ${fmtAge(r.lastAt - e.expiry)} after expiry` : "";
+  const when = r.lastAt != null ? `, the last one ${r.unknown ? "with a log " : ""}${fmtAge(r.lastAt - e.expiry)} after expiry` : "";
   const by = [`by the keeper ${r.keeper}`, `by their writer ${r.writer}`, `by another wallet ${r.other}`];
   if (r.fallback) by.push(`at the owner's fallback price ${r.fallback}`);
   if (r.unknown) by.push(`log not found ${r.unknown}`);
@@ -854,17 +1017,21 @@ export function capacityLowLine(e: Extract<AlertEvent, { kind: "capacity_low" | 
     r.perHour == null
       ? " How fast it falls is not known yet."
       : r.hours != null
-        ? ` Over the last ${fmtAge(r.span)} it fell ${roomText(e.side, r.perHour)} an hour: about ${fmtAge(Math.round(r.hours * 3600))} left at that rate.`
+        ? ` Over the last ${fmtAge(r.span)} it fell ${roomText(e.side, r.perHour)} an hour${r.added ? ` (leaving out ${roomText(e.side, r.added)} that came in)` : ""}: about ${fmtAge(Math.round(r.hours * 3600))} left at that rate.`
         : ` It has not fallen over the last ${fmtAge(r.span)}.`;
   const cell = e.maxBtc != null ? ` Every Friday cell still takes up to ${e.maxBtc.toFixed(4)} BTC.` : "";
   const fund = e.side === "put" ? "depositMakerBtc" : "depositMakerUsdc";
   return `Writ Earn capacity warning (${sideName(e.side)}): the ${what} is ${roomText(e.side, e.room)}${level}${e.repeat ? " (still low)" : ""}.${pace}${cell} Fund the maker (${fund}) before it closes.`;
 }
 
+/** How long a capacity problem has lasted, and whether it was read as such throughout. */
+const lasted = (age: number, gap?: CapacityGap) =>
+  age < 60 ? "as of this check" : `${gap === "other" ? "on and off " : ""}for ${fmtAge(age)}${gap === "unread" ? ", with some checks unreadable" : ""}`;
+
 /** One capacity event as a line. */
 export function capacityLine(e: Extract<AlertEvent, { kind: "capacity_out" | "capacity_unknown" | "capacity_back" }>): string {
   if (e.kind === "capacity_unknown") {
-    return `Writ Earn capacity: whether new positions can open could not be read for ${fmtAge(e.age)}${e.repeat ? " (unchanged)" : ""}: ${clip(e.reason, 160)}. Treat it as unknown, not as open.`;
+    return `Writ Earn capacity: whether new positions can open could not be read ${lasted(e.age, e.gap)}${e.repeat ? " (unchanged)" : ""}: ${clip(e.reason, 160)}. Treat it as unknown, not as open.`;
   }
   const room = `Room above the floors: ${amount(e.roomBtc, 4)} BTC and ${amount(e.roomUsdc, 2)} USDC, held quotes counted.`;
   if (e.kind === "capacity_back") {
@@ -874,9 +1041,10 @@ export function capacityLine(e: Extract<AlertEvent, { kind: "capacity_out" | "ca
   }
   const both = e.closed.length === 2;
   const what = both ? "puts or calls" : sideName(e.closed[0]);
-  const other = both ? "" : e.partial.length ? ` (${sideName(e.partial[0])} only at some strikes)` : ` (${sideName(e.closed[0] === "put" ? "call" : "put")} still can)`;
+  const rest = sideName(e.closed[0] === "put" ? "call" : "put");
+  const other = both ? "" : e.partial.length ? ` (${rest} only at some strikes)` : e.unknown?.length ? ` (whether ${rest} can is unknown)` : ` (${rest} still can)`;
   const site = e.siteOk === true ? " The site is otherwise healthy." : e.siteOk === false ? " /api/health also reports a fault." : "";
-  return `Writ Earn capacity: no new ${what} can open${other}, for ${fmtAge(e.age)}${e.repeat ? " (unchanged)" : ""}.${site} ${room} Fund the maker (depositMakerUsdc, depositMakerBtc).`;
+  return `Writ Earn capacity: no new ${what} can open${other}, ${lasted(e.age, e.gap)}${e.repeat ? " (unchanged)" : ""}.${site} ${room} Fund the maker (depositMakerUsdc, depositMakerBtc).`;
 }
 
 export function eventLine(e: AlertEvent): string {
@@ -913,9 +1081,10 @@ const wantsContext = (e: AlertEvent) => e.kind === "first" || e.kind === "change
  * appended; several get a line each and the context on a line of its own.
  */
 export function formatMessage(events: AlertEvent[], context: string | null, explorer = EXPLORER): string {
-  // A report and every line about a weekly fixing are always shown, first;
-  // only short test expiries beyond MAX_LINES fold into the "more" line.
-  const key = (e: AlertEvent) => (e.kind === "report" || e.kind.startsWith("capacity_") || ("expiry" in e && isWeeklyFixing(e.expiry)) ? 0 : 1);
+  // A report, every line about a weekly fixing and whether anything is watched
+  // at all are always shown, first; only short test expiries beyond MAX_LINES
+  // fold into the "more" line.
+  const key = (e: AlertEvent) => (e.kind === "report" || e.kind.startsWith("capacity_") || e.kind.startsWith("check_") || ("expiry" in e && isWeeklyFixing(e.expiry)) ? 0 : 1);
   const must = events.filter((e) => key(e) === 0);
   const others = events.filter((e) => key(e) === 1);
   const room = Math.max(0, MAX_LINES - must.length);
@@ -1172,7 +1341,8 @@ export function takeLock(stateFile: string, staleMs = 3 * 60_000): (() => void) 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A read, retried with backoff while the RPC rate-limits (-32016) or the transport fails, within a time budget. */
-export async function withRetry<T>(fn: () => Promise<T>, opts: { deadline: number; tries?: number; baseMs?: number }): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, opts: { deadline: number; tries?: number; baseMs?: number; retryable?: (err: unknown) => boolean }): Promise<T> {
+  const retryable = opts.retryable ?? isRetryableRead;
   const tries = opts.tries ?? 6;
   const base = opts.baseMs ?? 500;
   for (let i = 1; ; i++) {
@@ -1180,7 +1350,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: { deadline: numbe
       return await fn();
     } catch (err) {
       const wait = Math.min(8_000, base * 2 ** (i - 1)) + Math.floor(Math.random() * 100);
-      if (i >= tries || !isRetryableRead(err) || Date.now() + wait > opts.deadline) throw err;
+      if (i >= tries || !retryable(err) || Date.now() + wait > opts.deadline) throw err;
       await sleep(wait);
     }
   }
@@ -1202,6 +1372,42 @@ export function why(err: unknown): string {
   if (e?.name === "TimeoutError" || e?.cause?.name === "TimeoutError") return "timed out";
   if (typeof code === "string" && code) return `network error ${code}`;
   return hideUrls(clip(String(e?.shortMessage ?? e?.message ?? e), 160));
+}
+
+/** Runs fn over the items, at most `limit` at a time; the results in the items' order. The first failure stops the rest. */
+async function inParallel<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let at = 0;
+  let failed = false;
+  const worker = async () => {
+    while (!failed && at < items.length) {
+      const i = at++;
+      try {
+        out[i] = await fn(items[i]);
+      } catch (err) {
+        failed = true;
+        throw err;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
+const batches = <T>(items: T[], size: number): T[][] => Array.from({ length: Math.ceil(items.length / size) }, (_, i) => items.slice(i * size, (i + 1) * size));
+
+/**
+ * Whether asking for a smaller block range may help: the answer was too large
+ * or too slow, or the RPC refused the query. Providers word and number a "too
+ * many results" differently, so any RPC error but the rate limit counts.
+ */
+export function mayBeTooMuch(err: unknown): boolean {
+  for (let c = err as any, i = 0; c && i < 8; c = c.cause, i++) {
+    if (c.name === "ResponseBodyTooLargeError" || c.name === "TimeoutError" || c.status === 413) return true;
+    const code = Number(c.code);
+    if (Number.isFinite(code) && code < -1) return code !== -32016 && !/rate limit|too many requests/i.test(String(c.details ?? c.message ?? ""));
+  }
+  return false;
 }
 
 /** Positions by id at one block, in one Multicall3 call. */
@@ -1239,6 +1445,8 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
   let stage = "";
   try {
     const block = await read(() => client.getBlock({ blockTag: "latest" }));
+    const old = now - Number(block.timestamp);
+    if (old > STALE_BLOCK_SEC) throw new NodeBehind(`its newest block is ${fmtAge(old)} old`);
     const at = { address: cfg.core, abi: earnAbi, blockNumber: block.number! } as const;
     next = await read(() => client.readContract({ ...at, functionName: "nextPositionId" }));
     const p = knownProgress(prev, core, next);
@@ -1254,16 +1462,26 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
       .filter(([id, expiry]) => expiry <= asOf && !(done && id < done.to && expiry <= done.asOf))
       .map(([id]) => id)
       .sort((a, b) => (a < b ? -1 : 1));
-    for (let i = 0; i < due.length; i += RECHECK_BATCH) {
-      stage = `read ${i} of ${due.length} positions past expiry again`;
-      const ids = due.slice(i, i + RECHECK_BATCH);
-      const got = await read(() => positionsAt(client as PublicClient, cfg.core, ids, block.number!));
-      got.forEach((pos, j) => {
-        if (Number(pos.state) !== OPEN) p.open.delete(ids[j]);
-      });
-      // Every position past expiry below the last one read has now been read in this pass.
-      const to = ids[ids.length - 1] + 1n;
-      if (!p.recheck || to >= p.recheck.to) p.recheck = { to, asOf };
+    // A few batches at a time: a fixing of 40,000 is 80 calls, too many one by
+    // one for a run. They are recorded in order, up to the first that failed,
+    // so that the mark below never passes a position that was not read.
+    let reread = 0;
+    for (const group of batches(batches(due, RECHECK_BATCH), RECHECK_PARALLEL)) {
+      stage = `read ${reread} of ${due.length} positions past expiry again`;
+      if (Date.now() >= deadline) throw new OutOfTime();
+      const answers = await Promise.allSettled(group.map((ids) => read(() => positionsAt(client as PublicClient, cfg.core, ids, block.number!))));
+      for (const [k, got] of answers.entries()) {
+        if (got.status === "rejected") throw got.reason;
+        const ids = group[k];
+        got.value.forEach((pos, j) => {
+          if (Number(pos.state) !== OPEN) p.open.delete(ids[j]);
+        });
+        // Every position past expiry below the last one read has now been read in this pass.
+        const to = ids[ids.length - 1] + 1n;
+        if (!p.recheck || to >= p.recheck.to) p.recheck = { to, asOf };
+        reread += ids.length;
+        stage = `read ${reread} of ${due.length} positions past expiry again`;
+      }
     }
 
     let scanned = 0;
@@ -1302,76 +1520,133 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
   }
 }
 
+/** What a settlement report starts from, and where it leaves what it read. */
+export interface ReportHold {
+  /** Ids known to belong to the fixing and to be settled. May be incomplete, or empty: the logs tell the rest. */
+  known: number[];
+  /** How many of it are still Open (only --report asks before all are settled). */
+  open?: number;
+  /** A block at which the positions were seen settled: a node behind it cannot have every log. */
+  seenAt?: bigint;
+  /** Where an earlier run stopped; set again when this one ends, finished or not. */
+  progress?: ReportProgress;
+  /** Set when this run got further than the one before. */
+  moved?: boolean;
+}
+
 /**
- * Who settled the positions of one expiry, from `minId` on. Each settled
- * position's OptionSettled log is found from the expiry's block on, and the
- * sender of its transaction says who settled it (as web/scripts/expiry-report.mjs
- * reads it): the keeper, the position's writer, or another wallet; a log that
- * says viaFallback was settled at the owner's fallback price.
+ * Who settled the positions of one expiry. A position settles after its
+ * expiry and emits one OptionSettled log, so the logs from the expiry's block
+ * on are all there is to read: a log of an id that is not known to belong to
+ * the fixing has its expiry read. The sender of a log's transaction says who
+ * settled it (as web/scripts/expiry-report.mjs reads it): the keeper, the
+ * position's writer, or another wallet; a log that says viaFallback was
+ * settled at the owner's fallback price.
+ *
+ * What is counted is kept in hold.progress as it goes, whole blocks at a time,
+ * so that a fixing too large for one run is read over several.
  */
-export async function settlementReport(cfg: Config, expiry: number, minId: bigint, budgetMs = 60_000): Promise<SettlementReport> {
+export async function settlementReport(cfg: Config, expiry: number, hold: ReportHold, budgetMs = 60_000): Promise<SettlementReport> {
   const deadline = Date.now() + budgetMs;
   const client = createPublicClient({ transport: http(cfg.rpcUrl, { timeout: 10_000, retryCount: 0 }) });
-  const read = <T>(fn: () => Promise<T>) => {
+  const read = <T>(fn: () => Promise<T>, retryable?: (err: unknown) => boolean) => {
     if (Date.now() >= deadline) throw new OutOfTime();
-    return withRetry(fn, { deadline });
+    return withRetry(fn, { deadline, retryable });
   };
   const head = await read(() => client.getBlock({ blockTag: "latest" }));
-  const at = { address: cfg.core, abi: earnAbi, blockNumber: head.number! } as const;
-  const next = await read(() => client.readContract({ ...at, functionName: "nextPositionId" }));
-  const mine: { id: bigint; writer: string; state: number }[] = [];
-  for (let id = minId < 1n ? 1n : minId; id < next; id += PAGE) {
-    const page = await read(() => client.readContract({ ...at, functionName: "getPositions", args: [id, PAGE] }));
-    page.forEach((p, i) => {
-      if (Number(p.expiry) === expiry) mine.push({ id: id + BigInt(i), writer: p.writer.toLowerCase(), state: Number(p.state) });
-    });
-  }
-  const settled = new Map(mine.filter((p) => p.state !== OPEN).map((p) => [p.id, p]));
   // A block is at least a second, so the expiry's block is no earlier than this.
   const since = BigInt(Math.max(0, Number(head.timestamp) - expiry + 120));
-  const found = new Map<bigint, { tx: Hex; block: bigint; viaFallback: boolean }>();
-  const topic0 = encodeEventTopics({ abi: settledEvent, eventName: "OptionSettled" })[0];
-  for (let from = head.number! > since ? head.number! - since : 0n; from <= head.number! && found.size < settled.size; from += LOG_CHUNK) {
-    const to = from + LOG_CHUNK - 1n < head.number! ? from + LOG_CHUNK - 1n : head.number!;
-    const logs = await read(() => client.getLogs({ address: cfg.core, event: settledEvent[0], fromBlock: from, toBlock: to }));
-    for (const log of logs) {
-      if (log.topics[0] !== topic0) continue;
-      const ev = decodeEventLog({ abi: settledEvent, data: log.data, topics: log.topics });
-      const id = ev.args.id;
-      if (settled.has(id) && !found.has(id)) found.set(id, { tx: log.transactionHash!, block: log.blockNumber!, viaFallback: ev.args.viaFallback });
-    }
-  }
-  const senders = new Map<Hex, string>();
-  for (const tx of new Set([...found.values()].map((l) => l.tx))) {
-    const t = await read(() => client.getTransaction({ hash: tx }));
-    senders.set(tx, t.from.toLowerCase());
-  }
+  const p: ReportProgress = hold.progress
+    ? { ...hold.progress }
+    : {
+        from: String(head.number! > since ? head.number! - since : 0n),
+        to: String(head.number!),
+        keeper: 0,
+        writer: 0,
+        other: 0,
+        fallback: 0,
+        last: null,
+        example: null,
+        missing: [],
+      };
+  const start = p.from;
+  const to = BigInt(p.to);
+  const need = hold.seenAt != null && hold.seenAt > to && !hold.progress ? hold.seenAt : to;
+  if (head.number! < need) throw new NodeBehind(`its newest block is ${head.number}, and ${need} was read before`);
+  const missing = new Set(hold.progress ? hold.progress.missing : hold.known);
   const keepers = new Set(cfg.keepers.map((k) => k.toLowerCase()));
-  const r: SettlementReport = { total: mine.length, open: mine.length - settled.size, keeper: 0, writer: 0, other: 0, fallback: 0, unknown: 0, exampleTx: null, lastAt: null };
-  const perTx = new Map<Hex, { n: number; keeper: boolean }>();
-  for (const p of settled.values()) {
-    const log = found.get(p.id);
-    if (!log) {
-      r.unknown++;
-      continue;
+
+  /** Counts the logs of whole blocks: which are this fixing's, and who sent them. */
+  const count = async (logs: { id: number; writer: string; viaFallback: boolean; tx: Hex; block: bigint }[]) => {
+    const others = logs.filter((l) => !missing.has(l.id)).map((l) => BigInt(l.id));
+    const answers = await inParallel(batches(others, RECHECK_BATCH), RECHECK_PARALLEL, (ids) => read(() => positionsAt(client as PublicClient, cfg.core, ids, head.number!)));
+    const found = new Set(others.filter((_, i) => Number(answers[Math.floor(i / RECHECK_BATCH)][i % RECHECK_BATCH].expiry) === expiry).map(Number));
+    const mine = logs.filter((l) => missing.has(l.id) || found.has(l.id));
+    const txs = [...new Set(mine.map((l) => l.tx))];
+    const sent = await inParallel(txs, TX_PARALLEL, (hash) => read(() => client.getTransaction({ hash })));
+    const from = new Map(txs.map((tx, i) => [tx, sent[i].from.toLowerCase()]));
+    // Nothing below can fail: a group is counted whole or not at all.
+    const perTx = new Map<Hex, number>();
+    for (const l of mine) {
+      const sender = from.get(l.tx)!;
+      if (l.viaFallback) p.fallback++;
+      else if (keepers.has(sender)) p.keeper++;
+      else if (sender === l.writer) p.writer++;
+      else p.other++;
+      missing.delete(l.id);
+      perTx.set(l.tx, (perTx.get(l.tx) ?? 0) + 1);
+      p.last = String(l.block);
     }
-    const from = senders.get(log.tx)!;
-    if (log.viaFallback) r.fallback++;
-    else if (keepers.has(from)) r.keeper++;
-    else if (from === p.writer) r.writer++;
-    else r.other++;
-    const t = perTx.get(log.tx) ?? { n: 0, keeper: keepers.has(from) };
-    t.n++;
-    perTx.set(log.tx, t);
+    for (const [tx, n] of perTx) {
+      const keeper = keepers.has(from.get(tx)!);
+      if (!p.example || Number(keeper) - Number(p.example.keeper) > 0 || (keeper === p.example.keeper && n > p.example.n)) p.example = { tx, n, keeper };
+    }
+  };
+
+  try {
+    let range = LOG_START;
+    while (BigInt(p.from) <= to) {
+      const from = BigInt(p.from);
+      const end = from + range - 1n < to ? from + range - 1n : to;
+      let raw;
+      try {
+        raw = await read(
+          () => client.getLogs({ address: cfg.core, event: settledEvent[0], fromBlock: from, toBlock: end }),
+          (err) => isRetryableRead(err) && (end === from || !mayBeTooMuch(err)),
+        );
+      } catch (err) {
+        if (err instanceof OutOfTime || end === from || !mayBeTooMuch(err)) throw err;
+        range = (end - from + 1n) / 2n;
+        continue;
+      }
+      const seen = new Set<number>();
+      const logs = raw
+        .map((l) => {
+          const a = decodeEventLog({ abi: settledEvent, data: l.data, topics: l.topics }).args;
+          return { id: Number(a.id), writer: a.writer.toLowerCase(), viaFallback: a.viaFallback, tx: l.transactionHash!, block: l.blockNumber! };
+        })
+        .filter((l) => !seen.has(l.id) && seen.add(l.id))
+        .sort((x, y) => Number(x.block - y.block));
+      for (let i = 0; i < logs.length; ) {
+        let j = i;
+        const txs = new Set<Hex>();
+        while (j < logs.length && (txs.size < REPORT_TXS || logs[j].block === logs[j - 1].block)) txs.add(logs[j++].tx);
+        await count(logs.slice(i, j));
+        p.from = String(logs[j - 1].block + 1n);
+        i = j;
+      }
+      p.from = String(end + 1n);
+      if (raw.length < LOG_FEW) range = range * 2n < LOG_CHUNK ? range * 2n : LOG_CHUNK;
+    }
+    const lastAt = p.last != null ? Number((await read(() => client.getBlock({ blockNumber: BigInt(p.last!) }))).timestamp) : null;
+    const open = hold.open ?? 0;
+    const { keeper, writer, other, fallback } = p;
+    return { total: keeper + writer + other + fallback + missing.size + open, open, keeper, writer, other, fallback, unknown: missing.size, exampleTx: p.example?.tx ?? null, lastAt };
+  } finally {
+    p.missing = [...missing];
+    hold.progress = p;
+    hold.moved = p.from !== start;
   }
-  // The example: the keeper's transaction that settled the most, else any that did.
-  const ranked = [...perTx.entries()].sort(([, a], [, b]) => Number(b.keeper) - Number(a.keeper) || b.n - a.n);
-  r.exampleTx = ranked[0]?.[0] ?? null;
-  if (found.size) {
-    const last = [...found.values()].reduce((m, l) => (l.block > m ? l.block : m), 0n);
-    r.lastAt = Number((await read(() => client.getBlock({ blockNumber: last }))).timestamp);
-  }
-  return r;
 }
 
 /** /api/health's JSON, which it also sends with a 503; a short reason when it cannot be had. */
@@ -1531,13 +1806,24 @@ export async function main(argv: string[], env: Record<string, string | undefine
     return 2;
   }
 
-  // One expiry's report on demand: built from the chain alone, no state.
+  // One expiry's report on demand. The state is only read: what the checks know
+  // of the positions saves reading all of them; without it every one is read.
   if (flags.has("--report")) {
     const expiry = parseExpiry(reportArg)!;
     const now = Math.floor(Date.now() / 1000);
-    const e: Extract<AlertEvent, { kind: "report" }> = { kind: "report", expiry, age: now - expiry, minId: "1", firstCount: null };
+    const e: Extract<AlertEvent, { kind: "report" }> = { kind: "report", expiry, age: now - expiry, firstCount: null };
+    out("reading the positions and their settlements; a large fixing takes several minutes");
+    const { state } = readState(cfg.stateFile, cfg.core);
+    const base = state.core === cfg.core.toLowerCase() ? state : emptyState(cfg.core);
+    const known = fixingIds(base, String(expiry));
+    const obs = await observe(cfg, base, now, REPORT_READ_MS);
+    if (!obs.ok) {
+      fail(`report NOT built: ${obs.error}`);
+      return 1;
+    }
     try {
-      e.report = await settlementReport(cfg, expiry, 1n, RUN_READ_MS);
+      const open = new Set([...(obs.progress?.open ?? [])].filter(([, at]) => at === expiry).map(([id]) => Number(id)));
+      e.report = await settlementReport(cfg, expiry, { known: known.filter((id) => !open.has(id)), open: open.size, seenAt: obs.block }, REPORT_READ_MS);
     } catch (err) {
       fail(`report NOT built: ${why(err)}`);
       return 1;
@@ -1608,8 +1894,8 @@ export async function main(argv: string[], env: Record<string, string | undefine
     let health: { json: any } | { error: string } | null = null;
     if (cfg.capacity && cfg.healthUrl) {
       health = await fetchHealth(cfg.healthUrl);
-      const view = capacityFromHealth(health);
       const prevCap = prev.core === cfg.core.toLowerCase() ? prev.capacity : null;
+      const view = capacityView(health, prevCap != null || (prev.core === cfg.core.toLowerCase() && !!prev.capacitySamples?.length));
       const cap = decideCapacity(prevCap, view, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec });
       events = [...events, ...cap.events];
       next.capacity = cap.next;
@@ -1638,24 +1924,34 @@ export async function main(argv: string[], env: Record<string, string | undefine
       out(`capacity: ${said}`);
     }
 
-    // A fixing that is all settled: who settled it, read now. When that read
-    // fails, the report waits for the next run (its watch and late alert are
-    // kept); after REPORT_TRIES runs it goes out saying the details could not
-    // be read. --dry-run only shows what it would send.
+    // A fixing that is all settled: who settled it, read now. A read that fails
+    // or runs out of time leaves the rest of the report to the next run (its
+    // watch and late alert are kept, with what was counted); after REPORT_TRIES
+    // runs in a row that got no further it goes out saying the details could
+    // not be read. --dry-run only shows what it would send.
     const base = prev.core === cfg.core.toLowerCase() ? prev : emptyState(cfg.core);
     const postponed = new Set<AlertEvent>();
     for (const e of events) {
       if (e.kind !== "report") continue;
       const key = String(e.expiry);
+      const w = base.watch?.[key];
+      const hold: ReportHold = { known: w?.progress ? [] : fixingIds(base, key), progress: w?.progress, ...(obs.ok ? { seenAt: obs.block } : {}) };
       try {
-        e.report = await settlementReport(cfg, e.expiry, BigInt(e.minId), Math.max(0, runEnds - Date.now()));
+        e.report = await settlementReport(cfg, e.expiry, hold, Math.max(0, runEnds - Date.now()));
       } catch (err) {
-        const tries = (base.watch?.[key]?.reportTries ?? 0) + 1;
+        const tries = hold.moved ? 0 : (w?.reportTries ?? 0) + 1;
         if (!dryRun && tries < REPORT_TRIES) {
           postponed.add(e);
-          next.watch[key] = { minId: e.minId, open: 0, reportTries: tries };
+          next.watch[key] = {
+            minId: w?.minId ?? "1",
+            open: 0,
+            doneAt: w?.doneAt ?? now,
+            ...(hold.progress ? { progress: hold.progress } : hold.known.length ? { ids: hold.known } : {}),
+            ...(tries ? { reportTries: tries } : {}),
+          };
           if (base.expiries[key]) next.expiries[key] = base.expiries[key];
-          fail(`the ${fmtExpiry(e.expiry)} report waits for the next run (${tries} of ${REPORT_TRIES}): ${why(err)}`);
+          const p = hold.progress;
+          fail(`the ${fmtExpiry(e.expiry)} report ${tries ? `waits for the next run (${tries} of ${REPORT_TRIES})` : `goes on with the next run (read below block ${p!.from}, up to ${p!.to})`}: ${why(err)}`);
         } else {
           e.report = { error: why(err) };
           fail(`the ${fmtExpiry(e.expiry)} report could not read who settled it: ${why(err)}`);

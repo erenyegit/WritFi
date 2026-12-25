@@ -40,13 +40,19 @@ if ((await pub.getChainId()) !== CHAIN_ID) throw new Error(`RPC is not chain ${C
 
 async function index(): Promise<{ value: number; source: string }> {
   const fromArg = opt("index");
-  if (fromArg) return { value: Number(fromArg), source: "--index" };
+  if (fromArg !== undefined) {
+    const value = Number(fromArg);
+    if (!(value > 0 && Number.isFinite(value))) throw new Error(`--index ${fromArg}: a price above 0 is needed`);
+    return { value, source: "--index" };
+  }
   if (process.env.PYTH_API_KEY) {
     const url = `${process.env.HERMES_URL || "https://pyth.dourolabs.app/hermes"}/v2/updates/price/latest?ids[]=e62df6c8b4a85fe1a67db44dc12de5db330f7ac66b72dc658afedf0f4a415b43&parsed=true`;
     const r = await fetch(url, { headers: { Authorization: `Bearer ${process.env.PYTH_API_KEY}` } });
     if (!r.ok) throw new Error(`Pyth ${r.status}`);
     const p = ((await r.json()) as any).parsed[0].price;
-    return { value: Number(p.price) * 10 ** Number(p.expo), source: "pyth" };
+    const value = Number(p.price) * 10 ** Number(p.expo);
+    if (!(value > 0 && Number.isFinite(value))) throw new Error("Pyth gave no usable price");
+    return { value, source: "pyth" };
   }
   throw new Error("no index: pass --index or set PYTH_API_KEY");
 }
@@ -54,7 +60,17 @@ async function index(): Promise<{ value: number; source: string }> {
 const idx = await index();
 const now = Number((await pub.getBlock({ blockTag: "latest" })).timestamp);
 const atm = Math.round(idx.value / 1000) * 1000;
-const offsets = (opt("offsets") ?? "-2000,-1000,0,1000,2000").split(",").map(Number);
+// Each strike once, whatever the list repeats: two series with one name cannot be told apart in the terminal.
+const offsets = [
+  ...new Set(
+    (opt("offsets") ?? "-2000,-1000,0,1000,2000").split(",").map((raw) => {
+      const off = raw.trim() === "" ? NaN : Number(raw);
+      if (!Number.isInteger(off)) throw new Error(`--offsets: "${raw}" is not a whole number`);
+      if (atm + off <= 0) throw new Error(`--offsets: ${off} from ${atm} is not a strike above 0`);
+      return off;
+    }),
+  ),
+];
 const expiries: { t: number; kind: string }[] = [];
 if (flag("weekly")) {
   const d = new Date(now * 1000);
@@ -74,7 +90,12 @@ if (weeklyOn) {
   if (!expiries.some((e) => e.t === t)) expiries.push({ t, kind: "weekly" });
 }
 const shortMin = opt("short");
-if (shortMin) expiries.push({ t: Math.ceil((now + Number(shortMin) * 60) / 60) * 60, kind: "short_demo" });
+if (shortMin !== undefined) {
+  const minutes = Number(shortMin);
+  if (!(minutes > 0 && Number.isFinite(minutes))) throw new Error(`--short ${shortMin}: minutes above 0 are needed`);
+  const t = Math.ceil((now + minutes * 60) / 60) * 60;
+  if (!expiries.some((e) => e.t === t)) expiries.push({ t, kind: "short_demo" });
+}
 if (expiries.length === 0) throw new Error("nothing to list: pass --weekly, --weekly-on <date> and/or --short <minutes>");
 
 const plan: { expiry: number; strike: number; isCall: boolean; name: string; kind: string; skipped?: string }[] = [];
