@@ -19,6 +19,9 @@
 :where(.earn-ui) summary:focus-visible,
 .earn-amount-box:focus-within,
 .earn-end-field:focus-within { outline: 3px solid var(--stroke); outline-offset: 3px; }
+/* The box around it shows the focus. */
+.earn-amount:focus-visible,
+.earn-at-price:focus-visible { outline: 0; }
 :where(.earn-ui) button:active:not(:disabled) { transform: translateY(1px); }
 :where(.earn-ui) b,
 :where(.earn-ui) strong { font-weight: 650; }
