@@ -41,6 +41,13 @@ const geo = localFont({
   variable: "--font-geo",
 });
 
+// The Earn page's text and figures: Manrope, with Outfit left for the name in its header.
+const manrope = localFont({
+  src: "./fonts/manrope-latin.woff2",
+  weight: "200 800",
+  variable: "--font-manrope",
+});
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.writ.fi"),
   title: {
@@ -62,7 +69,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-theme="day"
-      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable}`}
+      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable} ${manrope.variable}`}
       suppressHydrationWarning
     >
       <head>

@@ -68,7 +68,7 @@ export function Header({ homeHref, soon = false }: { homeHref: string; soon?: bo
 
         <div className="flex items-center justify-end gap-2">
           <ThemeToggle />
-          {!soon && <TestFunds className="hidden sm:inline-flex" />}
+          {!soon && <TestFunds className="btn-quiet btn-sm hidden sm:inline-flex" />}
           {/* Pre-launch, connecting is only for early access sign-in, which works on any chain. */}
           <WalletButton
             listenForRequests

@@ -63,11 +63,14 @@ export function revertName(err: unknown): string | undefined {
   return revert instanceof ContractFunctionRevertedError ? revert.data?.errorName : undefined;
 }
 
+/** What errorMessage says when the person refused in the wallet. */
+export const DECLINED = "You declined the request in your wallet.";
+
 /** A short, human reason for anything a wallet, RPC or contract throws. */
 export function errorMessage(err: unknown): string {
   if (err instanceof BaseError) {
     if (err.walk((e) => e instanceof UserRejectedRequestError)) {
-      return "You declined the request in your wallet.";
+      return DECLINED;
     }
     const revert = err.walk((e) => e instanceof ContractFunctionRevertedError);
     if (revert instanceof ContractFunctionRevertedError) {

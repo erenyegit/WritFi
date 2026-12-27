@@ -7,9 +7,11 @@ import { getTestMode, type Market, type TestMode } from "@/lib/api";
 import { SETTLE_AFTER_SEC } from "@/lib/expiry";
 import { fmtTimeKst, fmtTimeUtc, fmtUsd0 } from "@/lib/format";
 import { strikePassed, testStrike, type Place } from "@/lib/testOffer";
+import { useAmount } from "@/lib/useAmount";
+import { useTicket, type Side } from "@/lib/useTicket";
 
-import type { Side } from "./RateBoard";
-import { Ticket } from "./Ticket";
+import { InfoDialog, type InfoTopic } from "./earn/InfoDialog";
+import { Receipt } from "./earn/Receipt";
 
 /**
  * Short positions for a wallet the server lets open them: everyone once the
@@ -88,65 +90,83 @@ export function TestPosition({ market, now }: { market: Market; now: number }) {
       : "Set 1% in the money: BTC should stay above it, and you sell your BTC at the strike.";
 
   return (
-    <section
-      id="test-positions"
-      className="mt-14 grid scroll-mt-24 gap-8 border-t border-paper-line pt-10 lg:grid-cols-[minmax(0,1fr)_380px] lg:gap-10"
-    >
-      <div className="max-w-xl">
-        <div className="eyebrow">{mode.tier === "cohort" ? "Your first position" : "Test positions"}</div>
-        <h2 className="mt-3 text-[22px] font-medium leading-snug text-ink">
-          A short position fixing at {fmtTimeUtc(mode.expiry)}
-        </h2>
-        <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
-          On GIWA Sepolia, with test tokens that have no value: up to {mode.maxQtyBtc} BTC, fixing at{" "}
-          {fmtTimeUtc(mode.expiry)} ({fmtTimeKst(mode.expiry)}), {minutes} minute{minutes === 1 ? "" : "s"} from now.
-          The premium is paid the moment you sign. From {fmtTimeUtc(mode.expiry + SETTLE_AFTER_SEC)}, a minute after the
-          fixing, you can settle it in Portfolio on Pyth&apos;s price; if you don&apos;t, the keeper settles it for you.
-        </p>
+    <section id="test-positions" className="earn-wrap">
+      <div className="earn-test">
+        <div className="max-w-xl">
+          <div className="eyebrow">{mode.tier === "cohort" ? "Your first position" : "Test positions"}</div>
+          <h2 className="mt-3 text-[22px] font-medium leading-snug text-ink">
+            A short position fixing at {fmtTimeUtc(mode.expiry)}
+          </h2>
+          <p className="mt-3 text-[14.5px] leading-relaxed text-ink-500">
+            On GIWA Sepolia, with test tokens that have no value: up to {mode.maxQtyBtc} BTC, fixing at{" "}
+            {fmtTimeUtc(mode.expiry)} ({fmtTimeKst(mode.expiry)}), {minutes} minute{minutes === 1 ? "" : "s"} from now.
+            The premium is paid the moment you sign. From {fmtTimeUtc(mode.expiry + SETTLE_AFTER_SEC)}, a minute after the
+            fixing, you can settle it in Portfolio on Pyth&apos;s price; if you don&apos;t, the keeper settles it for you.
+          </p>
 
-        <div className="mt-6 flex flex-wrap gap-1.5">
-          {(["put", "call"] as const).map((s) => (
-            <button key={s} className="chip" data-active={side === s} aria-pressed={side === s} onClick={() => setSide(s)}>
-              {s === "put" ? "Put · lock USDC" : "Call · lock BTC"}
-            </button>
-          ))}
-        </div>
-        {mode.inTheMoney && (
-          <div className="mt-2 flex flex-wrap gap-1.5">
-            {(["out", "in"] as const).map((p) => (
-              <button key={p} className="chip" data-active={place === p} aria-pressed={place === p} onClick={() => setPlace(p)}>
-                {p === "out" ? "Just out of the money" : "1% in the money"}
+          <div className="mt-6 flex flex-wrap gap-1.5">
+            {(["put", "call"] as const).map((s) => (
+              <button key={s} className="chip" data-active={side === s} aria-pressed={side === s} onClick={() => setSide(s)}>
+                {s === "put" ? "Put · lock USDC" : "Call · lock BTC"}
               </button>
             ))}
           </div>
-        )}
-        <p className="mt-3 text-[13.5px] leading-relaxed text-ink-500">
-          Strike {fmtUsd0(strike)}, spot was {fmtUsd0(spotAtOffer)} when this offer opened. {outcome}
-        </p>
-        {(stale || passed) && (
-          <div className="mt-5 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[13.5px] text-ink-700">
-            <p>
-              {stale
-                ? "This fixing is too close now to open a new position on it."
-                : `BTC has reached ${fmtUsd0(strike)}, so the desk no longer quotes this strike.`}
-            </p>
-            <button className="btn-quiet btn-sm mt-3" onClick={() => ask()} disabled={asking}>
-              {asking ? "Asking…" : stale ? "Get a new fixing time" : "Get a new strike"}
-            </button>
-          </div>
-        )}
+          {mode.inTheMoney && (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {(["out", "in"] as const).map((p) => (
+                <button key={p} className="chip" data-active={place === p} aria-pressed={place === p} onClick={() => setPlace(p)}>
+                  {p === "out" ? "Just out of the money" : "1% in the money"}
+                </button>
+              ))}
+            </div>
+          )}
+          <p className="mt-3 text-[13.5px] leading-relaxed text-ink-500">
+            Strike {fmtUsd0(strike)}, spot was {fmtUsd0(spotAtOffer)} when this offer opened. {outcome}
+          </p>
+          {(stale || passed) && (
+            <div className="mt-5 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[13.5px] text-ink-700">
+              <p>
+                {stale
+                  ? "This fixing is too close now to open a new position on it."
+                  : `BTC has reached ${fmtUsd0(strike)}, so the desk no longer quotes this strike.`}
+              </p>
+              <button className="btn-quiet btn-sm mt-3" onClick={() => ask()} disabled={asking}>
+                {asking ? "Asking…" : stale ? "Get a new fixing time" : "Get a new strike"}
+              </button>
+            </div>
+          )}
+        </div>
+        {/* No key: the ticket starts over by itself on a new side, strike or fixing, and one that
+            is waiting for its transaction must live to show what came of it. */}
+        <TestTicket market={market} side={side} expiry={mode.expiry} strike={strike} now={now} maxSize={mode.maxQtyBtc} />
       </div>
-      {/* No key: the ticket starts over by itself on a new side, strike or fixing, and one that
-          is waiting for its transaction must live to show what came of it. */}
-      <Ticket
-        market={market}
-        side={side}
-        expiry={mode.expiry}
-        strike={strike}
-        now={now}
-        initialSize={String(mode.maxQtyBtc)}
-        maxSize={mode.maxQtyBtc}
-      />
     </section>
+  );
+}
+
+function TestTicket({
+  market,
+  side,
+  expiry,
+  strike,
+  now,
+  maxSize,
+}: {
+  market: Market;
+  side: Side;
+  expiry: number;
+  strike: number;
+  now: number;
+  maxSize: number;
+}) {
+  const amount = useAmount(side, strike, String(maxSize));
+  const ticket = useTicket({ market, side, expiry, strike, now, size: amount.size, maxSize });
+  const [topic, setTopic] = useState<InfoTopic | null>(null);
+  const spot = market.spot.usd;
+  return (
+    <div className="earn-test-ticket">
+      <Receipt ticket={ticket} amount={amount} spot={spot} maxSize={maxSize} onInfo={setTopic} />
+      {topic && <InfoDialog topic={topic} onTopic={setTopic} market={market} ticket={ticket} spot={spot} />}
+    </div>
   );
 }

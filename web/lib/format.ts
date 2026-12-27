@@ -21,6 +21,9 @@ export const fmtUsd0 = (v: number) => fmtUsd(v, 0);
 export const fmtUsdcAmount = (v: bigint) =>
   (Number(v) / 1e6).toLocaleString(LOCALE, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
+/** Decimals a small amount of USDC (1e6, positive) needs to be more than "0.00". */
+const usdcDigits = (v: bigint) => (v >= 100_000n ? 2 : v >= 100n ? 4 : 6);
+
 /** USDC (1e6) cut, not rounded, to `max` decimals: an amount to be paid never reads higher than it is. */
 const cutUsdc = (v: bigint, min: number, max: number) => {
   const step = 10n ** BigInt(6 - max);
@@ -32,7 +35,20 @@ const cutUsdc = (v: bigint, min: number, max: number) => {
  * short test position's premium (0.0054) does not read as "0.00", and six for
  * the few that four would still show as nothing.
  */
-export const fmtPremium = (v: bigint) => cutUsdc(v, 2, v >= 100_000n ? 2 : v >= 100n ? 4 : 6);
+export const fmtPremium = (v: bigint) => cutUsdc(v, 2, usdcDigits(v));
+
+/** A loss in USDC (1e6, positive), rounded up: never shown smaller than it is. */
+export function fmtLoss(v: bigint) {
+  const digits = usdcDigits(v);
+  const step = 10n ** BigInt(6 - digits);
+  return cutUsdc(((v + step - 1n) / step) * step, 2, digits);
+}
+
+/** Better or worse, USDC (1e6): "+5.09", "−19.91", "0.00". */
+export const fmtVersus = (v: bigint) => (v < 0n ? `−${fmtLoss(-v)}` : v > 0n ? `+${fmtPremium(v)}` : "0.00");
+
+/** All six decimals a premium settles with: "5.090312". */
+export const fmtUsdcExact = (v: bigint) => cutUsdc(v, 2, 6);
 
 /**
  * Two premiums (USDC 1e6) written so they can be told apart: as fmtPremium

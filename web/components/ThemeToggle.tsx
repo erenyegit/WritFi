@@ -4,8 +4,8 @@ import { useEffect, useState } from "react";
 
 type Theme = "night" | "day";
 
-/** Switches between the day and night themes and remembers the choice. */
-export function ThemeToggle() {
+/** The theme on screen and the switch between the two; the choice is remembered. */
+export function useTheme(): [Theme, () => void] {
   const [theme, setTheme] = useState<Theme>("day");
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme === "night" ? "night" : "day");
@@ -21,7 +21,11 @@ export function ThemeToggle() {
     }
     setTheme(next);
   };
+  return [theme, flip];
+}
 
+export function ThemeToggle() {
+  const [theme, flip] = useTheme();
   return (
     <button
       type="button"
