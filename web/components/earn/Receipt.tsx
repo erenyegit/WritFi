@@ -6,7 +6,7 @@ import { useEffect, useId, useState } from "react";
 import { GAS_FAUCET_URL } from "@/lib/addresses";
 import { connectError } from "@/lib/connectError";
 import { localShort, shortDay, weekDay } from "@/lib/earnDates";
-import { adversePrice, effectivePrice, lotsToSize, versusHolding } from "@/lib/earnScenario";
+import { adversePrice, budgetToSize, effectivePrice, lotsToSize, versusHolding } from "@/lib/earnScenario";
 import { earnAmounts } from "@/lib/earnSelection";
 import { fmtBtc8, fmtLoss, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsd0, fmtUsdcExact } from "@/lib/format";
 import { txLine } from "@/lib/hooks";
@@ -18,7 +18,7 @@ import { Engraving, Icon } from "./icons";
 import type { InfoTopic } from "./InfoDialog";
 import { TicketDialogs, WRITE } from "./TicketDialogs";
 
-const PRESETS = { BTC: ["0.001", "0.005", "0.01", "0.05"], USDC: ["100", "250", "500", "1000"] } as const;
+const PRESETS = { BTC: ["0.001", "0.005", "0.01", "0.03"], USDC: ["100", "250", "500", "1000"] } as const;
 
 /** What the button does next, and the line above it that says why. */
 interface Step {
@@ -38,7 +38,6 @@ export function Receipt({
   ticket,
   amount,
   spot,
-  maxSize = Infinity,
   marketError = null,
   onInfo,
   onExample,
@@ -48,7 +47,6 @@ export function Receipt({
   amount: AmountControl;
   /** The BTC price the example is set from. */
   spot: number;
-  maxSize?: number;
   marketError?: string | null;
   onInfo: (topic: InfoTopic) => void;
   /** Opens the example in the simulator, where there is one. */
@@ -95,7 +93,24 @@ export function Receipt({
     : "";
   const locks = tx.busy || !!unconfirmed;
   const typed = Number(amount.unit === "USDC" ? (amount.budget ?? 0n) : 0n) / 1e6;
-  const presets = PRESETS[amount.unit].filter((p) => amount.unit === "USDC" || Number(p) <= maxSize + 1e-12);
+  const { room, walletCap, capHeldFor } = ticket;
+  const presets = PRESETS[amount.unit].map((text) => {
+    const size = Number(amount.unit === "USDC" ? budgetToSize(BigInt(text) * 1_000_000n, strike) : text);
+    return { text, over: size > room.qty + 1e-12 };
+  });
+  /** Why some of them cannot be picked. The tightest limit is the one they are all over. */
+  const presetNote = ((): string | null => {
+    if (!presets.some((p) => p.over)) return null;
+    const fits = room.qty >= minQty ? lotsToSize(BigInt(Math.round(room.qty * 1e4))) : null;
+    const most = fits && (amount.unit === "USDC" ? `${fmtUsdcExact(earnAmounts(strike, fits)?.notional ?? 0n)} USDC` : `${fits} BTC`);
+    if (room.by === "ticket") return `This ticket takes up to ${most ?? "less than the smallest amount"}.`;
+    if (room.by === "maker") return most ? `Up to ${most} available at this price right now.` : "Nothing available at this price right now.";
+    const limit = fmtUsd0(walletCap?.capUsdc ?? 0);
+    if (capHeldFor !== null) {
+      return `Wallet limit ${limit}: ${most ? `up to ${most} fits now, more` : "room again"} once earlier quotes end (${capHeldFor}s).`;
+    }
+    return most ? `Wallet limit ${limit}: up to ${most} fits here.` : `This wallet has reached its ${limit} limit.`;
+  })();
 
   // ---------------------------------------------------------------- the next step
   const step = ((): Step => {
@@ -280,20 +295,27 @@ export function Receipt({
             <span className="earn-unit-btc">BTC</span>
           </div>
           <div className="earn-presets">
-            {presets.map((p) => (
+            {presets.map(({ text, over }) => (
               <button
-                key={p}
+                key={text}
                 type="button"
                 className="earn-preset"
-                disabled={locks}
-                aria-pressed={amount.unit === "USDC" ? typed === Number(p) : Number(amount.size) === Number(p)}
-                onClick={() => amount.setText(p)}
+                disabled={locks || over}
+                title={over && presetNote ? presetNote : undefined}
+                aria-describedby={over ? `${id}presets` : undefined}
+                aria-pressed={amount.unit === "USDC" ? typed === Number(text) : Number(amount.size) === Number(text)}
+                onClick={() => amount.setText(text)}
               >
                 {amount.unit === "USDC" ? "$" : ""}
-                {p}
+                {text}
               </button>
             ))}
           </div>
+          {presetNote && (
+            <p id={`${id}presets`} className="earn-preset-note">
+              {presetNote}
+            </p>
+          )}
           {amountError && (
             <div id={`${id}error`} className="earn-error" role="alert">
               {amountError}

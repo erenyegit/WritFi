@@ -214,7 +214,6 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
             ticket={ticket}
             amount={amount}
             spot={anchor}
-            maxSize={betaCap}
             marketError={error}
             onInfo={setTopic}
             onExample={showExample}

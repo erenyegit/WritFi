@@ -5,7 +5,9 @@ import {
   adversePrice,
   budgetText,
   budgetToSize,
+  chartX,
   effectivePrice,
+  leastPremium,
   lotsToSize,
   normalizeAmount,
   openingScenario,
@@ -133,4 +135,22 @@ test("a budget never locks more than itself, and the next lot would", () => {
     }
   }
   assert.equal(budgetToSize(1_000_000n, 48_000), "");
+});
+
+test("the least premium a review accepts is exactly 0.5% under it, and never a unit less", () => {
+  assert.equal(leastPremium(4_430_000n), 4_407_850n);
+  assert.equal(leastPremium(1_000_001n), 995_001n); // 995,000.995 rounds up
+  for (let premium = 1n; premium < 3_000_000n; premium = (premium * 7n) / 5n + 1n) {
+    const least = leastPremium(premium);
+    assert.ok(least <= premium);
+    assert.ok(least * 1000n >= premium * 995n, `${premium}: not more than 0.5% less`);
+    assert.ok((least - 1n) * 1000n < premium * 995n, `${premium}: one unit less is refused`);
+  }
+});
+
+test("a price's place on the chart: the ends at its margins, the middle in the middle", () => {
+  const range = { low: 35_000, high: 65_000 };
+  assert.equal(chartX(35_000, range, 416), 8);
+  assert.equal(chartX(65_000, range, 416), 408);
+  assert.equal(chartX(50_000, range, 416), 208);
 });

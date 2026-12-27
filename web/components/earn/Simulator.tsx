@@ -1,14 +1,16 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
-import { effectivePrice, parseScenario, tradesAt, versusHolding, type Terms } from "@/lib/earnScenario";
+import { chartX, effectivePrice, parseScenario, tradesAt, versusHolding, type Terms } from "@/lib/earnScenario";
 import { fmtBtc8, fmtPremium, fmtUsd0, fmtUsdcExact, fmtVersus } from "@/lib/format";
 
 import { Icon } from "./icons";
 
 const HEIGHT = 92;
 const TOP = 13;
+/** The least room between two labels under the chart, px. */
+const GAP = 8;
 
 /**
  * "What if BTC ends at": the position at any price at expiry, next to simply
@@ -51,17 +53,48 @@ export function Simulator({
   }, [price, inputRef]);
 
   const box = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(400);
-  useEffect(() => {
+  const [{ width, height }, setSize] = useState({ width: 400, height: 0 });
+  useLayoutEffect(() => {
     const el = box.current;
-    if (!el || typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(([entry]) => setWidth(Math.max(210, entry.contentRect.width)));
+    if (!el) return;
+    const measure = () => setSize({ width: Math.max(210, el.clientWidth), height: el.clientHeight });
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
 
+  /**
+   * The target's label sits under its line on the chart, kept inside the axis.
+   * An end label it would run into steps aside: the line says where it is, the
+   * end only names the scale.
+   */
+  const axis = useRef<HTMLDivElement>(null);
+  const drawn = !!terms && !invalid;
+  const [label, setLabel] = useState<{ left: number; low: boolean; high: boolean } | null>(null);
+  useLayoutEffect(() => {
+    const place = () => {
+      const [low, target, high] = Array.from(axis.current?.children ?? []) as HTMLElement[];
+      if (!target) return;
+      const half = target.offsetWidth / 2;
+      // The drawing is fitted to the height it is given, about its middle.
+      const scale = Math.min(1, (box.current?.querySelector("svg")?.getBoundingClientRect().height ?? HEIGHT) / HEIGHT);
+      const line = width / 2 + (chartX(strike, range, width) - width / 2) * scale;
+      const left = Math.min(width - 2 * half, Math.max(0, line - half));
+      setLabel({ left, low: left >= low.offsetWidth + GAP, high: left + 2 * half <= width - high.offsetWidth - GAP });
+    };
+    place();
+    // Its own font can arrive after the first drawing, and is wider than the fallback.
+    let live = true;
+    document.fonts?.ready.then(() => live && place());
+    return () => {
+      live = false;
+    };
+  }, [strike, range.low, range.high, width, height, drawn]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const token = isPut ? "USDC" : "BTC";
-  const shown = terms && !invalid ? terms : null;
+  const shown = drawn ? terms : null;
   const diff = shown ? versusHolding(shown, price) : null;
   const traded = shown ? tradesAt(shown, price) : false;
   const btc = shown ? `${fmtBtc8(shown.sats)} BTC` : "";
@@ -139,17 +172,18 @@ export function Simulator({
             aria-valuetext={`${fmtUsd0(price)} at expiry`}
             onChange={(e) => set(Number(e.target.value))}
           />
-          <div className="earn-axis">
-            <span>{short(range.low)}</span>
+          <div className="earn-axis" ref={axis}>
+            <span data-hidden={label?.low === false}>{short(range.low)}</span>
             <button
               type="button"
               className="earn-link"
+              style={{ left: label?.left }}
               title={`Simulate exactly ${fmtUsd0(strike)}`}
               onClick={() => set(strike)}
             >
               Target {fmtUsd0(strike)}
             </button>
-            <span>{short(range.high)}</span>
+            <span data-hidden={label?.high === false}>{short(range.high)}</span>
           </div>
         </div>
         <div className="earn-sim-answer">
@@ -188,7 +222,7 @@ function Plot({
 }) {
   const wash = useId();
   const { isPut, strike } = terms;
-  const x = (p: number) => 8 + ((p - low) * (width - 16)) / (high - low);
+  const x = (p: number) => chartX(p, { low, high }, width);
   // The far end of the losing side sits at the bottom of the picture.
   const depth = isPut ? strike - low : high - strike;
   const y = (p: number) => TOP + (Math.max(0, isPut ? strike - p : p - strike) / depth) * 64;

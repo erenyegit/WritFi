@@ -165,7 +165,7 @@ function TestTicket({
   const spot = market.spot.usd;
   return (
     <div className="earn-test-ticket">
-      <Receipt ticket={ticket} amount={amount} spot={spot} maxSize={maxSize} onInfo={setTopic} />
+      <Receipt ticket={ticket} amount={amount} spot={spot} onInfo={setTopic} />
       {topic && <InfoDialog topic={topic} onTopic={setTopic} market={market} ticket={ticket} spot={spot} />}
     </div>
   );

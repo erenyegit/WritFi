@@ -18,7 +18,7 @@ import {
   roomWithQuote,
   validEarnSize,
 } from "@/lib/earnSelection";
-import type { Terms } from "@/lib/earnScenario";
+import { leastPremium, type Terms } from "@/lib/earnScenario";
 import { fmtBtc, fmtUsd0 } from "@/lib/format";
 import { useTx, useWallet } from "@/lib/hooks";
 import { QUOTE_RETRY_MS, quoteRetryable } from "@/lib/quoteRetry";
@@ -27,8 +27,6 @@ import { aheadOf, localDeadline, needsFreshQuote, withLocalFreesAt } from "@/lib
 export type Side = "put" | "call";
 
 const LOT = 0.0001;
-/** A re-quote this much worse than what was on screen needs a second look. */
-export const DRIFT = 0.005;
 /** How a transaction that opens a position is named while it runs. */
 export const WRITE_LABEL = "Write option";
 /** Past its quote's deadline by this long, an unmined opening can only revert. */
@@ -217,6 +215,14 @@ export function useTicket({
   const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
   const availableRoom = floorLot(Math.min(makerRoom, maxSize, capQty));
   const suggestSize = !!market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty;
+  /**
+   * The most this ticket could take whatever the wallet holds, and which limit
+   * sets it: the maker and the desk, this wallet's own cap, or the ticket's.
+   */
+  const room = {
+    qty: availableRoom,
+    by: makerRoom <= Math.min(capQty, maxSize) ? ("maker" as const) : capQty <= maxSize ? ("wallet" as const) : ("ticket" as const),
+  };
   /**
    * Why this size cannot be quoted, and what kind of limit it is: "full" (the
    * maker has no room on this side), "wallet" (this wallet's own cap leaves no
@@ -475,7 +481,7 @@ export function useTicket({
       q = await fetchQuote();
       if (!q) return;
       const after = BigInt(q.quote.premium);
-      if (before !== null && Number(after) < Number(before) * (1 - DRIFT)) {
+      if (before !== null && after < leastPremium(before)) {
         setDrift({ from: before, to: after });
         return;
       }
@@ -582,6 +588,8 @@ export function useTicket({
     capHeldFor,
     minQty,
     maxQty,
+    room,
+    walletCap: cap,
     /** The most a smaller size could be right now, when that is what is in the way. */
     suggested: suggestSize ? availableRoom : null,
     collateral,
