@@ -2,10 +2,10 @@
 
 import type { Market } from "@/lib/api";
 import { localStamp, timeZoneName, utcStamp } from "@/lib/earnDates";
-import { effectivePrice } from "@/lib/earnScenario";
+import { effectivePrice, PREMIUM_TOLERANCE_BPS } from "@/lib/earnScenario";
 import { isGridExpiry } from "@/lib/expiry";
 import { fmtAge, fmtPct, fmtPremium, fmtUsd, fmtUsd0 } from "@/lib/format";
-import { DRIFT, type EarnTicket } from "@/lib/useTicket";
+import type { EarnTicket } from "@/lib/useTicket";
 
 import { Detail, EarnDialog, More, Note } from "./EarnDialog";
 import { coinsOf, riskLine } from "./words";
@@ -89,7 +89,7 @@ export function InfoDialog({
         <p>
           A maker&apos;s quote holds for {quote ? `about ${quote.until - quote.arrivedAt} seconds` : "a few seconds"}. The
           ticket renews it while you choose. Review holds the premium on screen until you sign or refresh. If a fresh
-          quote is needed as you sign and it pays over {fmtPct(DRIFT * 100)} less, nothing is sent until you have seen the
+          quote is needed as you sign and it pays over {fmtPct(PREMIUM_TOLERANCE_BPS / 100)} less, nothing is sent until you have seen the
           new premium.
         </p>
       )}

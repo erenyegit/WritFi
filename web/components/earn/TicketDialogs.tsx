@@ -4,14 +4,14 @@ import Link from "next/link";
 
 import { txUrl } from "@/lib/addresses";
 import { localStamp, utcStamp } from "@/lib/earnDates";
-import { effectivePrice, type Terms } from "@/lib/earnScenario";
+import { effectivePrice, leastPremium, PREMIUM_TOLERANCE_BPS, type Terms } from "@/lib/earnScenario";
 import { earnAmounts } from "@/lib/earnSelection";
 import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import { DECLINED } from "@/lib/errors";
 import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
 import { fmtPct, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsdcExact, fmtUsdcPair } from "@/lib/format";
 import { txLine } from "@/lib/hooks";
-import { DRIFT, WRITE_LABEL as WRITE, type Earned, type EarnTicket } from "@/lib/useTicket";
+import { WRITE_LABEL as WRITE, type Earned, type EarnTicket } from "@/lib/useTicket";
 
 import { Detail, EarnDialog, Note } from "./EarnDialog";
 import { Icon } from "./icons";
@@ -171,6 +171,8 @@ export function TicketDialogs({
     const spent = failed?.reason === "QuoteExpired" || failed?.reason === "NonceAlreadyUsed";
     const refresh = left === 0 || spent;
     const effective = effectivePrice(terms, 2);
+    // What signing agrees to: a fresh quote taken on the way may pay this little and no less.
+    const least = leastPremium(terms.premium);
     const { drift } = ticket;
     const [from, to] = drift ? fmtUsdcPair(drift.from, drift.to) : ["", ""];
     return (
@@ -196,10 +198,11 @@ export function TicketDialogs({
           </div>
           <div className={`earn-validity${left ? "" : " earn-neg"}`}>{left ? `${left}s left` : "Expired"}</div>
         </div>
+        <Detail label="Premium in this quote">{fmtUsdcExact(terms.premium)} USDC</Detail>
+        <Detail label={`Minimum you accept (${fmtPct(PREMIUM_TOLERANCE_BPS / 100)} less)`}>{fmtUsdcExact(least)} USDC</Detail>
         <Detail label="Commitment">{commitment(terms)}</Detail>
         <Detail label="You lock">{lockOf(terms)}</Detail>
         {budget && unused !== null && <Detail label="Unused budget">{fmtUsdcExact(unused)} USDC</Detail>}
-        <Detail label="Exact premium">{fmtUsdcExact(terms.premium)} USDC</Detail>
         <Detail label="Expiry">{utcStamp(expiry)}</Detail>
         <Detail label="Local time">{localStamp(expiry)}</Detail>
         <Detail label={`Effective ${isPut ? "buy" : "sale"} price`}>{effective === null ? "—" : fmtUsd(effective)}</Detail>
@@ -217,14 +220,14 @@ export function TicketDialogs({
             } else void ticket.sign();
           }}
         >
-          {ticket.quoting ? "Getting a fresh quote…" : refresh ? "Refresh quote" : `Sign & receive ${fmtPremium(terms.premium)} USDC`}
+          {ticket.quoting ? "Getting a fresh quote…" : refresh ? "Refresh quote" : `Sign for at least ${least < 1_000_000n ? fmtUsdcExact(least) : fmtPremium(least)} USDC`}
         </button>
         <button type="button" className="earn-secondary" onClick={back}>
           Edit position
         </button>
         <Note>
-          If a fresh quote is needed as you sign and it pays over {fmtPct(DRIFT * 100)} less, nothing is sent and you see
-          the new premium first. Your collateral stays locked until expiry; it cannot be closed early. It settles on
+          Signing can take a fresh quote. Your minimum is {fmtPct(PREMIUM_TOLERANCE_BPS / 100)} under the premium above: if
+          the fresh quote pays less than that, nothing is sent and you see the new premium first. Your collateral stays locked until expiry; it cannot be closed early. It settles on
           Pyth BTC/USD. Testnet contracts, unaudited.
         </Note>
       </EarnDialog>

@@ -50,6 +50,16 @@ export function effectivePrice(t: Terms, digits: 0 | 2): number | null {
   return Number(cut * step) / 1e6;
 }
 
+/** A premium that moves by up to this much, in basis points, while the writer signs is still the one they agreed to. */
+export const PREMIUM_TOLERANCE_BPS = 50;
+
+/**
+ * The least a writer who reviewed `premium` is signed up for, USDC 1e6: a fresh
+ * quote below it stops the signature and is shown first. Both the ticket's
+ * check and the figure in the review come from here.
+ */
+export const leastPremium = (premium: bigint) => ceilDiv(premium * BigInt(10_000 - PREMIUM_TOLERANCE_BPS), 10_000n);
+
 /* --------------------------------------------------------------- scenarios */
 
 /** Largest of 1, 2, 5 x 10^n at or below `v`. */
@@ -92,6 +102,10 @@ export function adversePrice(t: Terms, spot: number): number {
     ? Math.max(grid, Math.min(openingScenario(true, spot), Math.floor((effective - past) / grid) * grid))
     : Math.max(openingScenario(false, spot), Math.ceil((effective + past) / grid) * grid);
 }
+
+/** Where a price falls across a chart `width` pixels wide, its own margins included. */
+export const chartX = (price: number, range: { low: number; high: number }, width: number) =>
+  8 + ((price - range.low) * (width - 16)) / (range.high - range.low);
 
 /** A price typed by hand, with or without thousands separators; null when it is not one the simulator spans. */
 export function parseScenario(text: string, range: { low: number; high: number }): number | null {

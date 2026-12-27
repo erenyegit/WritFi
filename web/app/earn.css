@@ -118,6 +118,7 @@
 .earn-presets { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--sub); font-size: .8rem; min-height: 32px; }
 .earn-preset { border: 1px solid var(--line); border-radius: 7px; padding: 5px 5px; line-height: 1.25; min-height: 30px; flex: 1; white-space: nowrap; font-weight: 560; }
 .earn-preset[aria-pressed=true] { border-color: var(--stroke); background: var(--faint); color: var(--accent); }
+.earn-preset-note { color: var(--sub); font-size: .8rem; line-height: 1.45; margin-top: 7px; }
 .earn-error { color: var(--neg); font-size: .835rem; margin-top: 8px; }
 .earn-amount-box.earn-invalid { border-color: var(--neg); }
 .earn-terms { margin: 0 24px; padding: 20px 0 18px; display: grid; font-size: .92rem; color: var(--sub); padding-block: 15px; gap: 10px; }
@@ -145,8 +146,9 @@
 .earn-graph .earn-i { width: 100%; display: block; overflow: visible; stroke: none; height: 86px; }
 .earn-drag { position: absolute; opacity: 0; left: 0; top: 0; width: 100%; cursor: ew-resize; margin: 0; touch-action: pan-y; height: 86px; }
 .earn-drag:focus-visible { opacity: .14; outline: 2px solid var(--accent); }
-.earn-axis { display: flex; justify-content: space-between; align-items: center; color: var(--sub); font-size: .78rem; margin-top: 4px; }
-.earn-axis .earn-link { font-size: .8rem; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--stroke); min-height: 26px; }
+.earn-axis { position: relative; display: flex; justify-content: space-between; align-items: center; color: var(--sub); font-size: .78rem; margin-top: 4px; min-height: 26px; }
+.earn-axis span[data-hidden=true] { visibility: hidden; }
+.earn-axis .earn-link { font-size: .8rem; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--stroke); min-height: 26px; position: absolute; top: 0; white-space: nowrap; }
 .earn-sim-answer { border-left: 1px solid var(--line); padding-left: 22px; min-width: 0; }
 .earn-sim-answer small { font-size: .82rem; }
 .earn-sim-answer b { display: block; letter-spacing: -.04em; font-weight: 665; line-height: 1.3; margin: 4px 0; font-variant-numeric: tabular-nums; font-size: 1.22rem; }
@@ -394,6 +396,7 @@ body:has(.earn-modal[open]) { overflow: hidden; }
   .earn-spot .earn-i-s,
   .earn-side .earn-plotmark,
   .earn-presets,
+  .earn-preset-note,
   .earn-board,
   .earn-heading,
   .earn-timebar,
@@ -479,6 +482,7 @@ body:has(.earn-modal[open]) { overflow: hidden; }
   .earn-notice { font-size: .795rem; }
   .earn-expiry>.earn-row { gap: 5px; }
   .earn-expiry-time { font-size: .756rem; }
+  .earn-simulator .earn-axis,
   .earn-simulator .earn-axis button { min-height: 36px; }
   .earn-sim-answer p { font-size: .85rem; }
   .earn-simulator>.earn-row { gap: 4px; }
