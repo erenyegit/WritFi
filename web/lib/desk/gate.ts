@@ -27,6 +27,7 @@ import { NextResponse } from "next/server";
 import { coreAbi } from "../abi";
 import { sessionAddress } from "../early/session";
 import { AccessRefused, betaLimits, holdLimits, resolveTier, teamCallHeld, walletCapUsdc, type Tier } from "./access";
+import { marketFullText } from "../marketFull";
 import { AdmissionRefused, admit, release, StaleView, walletStanding } from "./admission";
 import { publicClient } from "./client";
 import { deskConfig, envNumber } from "./config";
@@ -212,7 +213,8 @@ export function quoteFailure(err: unknown, fallback: string) {
       : undefined;
     // `now`: this server's clock, which freesAt is counted by.
     const now = Math.floor(Date.now() / 1000);
-    return NextResponse.json({ error: err.message, code: err.reason, wallet, now }, { status: 409, headers: noStore });
+    const error = err.reason === "market_full" ? marketFullText(now) : err.message;
+    return NextResponse.json({ error, code: err.reason, wallet, now }, { status: 409, headers: noStore });
   }
   if (err instanceof LimitsUnavailable || err instanceof StaleView) {
     console.error("[gate] limits unavailable:", err.message);
@@ -222,7 +224,7 @@ export function quoteFailure(err: unknown, fallback: string) {
     );
   }
   if (err instanceof QuoteError) {
-    return NextResponse.json({ error: err.message }, { status: err.status, headers: noStore });
+    return NextResponse.json({ error: err.message, ...(err.code ? { code: err.code } : {}) }, { status: err.status, headers: noStore });
   }
   console.error("[quote]", err);
   return NextResponse.json({ error: fallback }, { status: 503, headers: noStore });

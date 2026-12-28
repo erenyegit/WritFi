@@ -95,7 +95,7 @@ process.env.EARN_WALLET_CAP_USDC = "2000";
 // Held quotes wait a quote lifetime after a start (gate.ts): this process "started" long ago.
 process.uptime = () => 3_600;
 const { NextRequest } = await import("next/server.js");
-const { quoteFor } = await import("../lib/desk/gate.ts");
+const { quoteFailure, quoteFor } = await import("../lib/desk/gate.ts");
 const { _resetHolds } = await import("../lib/desk/admission.ts");
 const { forgetView } = await import("../lib/desk/view.ts");
 const { assertListed, QuoteError } = await import("../lib/desk/quote.ts");
@@ -149,7 +149,19 @@ test("quotes that fit the open-interest cap one by one are not signed past it to
   // The book is kept for some seconds; let this one be read again.
   await new Promise((r) => setTimeout(r, 4_100));
   await quote(`9.9.${client}.1`, ask(W("7"), 99_000));
-  await assert.rejects(quote(`9.9.${client}.2`, ask(W("8"), 99_000)), /open-interest cap/);
+  await assert.rejects(quote(`9.9.${client}.2`, ask(W("8"), 99_000)), (e) => {
+    assert.equal(e.reason ?? e.code, "market_full");
+    return true;
+  });
+  // And with no room at all, what the writer reads.
+  openInterest = 1_000_000_000_000n;
+  await new Promise((r) => setTimeout(r, 4_100));
+  const refusal = await quote(`9.9.${client}.3`, ask(W("9"), 99_000)).then(() => null, (e) => e);
+  const answer = quoteFailure(refusal, "fallback");
+  assert.equal(answer.status, 409);
+  const body = await answer.json();
+  assert.equal(body.code, "market_full");
+  assert.match(body.error, /^Earn is full right now\. New positions are expected to reopen after the \d+ \w+ settlement\. Your open positions are not affected\.$/);
 });
 
 test("a Friday is quoted while the board lists it, and not once it has left", () => {

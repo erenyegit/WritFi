@@ -10,6 +10,7 @@ import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { fmtAge, fmtBtc, fmtUsd } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { useInviteRef } from "@/lib/early/client";
+import { marketFull, marketFullText } from "@/lib/marketFull";
 import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 type Selection = { expiry: number; strike: number };
@@ -91,6 +92,7 @@ export function EarnExperience() {
       <button aria-pressed={side === "call"} onClick={() => switchSide("call")}><span className="earn-direction-title">Sell BTC higher</span><span>Lock test BTC · covered call</span><b aria-hidden="true">{side === "call" ? "Selected" : "Select"}</b></button>
     </div>
     {selectionNote && <p className="earn-notice" role="status">{selectionNote}</p>}
+    {market && marketFull(market.limits) && <p className="earn-notice" role="status" data-testid="earn-full-notice">{marketFullText(now)} <Link className="link" href="/positions">See your positions</Link></p>}
     {beta?.state === "closed" && <p className="earn-notice">New beta positions are closed for now. Open positions still settle in <Link className="link" href="/positions">Portfolio</Link>.</p>}
     {beta?.state === "eligible" && beta.limits && <p className="earn-notice">Beta allowance: up to {fmtBtc(beta.limits.maxQtyBtc)} BTC per position, {beta.limits.maxOpen} open at a time. Your entered amount is preserved.</p>}
     {beta && (beta.service.pyth === "down" || beta.service.settlement === "late") && <p className="earn-notice">{beta.service.pyth === "down" ? "Pyth is unavailable; settlement will wait for verifiable prices. " : ""}{beta.service.settlement === "late" ? "Settlement is delayed; check Portfolio for your position." : ""}</p>}

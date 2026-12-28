@@ -499,7 +499,7 @@ test("held quotes count against the open-interest cap, and a landed one is count
   const oi = publicLimits({ maxTotalNotional: USDC(10_000) });
   const v = deep({ totalOpenNotional: USDC(7_000) });
   const first = go(call(W("a"), "A", 2_000, 1), v, oi);
-  assert.throws(() => go(call(W("b"), "B", 1_500, 1), v, oi), (e) => refused("capacity")(e) && /open-interest/.test(e.message));
+  assert.throws(() => go(call(W("b"), "B", 1_500, 1), v, oi), refused("market_full"));
   go(call(W("b"), "B", 1_000, 1), v, oi);
   release(first.id);
   go(call(W("c"), "C", 2_000, 1), v, oi);

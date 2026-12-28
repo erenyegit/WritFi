@@ -12,6 +12,7 @@ test("asks again by itself after failures that pass", () => {
   assert.equal(quoteRetryable(refusal(429)), true);
   assert.equal(quoteRetryable(refusal(503, "limits_unavailable")), true);
   assert.equal(quoteRetryable(refusal(409, "capacity")), true);
+  assert.equal(quoteRetryable(refusal(409, "market_full")), true);
 });
 
 test("does not repeat a refusal only the writer can change", () => {
