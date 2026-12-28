@@ -40,6 +40,8 @@ import {
   fixingIds,
   settlementReport,
   RECHECK_BATCH,
+  LOG_DUE,
+  ConfigError,
   RECHECK_PARALLEL,
   type ReportHold,
   decideCapacityLow,
@@ -235,6 +237,97 @@ describe("state transitions", () => {
     const r = decide(other, ok([]), FIX + 600, CFG);
     assert.deepEqual(r.events, [], "no 'resolved' for another contract's expiry");
     assert.equal(r.next.core, CORE);
+  });
+});
+
+describe("settlement that goes on or stands still (ALERT_STALL_MIN)", () => {
+  const D = { afterSec: 600, repeatSec: 900, stallSec: 360, slowSec: 7200 };
+  const seen = (count: number): Observation => ({
+    ok: true, core: CORE, groups: [], open: count ? [{ expiry: FIX, count, minId: 1n }] : [], scanFrom: 1n, block: 1n, next: 90_001n, from: 90_001n, scanned: 0,
+  });
+  /** One check a minute; `at(min)` is the count, or null for a check that failed. */
+  const play = (minutes: number, at: (min: number) => number | null, from = emptyState(CORE)) => {
+    let state = from;
+    const said: { min: number; e: any }[] = [];
+    for (let min = 0; min <= minutes; min++) {
+      const n = at(min);
+      const r = decide(state, n == null ? down() : seen(n), FIX + min * 60, D);
+      state = JSON.parse(JSON.stringify(r.next));
+      for (const e of r.events) said.push({ min, e });
+    }
+    return { state, said };
+  };
+  const kinds = (p: ReturnType<typeof play>) => p.said.map((x) => `${x.min} ${x.e.kind}`);
+  // The 1 January shape: 81,000, the first paid in the third minute, 1,835 a minute.
+  const friday = (min: number) => Math.max(0, 81_000 - Math.max(0, min - 2) * 1_835);
+
+  test("a large fixing that settles as it should is news three times and never an alarm", () => {
+    const p = play(50, friday);
+    assert.deepEqual(kinds(p), ["10 running", "25 running", "40 running", "47 resolved"]);
+    const first = p.said[0].e;
+    assert.equal(first.slow, false);
+    assert.ok(Math.abs(first.perMin - 1_835) < 250, String(first.perMin));
+    assert.match(eventLine(p.said[1].e), /^Writ Earn: settlement is under way, nothing to do\. 38795 positions of the 2026-12-04 08:00 UTC fixing left 25 min after expiry\. About 1,835 a minute, about 21 min to go\.$/);
+  });
+
+  test("it stops half way: said once ALERT_STALL_MIN has passed without one, repeated, and said when it goes on", () => {
+    const p = play(60, (m) => friday(m <= 20 ? m : m <= 44 ? 20 : m - 24));
+    assert.deepEqual(kinds(p).slice(0, 5), ["10 running", "26 stalled", "41 stalled", "45 running", "60 running"]);
+    assert.deepEqual([p.said[1].e.started, p.said[1].e.repeat, p.said[2].e.repeat, p.said[3].e.resumed], [true, false, true, true]);
+    assert.match(eventLine(p.said[1].e), /^Writ Earn: SETTLEMENT HAS STOPPED\. 47970 positions .* unsettled 26 min after expiry, and none has settled for 6 min\. Check the keeper's ETH and Pyth first/);
+    assert.match(eventLine(p.said[3].e), /^Writ Earn: settlement goes on again\./);
+  });
+
+  test("the pace after a stop is taken anew: neither the stop nor what was paid before it is in it", () => {
+    const p = play(45, (m) => friday(m <= 20 ? m : m <= 28 ? 20 : m - 8));
+    assert.deepEqual(kinds(p), ["10 running", "26 stalled", "29 running", "44 running"]);
+    assert.deepEqual([p.said[2].e.resumed, p.said[2].e.perMin, p.said[2].e.slow], [true, null, false], "one minute is no pace yet");
+    assert.ok(Math.abs(p.said[3].e.perMin - 1_835) < 1, String(p.said[3].e.perMin));
+  });
+
+  test("it never starts: an alarm 6 minutes after the expiry, before ALERT_AFTER_MIN", () => {
+    const p = play(22, () => 81_000);
+    assert.deepEqual(kinds(p), ["6 stalled", "21 stalled"]);
+    assert.match(eventLine(p.said[0].e), /^Writ Earn: SETTLEMENT HAS NOT STARTED\. 81000 positions .* 6 min after expiry, and none of them has settled\./);
+    assert.match(eventLine(p.said[1].e), /HAS NOT STARTED \(still\)/);
+  });
+
+  test("a keeper that misses a run or two is not an alarm; a small fixing settled at once says nothing", () => {
+    assert.deepEqual(kinds(play(9, (m) => (m < 5 ? 3000 : m < 8 ? 2000 : 0))), []);
+    assert.deepEqual(kinds(play(9, (m) => (m < 3 ? 226 : 0))), []);
+  });
+
+  test("far too slow is said at once, one time, and the repeats say it too", () => {
+    const p = play(30, (m) => 81_000 - Math.max(0, m - 2) * 200);
+    assert.deepEqual(kinds(p).slice(0, 2), ["7 running", "22 running"]);
+    assert.ok(p.said.every((x) => x.e.kind === "running" && x.e.slow));
+    assert.match(eventLine(p.said[0].e), /SLOWER THAN PLANNED/);
+  });
+
+  test("checks that fail in between neither raise nor hide a stall", () => {
+    // Unread from 12 to 17 while it went on: the next count is lower, so nothing stood still.
+    assert.ok(!kinds(play(24, (m) => (m >= 12 && m <= 17 ? null : friday(m)))).some((k) => k.endsWith("stalled")));
+    // Unread while it stopped: said on the first check that reads.
+    assert.ok(kinds(play(20, (m) => (m >= 13 && m <= 17 ? null : friday(Math.min(m, 11))))).includes("18 stalled"));
+  });
+
+  test("one position left open is not hidden by the pace of the rest", () => {
+    const p = play(30, (m) => Math.max(1, friday(m * 5)));
+    assert.equal(p.said.at(-1)!.e.kind, "stalled");
+    assert.equal(p.said.at(-1)!.e.count, 1);
+  });
+
+  test("config: 6 and 120 minutes; 0 is the count alone; the state file keeps how it went", () => {
+    const c = readConfig({}, { needTarget: false });
+    assert.deepEqual([c.stallSec, c.slowSec], [360, 7200]);
+    assert.equal(readConfig({ ALERT_STALL_MIN: "0" }, { needTarget: false }).stallSec, 0);
+    assert.throws(() => readConfig({ ALERT_STALL_MIN: "-1" }, { needTarget: false }), ConfigError);
+    const file = resolve(DIR, "drain-state.json");
+    mkdirSync(DIR, { recursive: true });
+    const { state } = play(20, friday);
+    writeState(file, state);
+    assert.deepEqual(readState(file, CORE).state.drain, state.drain);
+    rmSync(file);
   });
 });
 
@@ -948,6 +1041,9 @@ describe("a check reads only what can have changed, and goes on where it stopped
     rpc.failAfter = Infinity;
     rpc.calls = 0;
     rpc.clock = 0;
+    rpc.logs = [];
+    rpc.logsDown = false;
+    rpc.logRanges.length = 0;
   };
   const openCount = (o: Observation) => (o.ok ? (o.open ?? []).reduce((n, g) => n + g.count, 0) : -1);
   // 650 positions, four pages: every third Open next week, id 5 Open and an hour late, the rest Settled.
@@ -1102,8 +1198,9 @@ describe("a check reads only what can have changed, and goes on where it stopped
     let obs = await observe(cfg(), state, now, 20_000);
     assert.ok(obs.ok);
     state = decide(state, obs, now, CFG).next;
-    // An hour on, all of them are past expiry; every fourth has settled.
+    // An hour on, all of them are past expiry; every fourth has settled. The node has no logs to give.
     rpc.clock = 3600;
+    rpc.logsDown = true;
     rpc.positions.forEach((p, i) => {
       if (i % 4 === 0) p.state = 2;
     });
@@ -1131,6 +1228,100 @@ describe("a check reads only what can have changed, and goes on where it stopped
     assert.equal(rpc.rechecks.flat().length, (N * 3) / 4, "the next pass reads the ones still open again");
   });
 
+  test("a large fixing while it settles: told by its logs, with a sample of the positions read", async () => {
+    const now = nowSec();
+    const N = 3 * LOG_DUE;
+    reset(Array.from({ length: N }, () => ({ expiry: now - 60, state: OPEN })));
+    rpc.head = 5_000;
+    let state = emptyState(CORE);
+    let obs = await observe(cfg(), state, now, 20_000);
+    assert.ok(obs.ok, (obs as any).error);
+    state = decide(state, obs, now, CFG).next;
+    const settle = (from: number, to: number, block: number) => {
+      for (let id = from; id <= to; id++) {
+        rpc.positions[id - 1].state = 2;
+        rpc.logs.push({ id, tx: `0x${"ab".repeat(32)}`, block });
+      }
+    };
+    settle(1, 1500, 4_990);
+    rpc.rechecks.length = 0;
+    rpc.pages.length = 0;
+    obs = await observe(cfg(), state, now + 60, 20_000);
+    assert.ok(obs.ok, (obs as any).error);
+    assert.equal(openCount(obs), N - 1500);
+    assert.equal(obs.byLogs, true);
+    assert.equal(rpc.rechecks.flat().length, LOG_DUE, "a sample, not all of them");
+    assert.ok(Math.min(...rpc.rechecks.flat()) > 1500 && Math.max(...rpc.rechecks.flat()) > N - 10, "spread over the ones left");
+    state = decide(state, obs, now + 60, CFG).next;
+    assert.equal(state.logsTo, "5000");
+    // The next check reads only the blocks since.
+    rpc.head = 5_060;
+    settle(1501, 3500, 5_030);
+    rpc.logRanges.length = 0;
+    obs = await observe(cfg(), state, now + 120, 20_000);
+    assert.ok(obs.ok);
+    assert.deepEqual(rpc.logRanges, [[5_001, 5_060]]);
+    assert.equal(openCount(obs), N - 3500);
+    state = decide(state, obs, now + 120, CFG).next;
+    // Few enough left: every one of them is read, and the logs no more.
+    rpc.head = 5_120;
+    settle(3501, N - 10, 5_100);
+    rpc.rechecks.length = 0;
+    obs = await observe(cfg(), state, now + 180, 20_000);
+    assert.ok(obs.ok);
+    assert.equal(openCount(obs), 10);
+    state = decide(state, obs, now + 180, CFG).next;
+    rpc.logRanges.length = 0;
+    rpc.rechecks.length = 0;
+    obs = await observe(cfg(), state, now + 240, 20_000);
+    assert.ok(obs.ok);
+    assert.equal(rpc.logRanges.length, 0);
+    assert.equal(rpc.rechecks.flat().length, 10);
+  });
+
+  test("logs that are not whole are not believed: every position is read, over as many runs as it takes", async () => {
+    const now = nowSec();
+    const N = 3 * LOG_DUE;
+    reset(Array.from({ length: N }, () => ({ expiry: now - 60, state: OPEN })));
+    rpc.head = 5_000;
+    let state = emptyState(CORE);
+    let obs = await observe(cfg(), state, now, 20_000);
+    assert.ok(obs.ok);
+    state = decide(state, obs, now, CFG).next;
+    // A third has settled; the node gives none of the logs.
+    rpc.positions.forEach((p, i) => {
+      if (i % 3 === 0) p.state = 2;
+    });
+    rpc.delayMs = 120;
+    let runs = 0;
+    do {
+      obs = await observe(cfg(), state, now + 60, 450);
+      state = decide(state, obs, now + 60, CFG).next;
+    } while (!obs.ok && ++runs < 8);
+    assert.ok(obs.ok, "it completes");
+    assert.ok(runs > 0, "not in one run");
+    assert.equal(openCount(obs), (N * 2) / 3);
+  });
+
+  test("a large fixing whose logs come in answers too large, and a run that ends part way, lose nothing", async () => {
+    const now = nowSec();
+    const N = 3 * LOG_DUE;
+    reset(Array.from({ length: N }, () => ({ expiry: now - 60, state: OPEN })));
+    rpc.head = 5_000;
+    let state = emptyState(CORE);
+    let obs = await observe(cfg(), state, now, 20_000);
+    state = decide(state, obs, now, CFG).next;
+    for (let id = 1; id <= 3000; id++) {
+      rpc.positions[id - 1].state = 2;
+      rpc.logs.push({ id, tx: `0x${"ab".repeat(32)}`, block: 4_960 + (id % 40) });
+    }
+    rpc.maxLogs = 400;
+    obs = await observe(cfg(), state, now + 60, 20_000);
+    rpc.maxLogs = Infinity;
+    assert.ok(obs.ok, (obs as any).error);
+    assert.equal(openCount(obs), N - 3000);
+  });
+
   test("a position whose expiry passes while a pass is under way is read again, even below the mark", async () => {
     const now = nowSec();
     const first = RECHECK_PARALLEL * RECHECK_BATCH; // one group of calls
@@ -1141,9 +1332,10 @@ describe("a check reads only what can have changed, and goes on where it stopped
     assert.ok(obs.ok);
     state = decide(state, obs, now, CFG).next;
     rpc.clock = 3600; // all past expiry but id 7
-    rpc.delayMs = 120;
+    rpc.logsDown = true;
+    rpc.delayMs = 400;
     rpc.rechecks.length = 0;
-    obs = await observe(cfg(), state, now + 3600, 200);
+    obs = await observe(cfg(), state, now + 3600, 700);
     assert.equal(obs.ok, false);
     state = decide(state, obs, now + 3600, CFG).next;
     assert.deepEqual(rpc.rechecks.flat().sort((a, b) => a - b), Array.from({ length: first + 1 }, (_, i) => i + 1).filter((id) => id !== 7));
@@ -1222,6 +1414,8 @@ describe("the script end to end (stand-in chain and webhook)", () => {
     ALERT_STATE_FILE: state,
     ALERT_WEBHOOK_KIND: "discord",
     ALERT_WEBHOOK_URL: `${hook.url}${DISCORD}`,
+    // The count alone, as it was before ALERT_STALL_MIN; "settlement that goes on or stands still" has the default.
+    ALERT_STALL_MIN: "0",
     ...over,
   });
   const run = async (args: string[], over: Record<string, string> = {}) => {
@@ -1476,6 +1670,7 @@ describe("the settlement report and the Telegram chat lookup, end to end", () =>
     ALERT_WEBHOOK_URL: `${hook.url}/services/T/B/SLACK-TOKEN-do-not-print`,
     ALERT_REPORT: "all",
     ALERT_EXPLORER_URL: "https://explorer.test",
+    ALERT_STALL_MIN: "0",
     ...over,
   });
 
@@ -1690,6 +1885,7 @@ describe("the report of a fixing of 20,000 positions", () => {
     ALERT_WEBHOOK_URL: `${hook.url}/services/T/B/SLACK-TOKEN-do-not-print`,
     ALERT_REPORT: "all",
     ALERT_EXPLORER_URL: "https://explorer.test",
+    ALERT_STALL_MIN: "0",
     ...over,
   });
   const ids = Array.from({ length: N }, (_, i) => i + 101);

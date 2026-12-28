@@ -566,15 +566,25 @@ nor the env, so a change of config cannot change it.
 `matcher/scripts/earn-settlement-alert.ts` runs as a scheduled task in the
 matcher container. Each run is one check. It counts the Earn positions (the
 desk's core, WritOptions v2 `0xca0470B69c5fb9f28C64d65228f3e4879b85b4F2`)
-that are still Open `ALERT_AFTER_MIN` after their expiry, grouped by expiry,
-and posts to the team's chat:
-- when an expiry first has positions waiting that long, for example
-  `Writ Earn: 37 positions of the 2026-12-04 08:00 UTC fixing are still unsettled 12 min after expiry. Keeper 0xFCCF… 0.0094 ETH · Pyth ok. https://writ.fi/api/health`;
-- again when the count rises, or falls by a quarter or more since the last
-  message (the keeper working through a batch does not post every minute);
-- about every `ALERT_REPEAT_MIN` while positions are still waiting, with the
-  current count;
+that are past their expiry and still Open, grouped by expiry, and tells
+settlement that goes on from settlement that stands still. A large fixing
+takes the keeper most of an hour, and that is not a problem; none settling is.
+It posts to the team's chat:
+- an alarm when `ALERT_STALL_MIN` passes without one position settling, from
+  the expiry on, whatever `ALERT_AFTER_MIN` is:
+  `Writ Earn: SETTLEMENT HAS NOT STARTED. 81000 positions of the 2027-01-01 08:00 UTC fixing are unsettled 6 min after expiry, and none of them has settled. Check the keeper's ETH and Pyth first, then the runbook's fallback. Keeper 0xFCCF… 0.0077 ETH · Pyth ok. https://writ.fi/api/health`,
+  or `SETTLEMENT HAS STOPPED … and none has settled for 6 min`; again about
+  every `ALERT_REPEAT_MIN` ("still"), and once when it goes on again;
+- news, not an alarm, when positions are still waiting `ALERT_AFTER_MIN` after
+  expiry and settling, and again about every `ALERT_REPEAT_MIN`:
+  `Writ Earn: settlement is under way, nothing to do. 38795 positions of the 2027-01-01 08:00 UTC fixing left 25 min after expiry. About 1,835 a minute, about 21 min to go.`;
+- `SLOWER THAN PLANNED`, once at once and then with the news, when at its
+  pace of the last 10 minutes a fixing would end later than `ALERT_SLOW_MIN`
+  after its expiry;
 - once when none is left ("resolved");
+- with `ALERT_STALL_MIN=0` none of this: the count alone, as before Dec 28,
+  2026 ("37 positions … are still unsettled 12 min after expiry"), again when
+  it rises, falls by a quarter or more, or about every `ALERT_REPEAT_MIN`;
 - when the chain cannot be read for `ALERT_AFTER_MIN` in a row (nothing is
   being watched then), and once when it can be read again;
 - for a weekly Friday 08:00 UTC fixing (`ALERT_REPORT`), once every one of
@@ -641,6 +651,8 @@ The script never prints a webhook URL, bot token, chat id or heartbeat URL.
 | `ALERT_TELEGRAM_BOT_TOKEN`, `ALERT_TELEGRAM_CHAT_ID` | Telegram only; the token is a secret |
 | `ALERT_AFTER_MIN` | optional, default `10` |
 | `ALERT_REPEAT_MIN` | optional, default `15` |
+| `ALERT_STALL_MIN` | optional, default `6`; none settled for this long is an alarm. The keeper starts a run every 2 minutes. `0` goes back to messages by count alone |
+| `ALERT_SLOW_MIN` | optional, default `120`; a fixing that would end later than this after its expiry is said to be slower than planned |
 | `ALERT_STATE_FILE` | optional, default `/data/earn-alert-state.json`; must be on the volume. Without it, a redeploy forgets what was sent, and every expiry still overdue is alerted once more. |
 | `ALERT_RPC_URL` | optional; default `RPC_URL`, else `https://sepolia-rpc.giwa.io` |
 | `ALERT_HEALTH_URL` | optional; default `https://writ.fi/api/health`, `off` to skip it |
@@ -741,6 +753,15 @@ block, only:
 - the known Open positions whose expiry has passed, through Multicall3, 500 per
   call (on a Friday fixing, about 6 calls for 3,000 positions);
 - the ids from `scannedTo` on, 200 per `getPositions` call.
+
+When more than 2,000 known Open positions are past their expiry, a check does
+not read them all: 81,000 took 57 s on 28 Dec 2026, more than a run's 40 s. It
+follows their `OptionSettled` logs from the expiry's block on (`logsTo` in the
+state), then reads 2,000 of the ones left, spread over all of them. If one of
+those has settled without its log, or the logs cannot be had, the logs are not
+used and every position is read, over as many runs as that takes. Under 2,000,
+every one is read each time, so "resolved" always rests on the positions
+themselves.
 
 Before this, every check read from the lowest Open id on. With weekly
 positions open for weeks, that was about 180 pages a minute in December 2026,
