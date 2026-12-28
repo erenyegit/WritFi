@@ -8,9 +8,13 @@
  * minute. It counts the Earn positions (WritOptions v2, the desk's core) that
  * are still Open at least ALERT_AFTER_MIN minutes after their expiry, grouped
  * by expiry, and tells the team through a webhook:
- *   - when an expiry first has positions waiting that long;
- *   - again when its count changes, or about every ALERT_REPEAT_MIN while it
- *     stays the same;
+ *   - when settlement stands still: no position of the expiry has settled for
+ *     ALERT_STALL_MIN minutes, counted from the expiry when none has settled
+ *     at all; again about every ALERT_REPEAT_MIN, and once when it goes on;
+ *   - while it is under way, as news and not as an alarm: how many are left, the
+ *     pace and about when it will be done, from ALERT_AFTER_MIN after the expiry
+ *     and then every ALERT_REPEAT_MIN; at once when that is later than
+ *     ALERT_SLOW_MIN after the expiry;
  *   - once more ("resolved") when none of its positions is left Open;
  *   - for a weekly Friday 08:00 UTC fixing (ALERT_REPORT), once every one of
  *     its positions is settled, whether or not it was late: how many, who
@@ -57,6 +61,8 @@
  *   ALERT_TELEGRAM_CHAT_ID    telegram: the chat to post to
  *   ALERT_AFTER_MIN           default 10
  *   ALERT_REPEAT_MIN          default 15
+ *   ALERT_STALL_MIN           default 6: settlement stands still after this long without one (0: only the count, as before)
+ *   ALERT_SLOW_MIN            default 120: a settlement that would end later than this after its expiry is slow
  *   ALERT_STATE_FILE          default /data/earn-alert-state.json
  *   ALERT_RPC_URL             default RPC_URL, else the public GIWA Sepolia RPC
  *   ALERT_HEALTH_URL          default https://writ.fi/api/health; "off" to skip it
@@ -145,6 +151,16 @@ const REPORT_TXS = 64;
 /** Reads in flight at once: settlement transactions, and Multicall3 calls. */
 const TX_PARALLEL = 8;
 export const RECHECK_PARALLEL = 4;
+/**
+ * More due positions than this are followed by their OptionSettled logs. Reading
+ * 81,000 of them again took 57 s from a server in December 2026, longer than a
+ * run has; the logs of a minute are one or two calls. RECHECK_PARALLEL batches
+ * spread over the due ones are still read on every check: they say whether the
+ * logs can be trusted.
+ */
+export const LOG_DUE = RECHECK_BATCH * RECHECK_PARALLEL;
+/** Logs of a longer time than this are not read for it: the positions are. */
+const LOG_BACK = 20_000n;
 /** A newest block older than this is not the chain's present: the node has stopped following it. */
 export const STALE_BLOCK_SEC = 5 * 60;
 /**
@@ -230,6 +246,19 @@ export interface ReportProgress {
 }
 
 export type ReportScope = "weekly" | "all" | "off";
+
+/** One expiry's settlement as the checks saw it, while any of it is Open. */
+export interface DrainState {
+  /** Its count on the checks of the last PACE_SEC, oldest first. */
+  samples: { at: number; count: number }[];
+  /** When a check last found fewer Open than the one before; null when none has. */
+  fellAt: number | null;
+  /** What the last message said of it; null before the first. */
+  said: "stalled" | "running" | null;
+  /** Said to be slow (ALERT_SLOW_MIN). */
+  slow?: boolean;
+  sentAt?: number;
+}
 
 /** Who settled the positions of one expiry, read from the chain when its report is due. */
 export interface SettlementReport {
@@ -376,6 +405,10 @@ export interface AlertState {
   /** Fixings in ALERT_REPORT's scope that still had Open positions at the last check. */
   watch: Record<string, WatchState>;
   failure: FailureState | null;
+  /** ALERT_STALL_MIN: how each expiry's settlement goes on. */
+  drain?: Record<string, DrainState>;
+  /** The last block whose OptionSettled logs are in openIds, while a large fixing settles (LOG_DUE). */
+  logsTo?: string | null;
   /** ALERT_CAPACITY: the capacity problem being watched, if any. */
   capacity?: CapacityState | null;
   /** ALERT_CAPACITY: the rooms every few minutes over the rate window, oldest first. */
@@ -391,6 +424,8 @@ export interface ScanProgress {
   open: Map<bigint, number>;
   /** See AlertState.recheck; null once a pass is complete. */
   recheck: { to: bigint; asOf: number } | null;
+  /** See AlertState.logsTo. */
+  logsTo?: bigint | null;
 }
 
 export type Observation =
@@ -408,6 +443,8 @@ export type Observation =
       scanned: number;
       /** Known Open positions whose expiry had passed, read again at this block. */
       rechecked?: number;
+      /** Those were a sample: the rest was told by the settlement logs (LOG_DUE). */
+      byLogs?: boolean;
       progress?: ScanProgress;
     }
   /**
@@ -420,6 +457,10 @@ export type AlertEvent =
   | { kind: "first"; expiry: number; count: number; age: number }
   | { kind: "changed"; expiry: number; count: number; was: number; age: number }
   | { kind: "repeat"; expiry: number; count: number; age: number }
+  /** Nothing of it has settled for `idle` seconds; `started`: some of it did before. */
+  | { kind: "stalled"; expiry: number; count: number; idle: number; started: boolean; age: number; repeat: boolean }
+  /** It is settling: `perMin` and `left` (seconds) once the pace is known. */
+  | { kind: "running"; expiry: number; count: number; perMin: number | null; left: number | null; slow: boolean; resumed: boolean; age: number }
   | { kind: "resolved"; expiry: number; firstCount: number; age: number }
   | {
       kind: "report";
@@ -448,6 +489,10 @@ export interface Config {
   target: Target | null;
   afterSec: number;
   repeatSec: number;
+  /** Seconds without a settlement after which it stands still; 0 or unset: the count alone is reported. */
+  stallSec?: number;
+  /** Seconds after its expiry past which a settlement is slow. */
+  slowSec?: number;
   stateFile: string;
   rpcUrl: string;
   healthUrl: string | null;
@@ -503,7 +548,7 @@ export function nextScanFrom(rows: PositionRow[], next: bigint): bigint {
 }
 
 /** The state's record of what has been read, from the check's own progress. */
-export function progressState(p: ScanProgress): Pick<AlertState, "scanFrom" | "scannedTo" | "openIds" | "recheck"> {
+export function progressState(p: ScanProgress): Pick<AlertState, "scanFrom" | "scannedTo" | "openIds" | "recheck" | "logsTo"> {
   const byExpiry = new Map<number, number[]>();
   let low = p.scannedTo;
   for (const [id, expiry] of [...p.open].sort(([a], [b]) => (a < b ? -1 : 1))) {
@@ -514,7 +559,7 @@ export function progressState(p: ScanProgress): Pick<AlertState, "scanFrom" | "s
   }
   const openIds: Record<string, number[]> = {};
   for (const [expiry, ids] of [...byExpiry].sort(([a], [b]) => a - b)) openIds[String(expiry)] = ids;
-  return { scanFrom: String(low), scannedTo: String(p.scannedTo), openIds, recheck: p.recheck ? { to: String(p.recheck.to), asOf: p.recheck.asOf } : null };
+  return { scanFrom: String(low), scannedTo: String(p.scannedTo), openIds, recheck: p.recheck ? { to: String(p.recheck.to), asOf: p.recheck.asOf } : null, ...(p.logsTo !== undefined ? { logsTo: p.logsTo === null ? null : String(p.logsTo) } : {}) };
 }
 
 /**
@@ -555,7 +600,8 @@ export function knownProgress(state: AlertState, core: string, next: bigint): Sc
       // Not trusted: every position past expiry is read again.
     }
   }
-  return { scannedTo, open, recheck };
+  const logsTo = typeof state.logsTo === "string" && /^\d+$/.test(state.logsTo) ? BigInt(state.logsTo) : null;
+  return { scannedTo, open, recheck, ...(logsTo != null ? { logsTo } : {}) };
 }
 
 /** The id a check starts reading at, from the saved state; 1 when the state is for another core or does not fit. */
@@ -582,6 +628,66 @@ export function fixingIds(base: AlertState, key: string, progress?: ScanProgress
   return [...ids].sort((a, b) => a - b);
 }
 
+/** The pace of a settlement is taken over this long. */
+export const PACE_SEC = 10 * 60;
+/** Under this much time between the first and the last count, no pace is given. */
+const PACE_MIN_SEC = 100;
+/** Under way: one settled on this check or the one before. */
+const MOVING_SEC = 100;
+/** Slow is only said on a pace taken over this long. */
+const SLOW_MIN_SEC = 5 * 60 - SLACK_SEC;
+
+/**
+ * How one expiry's settlement goes on. The keeper pays a large fixing in many
+ * transactions, so positions still Open minutes after the expiry are no
+ * trouble in themselves: that none of them settles is. So a count that falls
+ * is told as news, and one that stands still for stallSec as an alarm.
+ */
+export function decideDrain(
+  prev: DrainState | undefined,
+  g: Group,
+  now: number,
+  cfg: { afterSec: number; repeatSec: number; stallSec: number; slowSec: number },
+): { event: AlertEvent | null; next: DrainState } {
+  const last = prev?.samples.at(-1);
+  const fell = last != null && g.count < last.count;
+  const fellAt = fell ? now : (prev?.fellAt ?? null);
+  // After a stop the pace is taken anew: what settled before it, and the stop itself, say nothing about now.
+  const kept = fell && prev?.said === "stalled" ? [last] : (prev?.samples ?? []);
+  const samples = [...kept, { at: now, count: g.count }].filter((s) => now - s.at <= PACE_SEC && s.at >= g.expiry);
+  const next: DrainState = { ...prev, samples, fellAt, said: prev?.said ?? null };
+  const age = now - g.expiry;
+  const idle = now - (fellAt ?? g.expiry);
+  const repeatDue = next.sentAt == null || now - next.sentAt >= cfg.repeatSec - SLACK_SEC;
+  const say = (said: "stalled" | "running", event: AlertEvent) => ({ event, next: { ...next, said, sentAt: now } });
+
+  if (idle >= cfg.stallSec - SLACK_SEC) {
+    const again = next.said === "stalled";
+    if (again && !repeatDue) return { event: null, next };
+    return say("stalled", { kind: "stalled", expiry: g.expiry, count: g.count, idle, started: fellAt != null, age, repeat: again });
+  }
+  // Not still for long enough to say, none has settled yet, or none for a moment too long to call it under way: wait.
+  if (fellAt == null || (next.said === "stalled" && !fell) || idle > MOVING_SEC) return { event: null, next };
+
+  // The minutes before the first payment, or of a stop, are not the pace: it starts at the last count before it fell.
+  let start = 0;
+  while (start + 1 < samples.length && samples[start + 1].count === samples[start].count) start++;
+  const first = samples[start];
+  const span = now - first.at;
+  const gone = first.count - g.count;
+  const perSec = span >= PACE_MIN_SEC && gone > 0 ? gone / span : null;
+  const left = perSec == null ? null : Math.round(g.count / perSec);
+  // Slow is said once a settlement; one that catches up and falls behind again is told by the repeats.
+  const slow = left != null && span >= SLOW_MIN_SEC && age + left > cfg.slowSec;
+  const resumed = next.said === "stalled";
+  if (resumed || (slow && !next.slow) || (age >= cfg.afterSec && repeatDue)) {
+    const r = say("running", { kind: "running", expiry: g.expiry, count: g.count, perMin: perSec == null ? null : perSec * 60, left, slow, resumed, age });
+    if (slow) r.next.slow = true;
+    return r;
+  }
+  return { event: null, next };
+}
+
 /**
  * What to send for one observation, and the state to keep once it is sent.
  * `next` is only written after a successful send (or when nothing is sent).
@@ -590,7 +696,7 @@ export function decide(
   prev: AlertState,
   obs: Observation,
   now: number,
-  cfg: { afterSec: number; repeatSec: number; report?: ReportScope },
+  cfg: { afterSec: number; repeatSec: number; report?: ReportScope; stallSec?: number; slowSec?: number },
 ): { events: AlertEvent[]; next: AlertState } {
   // A state kept for another contract says nothing about this one.
   const base = prev.core === obs.core.toLowerCase() ? prev : emptyState(obs.core);
@@ -621,7 +727,22 @@ export function decide(
   }
 
   const expiries: Record<string, ExpiryState> = {};
-  for (const g of obs.groups) {
+  const drain: Record<string, DrainState> = {};
+  const stallSec = cfg.stallSec ?? 0;
+  if (stallSec > 0) {
+    // Every expiry that has passed, from its first minute on: the count has to be followed to see it stand still.
+    for (const g of obs.open ?? obs.groups) {
+      if (g.expiry > now) continue;
+      const key = String(g.expiry);
+      const p = base.expiries[key];
+      const d = decideDrain(base.drain?.[key], g, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec, stallSec, slowSec: cfg.slowSec ?? 120 * 60 });
+      drain[key] = d.next;
+      if (d.event) events.push(d.event);
+      if (p) expiries[key] = { ...p, lastCount: g.count, ...(d.event ? { lastSentAt: now, sentCount: g.count } : {}) };
+      else if (d.event) expiries[key] = { firstAt: now, firstCount: g.count, lastCount: g.count, lastSentAt: now, sentCount: g.count };
+    }
+  }
+  for (const g of stallSec > 0 ? [] : obs.groups) {
     const key = String(g.expiry);
     const p = base.expiries[key];
     const age = now - g.expiry;
@@ -682,7 +803,7 @@ export function decide(
   events.sort((a, b) => order(a) - order(b));
   return {
     events,
-    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), ...(obs.progress ? progressState(obs.progress) : {}), expiries, watch, failure: null },
+    next: { version: 1, core: obs.core.toLowerCase(), scanFrom: String(obs.scanFrom), ...(obs.progress ? progressState(obs.progress) : {}), expiries, watch, failure: null, ...(Object.keys(drain).length ? { drain } : {}) },
   };
 }
 
@@ -1062,6 +1183,15 @@ export function eventLine(e: AlertEvent): string {
       return `Writ Earn: ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} still unsettled ${fmtAge(e.age)} after expiry (was ${e.was}).`;
     case "repeat":
       return `Writ Earn: ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} still unsettled ${fmtAge(e.age)} after expiry (unchanged).`;
+    case "stalled": {
+      const still = e.started ? `none has settled for ${fmtAge(e.idle)}` : "none of them has settled";
+      return `Writ Earn: SETTLEMENT ${e.started ? "HAS STOPPED" : "HAS NOT STARTED"}${e.repeat ? " (still)" : ""}. ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing ${are(e.count)} unsettled ${fmtAge(e.age)} after expiry, and ${still}. Check the keeper's ETH and Pyth first, then the runbook's fallback.`;
+    }
+    case "running": {
+      const pace = e.perMin != null && e.left != null ? ` About ${Math.max(1, Math.round(e.perMin)).toLocaleString("en-US")} a minute, about ${fmtAge(Math.max(60, e.left))} to go.` : "";
+      const how = e.resumed ? "settlement goes on again" : e.slow ? "settlement is under way but SLOWER THAN PLANNED" : "settlement is under way, nothing to do";
+      return `Writ Earn: ${how}. ${positions(e.count)} of the ${fmtExpiry(e.expiry)} fixing left ${fmtAge(e.age)} after expiry.${pace}`;
+    }
     case "resolved":
       return `Writ Earn: resolved. Every position of the ${fmtExpiry(e.expiry)} fixing is settled, ${fmtAge(e.age)} after expiry (${e.firstCount} were unsettled at the first alert).`;
     case "report":
@@ -1074,7 +1204,7 @@ export function eventLine(e: AlertEvent): string {
 }
 
 /** Events that need the keeper and Pyth context next to them. */
-const wantsContext = (e: AlertEvent) => e.kind === "first" || e.kind === "changed" || e.kind === "repeat" || e.kind === "check_failing";
+const wantsContext = (e: AlertEvent) => e.kind === "stalled" || e.kind === "running" || e.kind === "first" || e.kind === "changed" || e.kind === "repeat" || e.kind === "check_failing";
 
 /**
  * One message for every event of a run. One event is one line, context
@@ -1239,6 +1369,8 @@ export function readConfig(env: Record<string, string | undefined>, opts: { need
     target,
     afterSec: number(env, "ALERT_AFTER_MIN", 10, 1, 24 * 60) * 60,
     repeatSec: number(env, "ALERT_REPEAT_MIN", 15, 1, 7 * 24 * 60) * 60,
+    stallSec: number(env, "ALERT_STALL_MIN", 6, 0, 24 * 60) * 60,
+    slowSec: number(env, "ALERT_SLOW_MIN", 120, 1, 7 * 24 * 60) * 60,
     stateFile: resolve(env.ALERT_STATE_FILE || DEFAULT_STATE_FILE),
     rpcUrl: httpUrl("ALERT_RPC_URL", env.ALERT_RPC_URL || env.RPC_URL || PUBLIC_RPC),
     healthUrl,
@@ -1286,12 +1418,17 @@ export function readState(file: string, core: string): { state: AlertState; warn
     const samples = Array.isArray(s.capacitySamples)
       ? s.capacitySamples.filter((x: any) => typeof x?.at === "number" && typeof x.putBtc === "number" && typeof x.callUsdc === "number")
       : [];
+    const drain: Record<string, DrainState> = {};
+    for (const [key, d] of Object.entries<any>(typeof s.drain === "object" && s.drain != null ? s.drain : {})) {
+      const good = Array.isArray(d?.samples) && d.samples.every((x: any) => typeof x?.at === "number" && typeof x.count === "number");
+      if (good && (d.fellAt === null || typeof d.fellAt === "number")) drain[key] = d;
+    }
     const low = typeof s.capacityLow === "object" && s.capacityLow != null ? s.capacityLow : null;
     const progress =
       typeof s.scannedTo === "string" && typeof s.openIds === "object" && s.openIds != null
-        ? { scannedTo: s.scannedTo, openIds: s.openIds, recheck: typeof s.recheck === "object" && s.recheck != null ? s.recheck : null }
+        ? { scannedTo: s.scannedTo, openIds: s.openIds, recheck: typeof s.recheck === "object" && s.recheck != null ? s.recheck : null, ...(typeof s.logsTo === "string" ? { logsTo: s.logsTo } : {}) }
         : {};
-    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, ...progress, expiries: s.expiries, watch, failure: s.failure ?? null, ...(capacity ? { capacity } : {}), ...(samples.length ? { capacitySamples: samples } : {}), ...(low ? { capacityLow: low } : {}) }, warning: null };
+    return { state: { version: 1, core: s.core, scanFrom: s.scanFrom ?? null, ...progress, expiries: s.expiries, watch, failure: s.failure ?? null, ...(Object.keys(drain).length ? { drain } : {}), ...(capacity ? { capacity } : {}), ...(samples.length ? { capacitySamples: samples } : {}), ...(low ? { capacityLow: low } : {}) }, warning: null };
   } catch (err) {
     return { state: emptyState(core), warning: `state file unreadable (${(err as Error).message}); starting from an empty state` };
   }
@@ -1425,6 +1562,78 @@ export async function positionsAt(client: PublicClient, core: Address, ids: bigi
 }
 
 /**
+ * A large fixing while it settles (more than LOG_DUE due): drops every known
+ * Open position with an OptionSettled log up to this check's block. A position
+ * leaves Open only by settling, which emits that log, and only after its
+ * expiry, so the logs since the oldest due expiry's block are all there is.
+ * Then reads LOG_DUE of the ones left, spread over all of them: one that is
+ * settled without its log means the node's logs are not whole, and the
+ * positions themselves are read, all of them, before the logs are tried again.
+ * Answers how many it read, or null when the positions have to be read again.
+ */
+async function followLogs(
+  client: PublicClient,
+  core: Address,
+  p: ScanProgress,
+  at: { number: bigint; asOf: number },
+  read: <T>(fn: () => Promise<T>, retryable?: (err: unknown) => boolean, tries?: number) => Promise<T>,
+  stage: (s: string) => void,
+): Promise<number | null> {
+  const dueNow = () => [...p.open].filter(([, expiry]) => expiry <= at.asOf);
+  const due = dueNow();
+  if (due.length <= LOG_DUE) {
+    p.logsTo = null;
+    return null;
+  }
+  // The logs were not whole or could not be had, and the positions are being read: that pass is finished first.
+  if (p.recheck) return null;
+  const oldest = due.reduce((a, [, expiry]) => Math.min(a, expiry), at.asOf);
+  // A block is at least a second, so the expiry's block is no earlier than this.
+  const back = BigInt(at.asOf - oldest + 120);
+  const start = at.number > back ? at.number - back : 0n;
+  let from = p.logsTo != null && p.logsTo >= start && p.logsTo <= at.number ? p.logsTo + 1n : start;
+  if (at.number - from > LOG_BACK) {
+    p.logsTo = null;
+    return null;
+  }
+  let range = LOG_START;
+  while (from <= at.number) {
+    stage(`read the settlements up to block ${from - 1n} of ${at.number}`);
+    const end = from + range - 1n < at.number ? from + range - 1n : at.number;
+    let logs;
+    try {
+      logs = await read(
+        () => client.getLogs({ address: core, event: settledEvent[0], fromBlock: from, toBlock: end }),
+        (err) => isRetryableRead(err) && (end === from || !mayBeTooMuch(err)),
+        3, // without the logs the positions are read, and that needs the time
+      );
+    } catch (err) {
+      if (err instanceof OutOfTime || end === from || !mayBeTooMuch(err)) throw err;
+      range = (end - from + 1n) / 2n;
+      continue;
+    }
+    for (const l of logs) p.open.delete(BigInt(decodeEventLog({ abi: settledEvent, data: l.data, topics: l.topics }).args.id));
+    p.logsTo = end;
+    from = end + 1n;
+    if (logs.length < LOG_FEW) range = range * 2n < LOG_CHUNK ? range * 2n : LOG_CHUNK;
+  }
+  const left = dueNow().map(([id]) => id).sort((a, b) => (a < b ? -1 : 1));
+  // Few left: they are all read, as for a small fixing.
+  if (left.length <= LOG_DUE) return null;
+  const step = left.length / LOG_DUE;
+  const sample = Array.from({ length: LOG_DUE }, (_, i) => left[Math.floor(i * step)]);
+  stage("checked the settlement logs against the positions");
+  const states = await inParallel(batches(sample, RECHECK_BATCH), RECHECK_PARALLEL, (ids) => read(() => positionsAt(client, core, ids, at.number)));
+  if (states.flat().some((pos) => Number(pos.state) !== OPEN)) {
+    p.logsTo = null;
+    // A pass over the positions starts, with none of them read yet; the next runs go on with it.
+    p.recheck = { to: 1n, asOf: at.asOf };
+    return null;
+  }
+  return sample.length;
+}
+
+/**
  * One check, at one block: the known Open positions whose expiry has passed
  * are read again (they are the only ones that can have settled), then every
  * id not read before. Both keep their progress as they go, so a check that
@@ -1436,9 +1645,10 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
   const core = cfg.core.toLowerCase();
   const deadline = Date.now() + budgetMs;
   const client = createPublicClient({ transport: http(cfg.rpcUrl, { timeout: 10_000, retryCount: 0 }) });
-  const read = <T>(fn: () => Promise<T>) => {
+  // Async, so that running out of time rejects this one read and not the ones already sent with it.
+  const read = async <T>(fn: () => Promise<T>, retryable?: (err: unknown) => boolean, tries?: number) => {
     if (Date.now() >= deadline) throw new OutOfTime();
-    return withRetry(fn, { deadline });
+    return withRetry(fn, { deadline, retryable, tries });
   };
   let progress: ScanProgress | undefined;
   let next = 0n;
@@ -1453,12 +1663,19 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
     progress = p;
     const from = p.scannedTo;
 
+    const asOf = Number(block.timestamp);
+    const followed = await followLogs(client as PublicClient, cfg.core, p, { number: block.number!, asOf }, read, (s) => (stage = s)).catch((err) => {
+      if (err instanceof OutOfTime) throw err;
+      // The logs cannot be had: the positions themselves are read, over as many runs as it takes.
+      p.recheck ??= { to: 1n, asOf };
+      return null;
+    });
+
     // Positions read Open before whose expiry has passed since: only these can
     // have settled. Those this pass already read after their expiry are not
-    // read again until it is complete.
-    const asOf = Number(block.timestamp);
+    // read again until it is complete. None when the logs told it.
     const done = p.recheck;
-    const due = [...p.open]
+    const due = followed != null ? [] : [...p.open]
       .filter(([id, expiry]) => expiry <= asOf && !(done && id < done.to && expiry <= done.asOf))
       .map(([id]) => id)
       .sort((a, b) => (a < b ? -1 : 1));
@@ -1511,7 +1728,8 @@ export async function observe(cfg: Config, prev: AlertState, now: number, budget
       next,
       from,
       scanned,
-      rechecked: due.length,
+      rechecked: followed ?? due.length,
+      ...(followed != null ? { byLogs: true } : {}),
       progress: p,
     };
   } catch (err) {
@@ -1549,7 +1767,8 @@ export interface ReportHold {
 export async function settlementReport(cfg: Config, expiry: number, hold: ReportHold, budgetMs = 60_000): Promise<SettlementReport> {
   const deadline = Date.now() + budgetMs;
   const client = createPublicClient({ transport: http(cfg.rpcUrl, { timeout: 10_000, retryCount: 0 }) });
-  const read = <T>(fn: () => Promise<T>, retryable?: (err: unknown) => boolean) => {
+  // Async, so that running out of time rejects this one read and not the ones already sent with it.
+  const read = async <T>(fn: () => Promise<T>, retryable?: (err: unknown) => boolean) => {
     if (Date.now() >= deadline) throw new OutOfTime();
     return withRetry(fn, { deadline, retryable });
   };
@@ -1740,7 +1959,7 @@ export async function deliver(target: Target, text: string, opts: { tries?: numb
 
 export const TEST_MESSAGE =
   "Writ Earn alert test: Earn settlement messages will be posted here. The figures below are examples, not real.\n" +
-  "If positions are still unsettled 10 min after a fixing: Writ Earn: 37 positions of the 2026-12-04 08:00 UTC fixing are still unsettled 10 min after expiry. Keeper 0xFCCF… 0.0094 ETH · Pyth ok.\n" +
+  "If settlement stands still: Writ Earn: SETTLEMENT HAS NOT STARTED. 37 positions of the 2026-12-04 08:00 UTC fixing are unsettled 6 min after expiry, and none of them has settled. Keeper 0xFCCF… 0.0094 ETH · Pyth ok.\n" +
   "Once every position of a Friday fixing is settled: Writ Earn: all 226 positions of the 2026-12-04 08:00 UTC fixing are settled, the last one 6 min after expiry. Settled by the keeper 226, by their writer 0, by another wallet 0. Example: (a link to one settlement transaction)";
 
 function summary(obs: Observation, prev: AlertState, now: number): string {
@@ -1752,7 +1971,7 @@ function summary(obs: Observation, prev: AlertState, now: number): string {
   const overdue = obs.groups.length ? obs.groups.map((g) => `${fmtExpiry(g.expiry)} ${g.count} (${fmtAge(now - g.expiry)})`).join("; ") : "none";
   const fresh = obs.scanned ? `${obs.scanned} new read (ids ${obs.from}-${obs.next - 1n})` : "no new ids";
   const open = (obs.open ?? []).reduce((n, g) => n + g.count, 0);
-  return `block ${obs.block} · ${fresh} · ${obs.rechecked ?? 0} past expiry read again · ${open} open of ${obs.next - 1n} · overdue: ${overdue}`;
+  return `block ${obs.block} · ${fresh} · ${obs.rechecked ?? 0} past expiry read again${obs.byLogs ? " (a sample; the rest by their logs)" : ""} · ${open} open of ${obs.next - 1n} · overdue: ${overdue}`;
 }
 
 function describe(events: AlertEvent[]): string {
@@ -1884,7 +2103,7 @@ export async function main(argv: string[], env: Record<string, string | undefine
     const { state: prev, warning } = readState(cfg.stateFile, cfg.core);
     if (warning) fail(warning);
     const obs = await observe(cfg, prev, now, Math.min(40_000, RUN_READ_MS));
-    const decided = decide(prev, obs, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec, report: cfg.report });
+    const decided = decide(prev, obs, now, { afterSec: cfg.afterSec, repeatSec: cfg.repeatSec, report: cfg.report, stallSec: cfg.stallSec, slowSec: cfg.slowSec });
     const next = decided.next;
     let events = decided.events;
     (obs.ok ? out : fail)(summary(obs, prev.core === cfg.core.toLowerCase() ? prev : emptyState(cfg.core), now));
