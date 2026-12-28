@@ -26,6 +26,7 @@ import {
   fmtUsdcPair,
 } from "@/lib/format";
 import { txLine, useTx, useWallet } from "@/lib/hooks";
+import { marketFull, marketFullText } from "@/lib/marketFull";
 import { QUOTE_RETRY_MS, quoteRetryable } from "@/lib/quoteRetry";
 import { aheadOf, localDeadline, needsFreshQuote, withLocalFreesAt } from "@/lib/quoteTiming";
 import {
@@ -216,7 +217,11 @@ export function Ticket({
   const makerRoom = floorLot(Math.min(market.maker?.active === false ? 0 : makerMax, notionalMax, globalRoom));
   const availableRoom = floorLot(Math.min(makerRoom, maxSize, capQty));
   const suggestSize = !!market.maker && qtyValid && qty > availableRoom + 1e-12 && Number.isFinite(availableRoom) && availableRoom >= minQty;
-  const sizeProblem = makerRoom < minQty
+  // Everyone's room together, not this size: no side, price or amount would fit. Not while this ticket holds a quote, which has its room.
+  const full = !quote && marketFull(limits);
+  const sizeProblem = full
+    ? marketFullText(now)
+    : makerRoom < minQty
     ? `The maker has no room for ${isPut ? "puts" : "calls"} at this price right now. Try the other side or check back soon.`
     : cap && capQty < minQty
     ? capHeldFor !== null
@@ -468,6 +473,7 @@ export function Ticket({
   // ---------------------------------------------------------------- CTA
   const cta = ((): { label: string; onClick?: () => void; href?: string; to?: string; disabled?: boolean } => {
     if (limits?.paused) return { label: "New positions are paused", disabled: true };
+    if (full && !wallet.wrongChain && !tx.busy) return { label: "Earn is full right now", disabled: true };
     if (!wallet.isConnected && sizeProblem) return { label: "Adjust the size to continue", disabled: true };
     if (!wallet.isConnected) {
       return {
@@ -587,7 +593,8 @@ export function Ticket({
             </button>
           )}
         </div></div>
-        {!suggestSize && sizeProblem && size !== "" && <p className="mt-2 text-[12px] text-bad" role="status">{sizeProblem}</p>}
+        {full && <div className="earn-capacity" role="status" data-testid="earn-full"><p>{sizeProblem}</p></div>}
+        {!full && !suggestSize && sizeProblem && size !== "" && <p className="mt-2 text-[12px] text-bad" role="status">{sizeProblem}</p>}
         {suggestSize && (
           <div className="earn-capacity" role="status" data-testid="earn-capacity">
             <p>Your {fmtBtc(qty)} BTC is unchanged. Available capacity is approximately {fmtBtc(availableRoom)} BTC right now.</p>

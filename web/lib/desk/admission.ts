@@ -144,7 +144,8 @@ export interface Admission {
   walletRoomUsdc?: bigint;
 }
 
-export type Refusal = "capacity" | "wallet_limit" | "wallet_cap";
+/** "market_full" is the whole market at its open-interest cap; gate.ts words it for the writer (marketFull.ts). */
+export type Refusal = "capacity" | "market_full" | "wallet_limit" | "wallet_cap";
 
 export interface WalletCapRefusal {
   capUsdc: bigint;
@@ -408,7 +409,7 @@ export function admit(ask: Ask, view: View, limits: Limits, nowMs: number, newNo
   if (limits.maxTotalNotional !== undefined && view.totalOpenNotional !== undefined) {
     const held = heldNotional - (pick?.need.notional ?? 0n) + max(pick?.need.notional ?? 0n, ask.notional ?? 0n);
     if (view.totalOpenNotional + held > limits.maxTotalNotional) {
-      throw new AdmissionRefused("The market is at its open-interest cap.", "capacity");
+      throw new AdmissionRefused("The market is at its open-interest cap.", "market_full");
     }
   }
 
