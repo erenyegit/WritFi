@@ -1,0 +1,147 @@
+/**
+ * What Portfolio says about one position: where it stands, what comes back and
+ * in which asset, and how far BTC is from its target. Amounts are the
+ * contract's own integers (USDC 1e6, BTC and prices 1e8), so a figure on screen
+ * is the figure that settles.
+ *
+ * No imports on purpose: the tests run this file directly.
+ */
+
+const OPEN = 1;
+const SETTLED = 2;
+
+/** The part of an on-chain position this file reads (OnchainPosition in abi.ts). */
+export interface PositionTerms {
+  isPut: boolean;
+  strike: bigint;
+  qty: bigint;
+  expiry: bigint;
+  collateral: bigint;
+  premium: bigint;
+  settlementPrice: bigint;
+  assigned: boolean;
+  state: number;
+}
+
+export interface Payment {
+  token: "USDC" | "BTC";
+  amount: bigint;
+}
+
+const ceilDiv = (a: bigint, b: bigint) => (a + b - 1n) / b;
+
+/** What the trade at the target is worth in USDC, rounded up as the contract does. */
+export const tradeUsdc = (p: Pick<PositionTerms, "strike" | "qty">) => ceilDiv(p.strike * p.qty, 10n ** 10n);
+
+/** What the writer locked. */
+export const locked = (p: PositionTerms): Payment => ({ token: p.isPut ? "USDC" : "BTC", amount: p.collateral });
+
+/** What reaches the writer's wallet at settlement. The premium, paid at opening, is not in it. */
+export const paid = (p: PositionTerms, trades: boolean): Payment =>
+  !trades ? locked(p) : p.isPut ? { token: "BTC", amount: p.qty } : { token: "USDC", amount: tradeUsdc(p) };
+
+/**
+ * Where a position stands: "running" until its fixing, "fixed" for the moment
+ * the price needs to publish, "due" once anyone can settle it, then "settled".
+ */
+export type Stage = "running" | "fixed" | "due" | "settled";
+
+export function stageOf(p: PositionTerms, now: number, settleAfterSec: number): Stage {
+  if (p.state !== OPEN) return "settled";
+  const expiry = Number(p.expiry);
+  return now < expiry ? "running" : now < expiry + settleAfterSec ? "fixed" : "due";
+}
+
+/** Whether the trade would happen at this price (USD). Exactly at the target it does not. */
+export const wouldTrade = (p: Pick<PositionTerms, "isPut" | "strike">, spot: number) => {
+  const strike = Number(p.strike) / 1e8;
+  return p.isPut ? spot < strike : spot > strike;
+};
+
+/** Where the target lies from today's price: percent, signed, and a place on a line with that price at 50. */
+export function targetPlace(strike: bigint, spot: number) {
+  const pct = (Number(strike) / 1e8 / spot - 1) * 100;
+  const reach = pct === 0 ? 0 : Math.min(45, Math.max(5, Math.abs(pct) * 3.4));
+  return { pct, at: 50 + Math.sign(pct) * reach };
+}
+
+/**
+ * The price per BTC with the premium counted in, USD 1e8, to a cent and cut
+ * against the writer: a buy price never reads lower than it is, a sale price
+ * never higher. Unlike the ticket's (earnScenario.ts), the strike may have cents.
+ */
+export function effectiveTarget(p: Pick<PositionTerms, "isPut" | "strike" | "qty" | "premium">): bigint | null {
+  if (p.qty <= 0n) return null;
+  const cent = 1_000_000n;
+  const all = p.strike * p.qty + (p.isPut ? -1n : 1n) * p.premium * 10n ** 10n;
+  return (p.isPut ? ceilDiv(all, p.qty * cent) : all / (p.qty * cent)) * cent;
+}
+
+/** How a settled position ended, in two words. */
+export const outcomeTitle = (p: PositionTerms) => (!p.assigned ? "Collateral returned" : p.isPut ? "Bought BTC" : "Sold BTC");
+
+/** Where BTC finished against the target. */
+export const finished = (p: Pick<PositionTerms, "strike" | "settlementPrice">) =>
+  p.settlementPrice < p.strike ? "below" : p.settlementPrice > p.strike ? "above" : "exactly at";
+
+type Row<P> = { id: bigint; pos: P };
+
+/** Open positions: the ones waiting to settle first, then the nearest expiry; newest first within one. */
+export function openOrder<P extends PositionTerms>(rows: readonly Row<P>[]): Row<P>[] {
+  return rows
+    .filter((r) => r.pos.state === OPEN)
+    .sort((a, b) => Number(a.pos.expiry - b.pos.expiry) || (a.id < b.id ? 1 : -1));
+}
+
+/** Settled positions: the latest expiry first, newest first within one. */
+export function historyOrder<P extends PositionTerms>(rows: readonly Row<P>[]): Row<P>[] {
+  return rows
+    .filter((r) => r.pos.state === SETTLED)
+    .sort((a, b) => Number(b.pos.expiry - a.pos.expiry) || (a.id < b.id ? 1 : -1));
+}
+
+/** What the open positions lock and paid, and what every position ever paid. */
+export function totals(rows: readonly Row<PositionTerms>[]) {
+  const t = { usdc: 0n, btc: 0n, openPremium: 0n, premium: 0n };
+  for (const { pos } of rows) {
+    t.premium += pos.premium;
+    if (pos.state !== OPEN) continue;
+    t.openPremium += pos.premium;
+    if (pos.isPut) t.usdc += pos.collateral;
+    else t.btc += pos.collateral;
+  }
+  return t;
+}
+
+/** An Earn link with the same side, target and amount; the date is left to the page, which takes the next listed one. */
+export function sameTermsHref(p: Pick<PositionTerms, "isPut" | "strike" | "qty">): string {
+  const frac = (p.qty % 10n ** 8n).toString().padStart(8, "0").replace(/0+$/, "");
+  const qty = `${p.qty / 10n ** 8n}${frac ? `.${frac}` : ""}`;
+  // Earn lists whole dollars; a short test position's target can lie between two.
+  return `/earn?side=${p.isPut ? "put" : "call"}&strike=${(p.strike + 5n * 10n ** 7n) / 10n ** 8n}&qty=${qty}`;
+}
+
+/** The page's address: the wallet looked up, the open tab and the receipt on screen. */
+export interface PortfolioPlace {
+  addr: string | null;
+  history: boolean;
+  receipt: bigint | null;
+}
+
+export function readPlace(q: { get(name: string): string | null }): PortfolioPlace {
+  const receipt = q.get("receipt");
+  return {
+    addr: q.get("addr"),
+    history: q.get("tab") === "history",
+    receipt: receipt !== null && /^\d{1,15}$/.test(receipt) ? BigInt(receipt) : null,
+  };
+}
+
+export function placeHref(p: PortfolioPlace): string {
+  const q = new URLSearchParams();
+  if (p.addr) q.set("addr", p.addr);
+  if (p.history) q.set("tab", "history");
+  if (p.receipt !== null) q.set("receipt", String(p.receipt));
+  const s = q.toString();
+  return s ? `/positions?${s}` : "/positions";
+}

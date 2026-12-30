@@ -9,6 +9,8 @@ const day = (ts: number, options: Intl.DateTimeFormatOptions, timeZone?: string)
 export const shortDay = (ts: number) => day(ts, { month: "short", day: "numeric" }, "UTC");
 /** "Fri, Jan 1", in UTC. */
 export const weekDay = (ts: number) => day(ts, { weekday: "short", month: "short", day: "numeric" }, "UTC");
+/** "Jan 1, 2027", in UTC. */
+export const longDay = (ts: number) => day(ts, { month: "short", day: "numeric", year: "numeric" }, "UTC");
 /** "Fri, Jan 1, 2027 · 08:00 UTC". */
 export const utcStamp = (ts: number) =>
   `${day(ts, { weekday: "short", month: "short", day: "numeric", year: "numeric" }, "UTC")} · ${fmtTimeUtc(ts)}`;
