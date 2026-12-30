@@ -7,7 +7,8 @@
 .st-head,
 .st-foot { justify-content: space-between; }
 .st-card { padding: 28px 31px 22px; }
-.st-head { align-items: flex-start; }
+/* The status goes to a line of its own when the day and its times need the width. */
+.st-head { align-items: flex-start; flex-wrap: wrap; }
 .earn-ui .st-head h1,
 .earn-ui .st-head h2 { font-size: 1.6rem; letter-spacing: -.045em; font-weight: 715; }
 .st-head small { margin-top: 6px; }
@@ -15,7 +16,10 @@
 .st-stats { display: grid; grid-template-columns: 1.1fr 1.25fr 1fr; gap: 20px; margin: 27px 0 19px; }
 .st-stats .pf-stack span { font-size: .89rem; }
 .st-stats .pf-stack b { font-size: clamp(1.3rem,2.3cqw,1.85rem); letter-spacing: -.045em; font-weight: 690; }
-.st-bar { height: 6px; overflow: hidden; border-radius: 4px; background: var(--line); }
+.earn-ui .st-took { display: block; margin-top: 3px; font-size: .86rem; letter-spacing: 0; font-weight: 500; color: var(--sub); }
+.st-progress { display: flex; align-items: center; gap: 13px; }
+.st-progress b { font-size: .95rem; color: var(--accent); }
+.st-bar { flex: 1; height: 6px; overflow: hidden; border-radius: 4px; background: var(--line); }
 .st-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
 [data-stage="completed"] .st-bar span { background: var(--pos); }
 .earn-ui .st-say { margin-top: 15px; color: var(--body); font-size: .93rem; line-height: 1.55; }
@@ -27,6 +31,8 @@
 .pf-badge.st-waiting { color: #8a5a00; }
 [data-theme="night"] .pf-badge.st-waiting { color: #f3c264; }
 .pf-badge.st-settling { color: var(--accent); }
+.pf-badge.st-unread,
+.pf-badge.st-none { color: var(--sub); }
 .pf-badge.st-incomplete { color: var(--neg); }
 
 .earn-ui .st-past { margin: 33px 0 14px; }
@@ -43,7 +49,8 @@
   .earn-ui .st-head h1,
   .earn-ui .st-head h2 { font-size: 1.22rem; }
   .st-head small { font-size: .8rem; }
-  .st-head .pf-badge { margin-top: 4px; font-size: .82rem; }
+  .st-head { gap: 4px 12px; }
+  .st-head .pf-badge { margin-top: 4px; font-size: .82rem; white-space: nowrap; }
   .st-stats { grid-template-columns: 1fr 1fr; gap: 15px 12px; margin: 19px 0 16px; }
   .st-stats .pf-stack span { font-size: .8rem; }
   .st-stats .pf-stack b { font-size: 1.16rem; }
@@ -58,4 +65,5 @@
   .st-list .pf-lrow small { margin: 2px 0 0; }
   .st-list .pf-badge { align-self: start; margin-top: 3px; }
   .st-list i { display: inline; }
+  .st-list .pf-lrow > span > span { text-align: right; }
 }

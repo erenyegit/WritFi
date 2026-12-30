@@ -13,7 +13,7 @@ export function generateMetadata({ params }: Props): Metadata {
   const expiry = expiryOfDay(params.day);
   if (expiry === null) return {};
   const title = `${longDay(expiry)} settlement`;
-  const description = `Writ Earn's ${longDay(expiry)} expiry: its BTC settlement price and the positions settled on the chain.`;
+  const description = `Writ Earn's weekly expiry of ${longDay(expiry)}: its BTC settlement price and the positions settled on the chain.`;
   // openGraph set here drops the site's inherited image, so it is named again.
   const images = [{ url: "/opengraph-image", width: 1200, height: 630, alt: "Writ Fi" }];
   return {
