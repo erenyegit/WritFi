@@ -13,7 +13,7 @@
 .earn-ui .st-head h2 { font-size: 1.6rem; letter-spacing: -.045em; font-weight: 715; }
 .st-head small { margin-top: 6px; }
 .st-head .pf-badge { margin-top: 9px; font-size: .92rem; }
-.st-stats { display: grid; grid-template-columns: 1.1fr 1.25fr 1fr; gap: 20px; margin: 27px 0 19px; }
+.st-stats { display: grid; align-items: start; grid-template-columns: 1.1fr 1.25fr 1fr; gap: 20px; margin: 27px 0 19px; }
 .st-stats .pf-stack span { font-size: .89rem; }
 .st-stats .pf-stack b { font-size: clamp(1.3rem,2.3cqw,1.85rem); letter-spacing: -.045em; font-weight: 690; }
 .earn-ui .st-took { display: block; margin-top: 3px; font-size: .86rem; letter-spacing: 0; font-weight: 500; color: var(--sub); }
