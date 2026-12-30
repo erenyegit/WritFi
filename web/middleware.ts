@@ -18,7 +18,7 @@ import type { ExpiryRecord, SettlementBook } from "./lib/settlements";
  * - Nobody can sign in here, so Writ Points shows a made-up account over the
  *   live site's signed-out answer. /early?sample=<name> picks which (SAMPLES).
  * - The Settlement Center's records are made up too, and the page says so.
- *   /settlements?sample=<done|settling|waiting|incomplete> picks the latest one's state.
+ *   /settlements?sample=<done|settling|waiting|incomplete|unread|none> picks the latest one's state.
  */
 const LIVE = "https://writ.fi";
 const READS = new Set([
@@ -77,7 +77,7 @@ const WEEKS = [
   [46_810.94, 312, 133],
   [45_377.61, 128, 96],
 ] as const;
-const BOOKS = new Set(["done", "settling", "waiting", "incomplete"]);
+const BOOKS = new Set(["done", "settling", "waiting", "incomplete", "unread", "none"]);
 const BOOK_COOKIE = "earn_preview_settlements";
 function sampleBook(name: string): SettlementBook {
   const now = Math.floor(Date.now() / 1000);
@@ -100,6 +100,10 @@ function sampleBook(name: string): SettlementBook {
     asOf = latest + 812;
   } else if (name === "incomplete") {
     Object.assign(records[0], { total: null });
+  } else if (name === "unread") {
+    records.shift();
+  } else if (name === "none") {
+    Object.assign(records[0], { price: null, total: 0, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null });
   }
   return { asOf, records, sample: true };
 }
