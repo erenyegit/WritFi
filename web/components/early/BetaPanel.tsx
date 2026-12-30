@@ -93,7 +93,7 @@ export function BetaNotes({ beta }: { beta: BetaView }) {
       {state === "team" && (
         <p>
           Team access is on for this wallet: short test positions, with strikes on both sides of spot.{" "}
-          <Link href="/earn#test-positions">Open the desk</Link>
+          <Link href="/earn#test-positions">Open Earn</Link>
         </p>
       )}
       {trades && service.pyth === "down" && <p>Pyth is not answering right now, so settlement waits until it does.</p>}

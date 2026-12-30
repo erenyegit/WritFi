@@ -1,7 +1,7 @@
 // node --test web/tests
 //
 // Early access as the page shows it: a first load that failed recovers by
-// itself, a contest that closed is not a step still to come, and the team's
+// itself, a contest that closed is not listed, and the team's
 // page says which wallets a gift leaves out and offers no past closing time.
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, test } from "node:test";
@@ -18,7 +18,7 @@ const { AccountPanel } = await import("../components/early/AccountPanel.tsx");
 const { Leaderboard } = await import("../components/early/Leaderboard.tsx");
 const { PointsCard } = await import("../components/early/PointsCard.tsx");
 const { QuestBoard } = await import("../components/early/QuestBoard.tsx");
-const { listedQuests, missedContest, QUESTS } = await import("../lib/early/quests.ts");
+const { listedQuests, QUESTS } = await import("../lib/early/quests.ts");
 const { default: AdminPage } = await import("../app/(desk)/early/admin/page.tsx");
 
 const ME = {
@@ -112,28 +112,33 @@ const open = (c) => ({ testnet: true, follow: true, post: true, connect: true, f
 const steps = QUESTS.map((x) => x.id);
 const panel = (done, c) => mount(h(AccountPanel, { loading: false, account: pass({ done }), invited: false, open: open(c), auth: {} })).text();
 
-test("account panel: a contest that closed without an entry does not keep the steps from being all done", () => {
+test("a contest is listed only while it takes entries: once closed it is gone for everyone, and in no count", () => {
   const rest = steps.filter((id) => id !== "explain_option");
-  assert.match(panel(rest, contest(false)), new RegExp(`${rest.length} / ${rest.length}All done`));
+  const listed = (c, done = []) => listedQuests(open(c), done).map((q) => q.id);
+  assert.deepEqual(listed(contest(true)), steps);
+  assert.deepEqual([listed(contest(false)), listed(null)], [rest, rest]);
+  assert.deepEqual(listed(contest(false), steps), rest, "also for a wallet that entered");
   assert.match(panel(rest, contest(true)), new RegExp(`${rest.length} / ${steps.length}Keep going`), "while it is open it is a step to do");
-  assert.match(panel(steps, contest(false)), new RegExp(`${steps.length} / ${steps.length}All done`), "an entry sent counts");
+  for (const done of [rest, steps]) assert.match(panel(done, contest(false)), new RegExp(`${rest.length} / ${rest.length}All done`));
   assert.match(panel(rest.slice(1), contest(false)), /Keep going/);
 });
 
-test("steps board: its total leaves the missed contest out, as the account panel's does, and still lists it", () => {
-  const board = (c) => {
-    const account = pass({ done: [] });
-    return mount(h(QuestBoard, { loading: false, account, open: open(c), steps: stepsView(account, open(c), null), inviteUrl: "", auth: {} })).text();
-  };
-  const title = QUESTS.find((x) => x.id === "explain_option").title;
-  assert.ok(board(contest(false)).includes(`0 / ${steps.length - 1}`) && board(contest(false)).includes(title));
-  assert.ok(board(contest(true)).includes(`0 / ${steps.length}`));
+const board = (c, account = pass({ done: [] })) =>
+  mount(h(QuestBoard, { loading: false, account, open: open(c), steps: stepsView(account, open(c), null), inviteUrl: "", auth: {} }));
+
+test("steps board: Start, On-chain, Social, numbered 1 to the last with no gap", () => {
+  const ui = board(contest(false));
+  assert.deepEqual(ui.find("section").map((p) => p["aria-labelledby"]), ["tasks", "steps-start", "steps-onchain", "steps-social"]);
+  const numbers = ui.find("span").filter((p) => p.className === "pts-tile").map((p) => p.children);
+  assert.deepEqual(numbers, Array.from({ length: steps.length - 1 }, (_, i) => i + 1));
+  assert.ok(ui.text().includes(`0 / ${steps.length - 1}`) && !ui.text().includes("New"));
+  assert.ok(!ui.text().includes(QUESTS.find((x) => x.id === "explain_option").title));
 });
 
-test("a missed contest stays listed", () => {
-  assert.ok(listedQuests(open(contest(false)), []).some((x) => x.id === "explain_option"));
-  assert.deepEqual(steps.filter((id) => missedContest(id, open(contest(false)), [])), ["explain_option"]);
-  assert.equal(missedContest("explain_option", open(null), []), false);
+test("friends: how many joined and how many of them qualified, the same words on the pass", () => {
+  const account = pass({ referrals: { counted: 2, joined: 5, points: 240, recent: [] } });
+  const text = mount(h(AccountPanel, { loading: false, account, invited: false, open: open(null), auth: {} })).text();
+  assert.match(text, /Friends5 joined · 2 qualified/);
 });
 
 // ---------------------------------------------------------------- the steps, and what a pass is made of
@@ -143,7 +148,7 @@ const states = (account, o = open(contest(false)), beta = null) =>
 
 test("steps: the first one still to do is the one pointed at, and only that one", () => {
   const s = states(pass({ done: ["waitlist", "follow_x"] }));
-  assert.deepEqual([s.waitlist, s.follow_x, s.post_x, s.like_x, s.explain_option, s.testnet], ["done", "done", "current", "open", "closed", "open"]);
+  assert.deepEqual([s.waitlist, s.testnet, s.follow_x, s.post_x], ["done", "current", "done", "open"], "the first position comes before X");
   assert.equal(Object.values(s).filter((x) => x === "current").length, 1);
   assert.equal(states(null).waitlist, "current", "signed out, it is the sign-in");
 });

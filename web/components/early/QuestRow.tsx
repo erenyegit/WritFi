@@ -88,7 +88,7 @@ export function QuestRow({ quest, step, state, betaOnly, expanded, onToggle, loa
             {quest.isNew && !done && <Tag tone="brand">New</Tag>}
             {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
             {/* Say "Soon" only once it is known. */}
-            {closed && !loading && <Tag>{betaOnly ? "Beta group" : quest.prize ? "Closed" : "Soon"}</Tag>}
+            {closed && !loading && <Tag>{betaOnly ? "Beta group" : "Soon"}</Tag>}
             {quest.prize && <small>{quest.prize}</small>}
             {quest.id === "testnet" && tiersAhead && (
               <small>
@@ -161,14 +161,6 @@ function Controls({
 }: ControlsProps) {
   if (loading) return null;
   if (quest.id === "explain_option" && account?.contest) return <ContestEntry entry={account.contest} />;
-  if (quest.id === "explain_option" && state === "closed" && contest && !contest.open) {
-    return (
-      <p className="pts-hint">
-        Entries closed{contest.closesAt ? ` on ${fmtContestClose(contest.closesAt)}` : ""}. The team is picking the
-        winners.
-      </p>
-    );
-  }
   if (state === "done") {
     // A pass shown by its total alone (Account.breakdown) says the step is done, not what it added.
     const totalOnly = account?.breakdown === false;
@@ -184,7 +176,7 @@ function Controls({
               : "Added to your pass"}
         {quest.id === "testnet" && (
           <Link href="/earn#test-positions" className="pf-link">
-            Open the desk
+            Open Earn
           </Link>
         )}
       </p>
@@ -735,7 +727,7 @@ function TestnetStep({ onAccount }: { onAccount: (a: Account) => void }) {
     <div>
       <div className="pts-row">
         <Link href="/earn" className="pf-button pf-solid">
-          Open the desk
+          Open Earn
         </Link>
         <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
           {step.busy ? "Checking…" : "Check my wallet"}

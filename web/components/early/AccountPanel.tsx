@@ -5,7 +5,7 @@ import { useAccount } from "wagmi";
 import { DialogPanel } from "@/components/earn/EarnDialog";
 import { WalletButton } from "@/components/WalletButton";
 import type { SignIn } from "@/lib/early/client";
-import { isStepOpen, listedQuests, missedContest, type OpenSteps } from "@/lib/early/quests";
+import { isStepOpen, listedQuests, type OpenSteps } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
 import { shortWallet } from "./WalletAvatar";
@@ -64,7 +64,7 @@ function SignedIn({ account, open, auth }: { account: Account; open: OpenSteps; 
   const { address } = useAccount();
   const switched = !!address && address.toLowerCase() !== account.address.toLowerCase();
   // Out of every listed step, as the steps board counts; one not open yet is "soon", not missing.
-  const listed = listedQuests(open, account.done).filter((q) => !missedContest(q.id, open, account.done));
+  const listed = listedQuests(open, account.done);
   const available = listed.filter((q) => isStepOpen(q.id, open) || account.done.includes(q.id));
   const done = listed.filter((q) => account.done.includes(q.id)).length;
   const toDo = available.filter((q) => !account.done.includes(q.id) && !(q.id === "testnet" && account.pending?.firstOption)).length;
@@ -74,7 +74,7 @@ function SignedIn({ account, open, auth }: { account: Account; open: OpenSteps; 
     <>
       <dl className="pts-stats">
         <Stat label="Tasks done" value={`${done} / ${listed.length}`} sub={progress} />
-        <Stat label="Friends" value={String(account.referrals.counted)} sub={`of ${account.referrals.joined} joined`} />
+        <Stat label="Friends" value={friendsLine(account)} />
         <Stat
           label="X account"
           value={account.x ? `@${account.x}` : "Not linked"}
@@ -104,12 +104,16 @@ function SignedIn({ account, open, auth }: { account: Account; open: OpenSteps; 
   );
 }
 
-function Stat({ label, value, sub }: { label: string; value: string; sub: string }) {
+/** "5 joined · 2 qualified": the same words on the pass and under the invite link. */
+export const friendsLine = ({ referrals }: Account) =>
+  `${referrals.joined.toLocaleString("en-US")} joined · ${referrals.counted.toLocaleString("en-US")} qualified`;
+
+function Stat({ label, value, sub }: { label: string; value: string; sub?: string }) {
   return (
     <div>
       <dt>{label}</dt>
       <dd title={value}>{value}</dd>
-      <dd>{sub}</dd>
+      {sub && <dd>{sub}</dd>}
     </div>
   );
 }

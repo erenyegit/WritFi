@@ -205,7 +205,7 @@ export default function EarlyAccessPage() {
         {(live || PUBLIC_SITE) && (
           <div className="pf-tools">
             <Link href="/earn#test-positions" className="pf-button">
-              {live ? "Open beta desk" : "Open the desk"}
+              Open Earn
             </Link>
           </div>
         )}
