@@ -1,14 +1,6 @@
 import { longDay } from "@/lib/earnDates";
-import { daysOf, type SideFilter, type SortBy } from "@/lib/positionView";
+import { daysOf, type Choice, type SideFilter, type SortBy } from "@/lib/positionView";
 import type { Row } from "@/lib/usePositions";
-
-/** What a list shows and in which order. */
-export interface Pick {
-  side: SideFilter;
-  /** One expiry day (daysOf), or null for all of them. */
-  day: number | null;
-  by: SortBy;
-}
 
 const SIDES: [SideFilter, string][] = [
   ["all", "All"],
@@ -37,9 +29,9 @@ export function Filters({
 }: {
   /** All of the list's rows, which say what days there are. */
   rows: Row[];
-  pick: Pick;
+  pick: Choice;
   past: boolean;
-  onPick: (to: Partial<Pick>) => void;
+  onPick: (to: Partial<Choice>) => void;
 }) {
   const days = daysOf(rows);
   // With one day there is none to choose or order by, and the list is newest first.
@@ -58,7 +50,7 @@ export function Filters({
       {days.length > 1 && (
         <select
           aria-label="Expiry"
-          value={pick.day !== null && days.includes(pick.day) ? pick.day : ""}
+          value={pick.day ?? ""}
           onChange={(e) => onPick({ day: e.target.value ? Number(e.target.value) : null })}
         >
           <option value="">All expiries</option>

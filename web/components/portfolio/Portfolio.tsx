@@ -8,15 +8,28 @@ import { useAccount } from "wagmi";
 
 import { PositionState } from "@/lib/abi";
 import { txUrl } from "@/lib/addresses";
-import { fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
+import { fmtAge, fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { missingText, PORTFOLIO_TEXT, portfolioView } from "@/lib/portfolioView";
-import { historyOrder, narrow, openOrder, placeHref, readPlace, sortRows, totals, type PortfolioPlace } from "@/lib/positionView";
+import {
+  canFilter,
+  EVERYTHING,
+  historyOrder,
+  inForce,
+  narrow,
+  openOrder,
+  placeHref,
+  priceIsOld,
+  readPlace,
+  sortRows,
+  totals,
+  type PortfolioPlace,
+} from "@/lib/positionView";
 import { usePositionIds, usePositions } from "@/lib/usePositions";
 import { requestWalletConnect, WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 import { EarnDialog, Note } from "../earn/EarnDialog";
-import { Filters, type Pick } from "./Filters";
+import { Filters } from "./Filters";
 import { History } from "./History";
 import { LineArt, money, Stack } from "./parts";
 import { PositionCard } from "./PositionCard";
@@ -26,15 +39,33 @@ import { SettleQueue } from "./SettleQueue";
 /** Cards and history rows shown at first, and added by each "Show more": a wallet can have hundreds. */
 const CARDS = 10;
 const ROWS = 25;
-/** Fewer than this and there is nothing to filter. */
-const FILTER_FROM = 4;
-const EVERYTHING: Pick = { side: "all", day: null, by: "date" };
+
+/** BTC's price, when this page first saw it, and whether that is too long ago to call it today's. */
+interface Spot {
+  usd: number;
+  seen: number;
+  old: boolean;
+}
+
+/** `spot` is null until there is a price; `failed` says the first one could not be read. */
+function useSpot(now: number): { spot: Spot | null; failed: boolean } {
+  const { market, error } = useMarket(30_000);
+  // Timed by this device's own clock, so one that is set wrong does not make a fresh price look old.
+  const [last, setLast] = useState<{ usd: number; at: number; seen: number } | null>(null);
+  if (market && market.spot.at !== last?.at) {
+    setLast({ usd: market.spot.usd, at: market.spot.at, seen: Math.floor(Date.now() / 1000) });
+  }
+  return {
+    spot: last && { usd: last.usd, seen: last.seen, old: priceIsOld(last.seen, now) },
+    failed: !last && error !== null,
+  };
+}
 
 export function Portfolio() {
   const { address } = useAccount();
   const place = readPlace(useSearchParams());
   const now = useNow(1000);
-  const { market } = useMarket(30_000);
+  const { spot, failed } = useSpot(now);
   const [looking, setLooking] = useState(false);
 
   const asked = place.addr && isAddress(place.addr) ? place.addr : null;
@@ -79,7 +110,7 @@ export function Portfolio() {
       {shown ? (
         // Keyed by address: a failed read keeps the last good one on screen,
         // and that must never be another wallet's positions.
-        <Book key={shown} addr={shown} now={now} spot={market?.spot.usd} own={!other} place={place} go={go} />
+        <Book key={shown} addr={shown} now={now} spot={spot} noSpot={failed} own={!other} place={place} go={go} />
       ) : (
         <div className="earn-sheet pf-empty">
           <h2>Connect a wallet to see your positions</h2>
@@ -145,13 +176,15 @@ function Book({
   addr,
   now,
   spot,
+  noSpot,
   own,
   place,
   go,
 }: {
   addr: `0x${string}`;
   now: number;
-  spot?: number;
+  spot: Spot | null;
+  noSpot: boolean;
   own: boolean;
   place: PortfolioPlace;
   go: (to: Partial<PortfolioPlace>, step?: boolean) => void;
@@ -217,8 +250,10 @@ function Book({
   }
 
   const all = place.history ? history : open;
-  const pick = picks[place.history ? "history" : "open"];
-  const list = sortRows(narrow(all, pick.side, pick.day), pick.by, spot);
+  const pick = inForce(all, picks[place.history ? "history" : "open"]);
+  // The last price still orders the list; only a fresh one says how a position would end.
+  const list = sortRows(narrow(all, pick.side, pick.day), pick.by, spot?.usd);
+  const today = spot && !spot.old ? spot.usd : undefined;
   const most = place.history ? limit.history : limit.open;
   return (
     <>
@@ -243,13 +278,25 @@ function Book({
           </button>
         ))}
         {place.history && <span className="pf-hint">Select a row to view the receipt</span>}
-        {spot !== undefined && (
+        {today !== undefined && (
           <span className={place.history ? "pf-spot pf-past" : "pf-spot"} data-testid="portfolio-spot">
-            BTC<i> / USD</i> <b>{fmtUsd(spot)}</b>
+            BTC<i> / USD</i> <b>{fmtUsd(today)}</b>
           </span>
         )}
       </div>
-      {all.length >= FILTER_FROM && (
+      {(spot?.old || noSpot) && (
+        <p className="pf-line pf-old" role="status" data-testid="portfolio-spot-old">
+          {spot ? (
+            <>
+              <b>BTC price is not updating.</b> Last price: {fmtUsd(spot.usd)}, {fmtAge(spot.seen, now)}.
+            </>
+          ) : (
+            <b>BTC price is unavailable right now.</b>
+          )}{" "}
+          {!place.history && open.length > 0 && "Results at today's price will show again once it updates."}
+        </p>
+      )}
+      {canFilter(all) && (
         <Filters
           key={String(place.history)}
           rows={all}
@@ -303,7 +350,7 @@ function Book({
               key={String(r.id)}
               row={r}
               now={now}
-              spot={spot}
+              spot={today}
               own={own}
               onSettled={(id, hash) => {
                 setSettled({ id, hash });

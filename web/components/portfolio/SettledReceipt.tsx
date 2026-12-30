@@ -33,10 +33,10 @@ export function SettledReceipt({ row, own, onBack }: { row: Row; own: boolean; o
   const save = async () => {
     setNote(null);
     const ok = await saveReceipt({
-      id: String(id),
       title,
       term: pos.assigned ? `${qty} at ${strike}` : term,
       date: longDay(Number(pos.expiry)),
+      day: new Date(Number(pos.expiry) * 1000).toISOString().slice(0, 10),
       rows: [
         ["Target", strike],
         ["BTC at expiry", price],

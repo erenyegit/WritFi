@@ -7,9 +7,10 @@ import { useAccount } from "wagmi";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { useInviteRef } from "@/lib/early/client";
 import { openingScenario, scenarioRange } from "@/lib/earnScenario";
-import { fmtBtc, fmtUsd, fmtUsd0 } from "@/lib/format";
+import { fmtBtc, fmtUsd } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { marketFull, marketFullText } from "@/lib/marketFull";
+import { askedStrike } from "@/lib/positionView";
 import { useAmount } from "@/lib/useAmount";
 import { useTicket, type Side } from "@/lib/useTicket";
 import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
@@ -50,14 +51,14 @@ export function EarnExperience() {
 function asked() {
   const q = new URLSearchParams(window.location.search);
   const expiry = Number(q.get("expiry"));
-  const strike = Number(q.get("strike"));
   const qty = q.get("qty");
+  /** From a receipt's "Reuse amount & target". */
+  const reuse = q.get("reuse") === "1";
   return {
     side: (q.get("side") === "call" ? "call" : "put") as Side,
     expiry: Number.isInteger(expiry) && expiry > 0 ? expiry : null,
-    strike: Number.isSafeInteger(strike) && strike > 0 ? strike : null,
-    /** From a receipt's "Reuse amount & target". */
-    reuse: q.get("reuse") === "1",
+    strike: askedStrike(q.get("strike"), reuse),
+    reuse,
     qty: qty && /^\d*\.?\d*$/.test(qty) && qty.length <= 20 ? qty : "0.01",
   };
 }
@@ -170,7 +171,7 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
       </span>
     ),
     missed !== null &&
-      `Your earlier target, ${fmtUsd0(missed)}, is no longer listed. Choose a new target below; your amount, ${amount.text} BTC, is kept.`,
+      `Your earlier target, ${fmtUsd(missed, Number.isInteger(missed) ? 0 : 2)}, is no longer listed. Choose a new target below; your amount, ${amount.text} BTC, is kept.`,
     gone && "That price or date is no longer listed. We selected an available alternative; your amount is unchanged.",
     beta?.state === "closed" && (
       <>
