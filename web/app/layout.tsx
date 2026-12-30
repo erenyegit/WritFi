@@ -5,6 +5,7 @@ import "./globals.css";
 import "./earn.css";
 import "./portfolio.css";
 import "./points.css";
+import "./settlements.css";
 
 // The faces ship in app/fonts: the latin files Google Fonts serves, under the
 // SIL Open Font License. Fetching them at build time failed on the VPS, where

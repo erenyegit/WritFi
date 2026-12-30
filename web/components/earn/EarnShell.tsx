@@ -21,6 +21,7 @@ const TRADER_URL = "https://demo.writ.fi/";
 const SECTIONS = [
   { href: "/earn", label: "Earn" },
   { href: "/positions", label: "Portfolio" },
+  { href: "/settlements", label: "Settlements" },
   { href: "/early", label: "Writ Points" },
 ];
 
@@ -40,7 +41,7 @@ export function EarnShell({
   const close = () => setOpen(null);
   const pathname = usePathname();
   // "/" is Earn too.
-  const here = SECTIONS.find((s) => s.href === pathname) ?? SECTIONS[0];
+  const here = SECTIONS.find((s) => pathname === s.href || pathname.startsWith(`${s.href}/`)) ?? SECTIONS[0];
 
   // The explainer has an address, /#how, which the other pages' footers link to.
   useEffect(() => {
