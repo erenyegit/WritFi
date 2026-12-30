@@ -12,6 +12,8 @@ import { NextResponse, type NextRequest } from "next/server";
  * - Only the GET endpoints below are passed on to writ.fi, without the
  *   visitor's cookies. Everything else under /api answers 404: no sign-in, no
  *   points, no cron.
+ * - Nobody can sign in here, so Writ Points shows a made-up account over the
+ *   live site's signed-out answer. /early?sample=<name> picks which (SAMPLES).
  */
 const LIVE = "https://writ.fi";
 const READS = new Set([
@@ -24,6 +26,41 @@ const READS = new Set([
   "/api/settlement/due",
   "/api/early/board",
 ]);
+
+/** Made-up accounts for Writ Points; null is signed out. No real wallet, name or number is in them. */
+const member = {
+  address: "0xABc4000000000000000000000000000000007e21",
+  code: "SAMPLE",
+  points: 2335,
+  rank: 1204,
+  total: 51344,
+  x: "sample_account",
+  invited: false,
+  articleOpened: false,
+  gifts: 250,
+  trades: { counted: 9, extra: 420 },
+  contest: null,
+  breakdown: true,
+  pending: null,
+  done: ["waitlist", "follow_x", "post_x", "like_x", "testnet"],
+  referrals: {
+    counted: 2,
+    joined: 5,
+    points: 1065,
+    recent: [
+      { username: "sample_friend_1", base: 120, audience: 750, verified: 75, total: 945, tier: "25K+", at: "2026-12-20" },
+      { username: "sample_friend_2", base: 120, audience: 0, verified: 0, total: 120, tier: null, at: "2026-12-18" },
+    ],
+  },
+};
+const alone = { counted: 0, joined: 0, points: 0, recent: [] };
+const SAMPLES: Record<string, object | null> = {
+  member,
+  new: { ...member, points: 100, rank: 30412, x: null, gifts: 0, trades: { counted: 0, extra: 0 }, done: ["waitlist"], referrals: alone },
+  out: null,
+};
+const SAMPLE_COOKIE = "earn_preview_sample";
+const sampleOf = (name: string | null | undefined) => (name && Object.hasOwn(SAMPLES, name) ? name : null);
 
 const COOKIE = "earn_preview";
 const ENTER = "/preview-enter";
@@ -94,6 +131,15 @@ export async function middleware(req: NextRequest) {
     return form(inside(pathname + search), 401);
   }
 
+  if (pathname === "/api/early/me" && req.method === "GET") {
+    const live = await fetch(`${LIVE}/api/early/me`, { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .catch(() => null);
+    if (!live) return Response.json({ error: "The live site did not answer." }, { status: 502, headers: QUIET });
+    const name = sampleOf(req.cookies.get(SAMPLE_COOKIE)?.value) ?? "member";
+    return Response.json({ ...live, account: SAMPLES[name] }, { headers: QUIET });
+  }
+
   if (pathname.startsWith("/api/")) {
     if (req.method !== "GET" || !READS.has(pathname)) {
       return Response.json({ error: "Not part of this preview." }, { status: 404, headers: QUIET });
@@ -111,5 +157,7 @@ export async function middleware(req: NextRequest) {
 
   const res = NextResponse.next();
   res.headers.set("X-Robots-Tag", QUIET["X-Robots-Tag"]);
+  const sample = pathname === "/early" ? sampleOf(req.nextUrl.searchParams.get("sample")) : null;
+  if (sample) res.headers.append("Set-Cookie", `${SAMPLE_COOKIE}=${sample}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
   return res;
 }
