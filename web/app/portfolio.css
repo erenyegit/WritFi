@@ -17,7 +17,7 @@
 .pf-link { color: var(--accent) !important; font-weight: 660; font-size: .88rem; line-height: 1.3; text-underline-offset: 3px; }
 .pf-line .pf-link,
 .pf-back .pf-link { padding-block: 4px; }
-.pf-button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; padding: 11px 17px !important; min-height: 43px; border: 1px solid var(--line) !important; border-radius: 10px; background: var(--surface) !important; color: var(--text) !important; font-weight: 670; font-size: .9rem; line-height: 1.3; text-align: center; }
+.pf-button { display: inline-flex; justify-content: center; align-items: center; gap: 8px; padding: 11px 17px !important; min-height: 44px; border: 1px solid var(--line) !important; border-radius: 10px; background: var(--surface) !important; color: var(--text) !important; font-weight: 670; font-size: .9rem; line-height: 1.3; text-align: center; }
 .pf-solid { color: white !important; background: var(--action) !important; border-color: transparent !important; }
 
 .pf-stack { display: grid; gap: 5px; min-width: 0; }
