@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { encodeAbiParameters } from "viem";
 import { useAccount } from "wagmi";
 
@@ -19,7 +19,7 @@ import { requestWalletConnect } from "@/lib/walletLinks";
 import { Detail, EarnDialog, Note } from "../earn/EarnDialog";
 import { Badge, money, SideTag, Stack } from "./parts";
 
-/** One open position: what it is, where its target lies, what is locked, and both ways it can end. */
+/** One open position: what it is, where its target lies, what is locked, and both ways it can end. The rest is in Details. */
 export function PositionCard({
   row,
   now,
@@ -40,6 +40,7 @@ export function PositionCard({
   const expiry = Number(pos.expiry);
   const stage = stageOf(pos, now, SETTLE_AFTER_SEC);
   const qty = `${fmtBtc8(pos.qty)} BTC`;
+  const strike = fmtPrice8(pos.strike);
   const verb = pos.isPut ? "Buy" : "Sell";
   const you = own ? "you" : "the writer";
   const gets = own ? "you get" : "the writer gets";
@@ -48,6 +49,7 @@ export function PositionCard({
     amount: pos.isPut ? pos.collateral : paid(pos, true).amount,
   })}`;
 
+  const today = stage === "running" && spot !== undefined ? wouldTrade(pos, spot) : null;
   return (
     <article className="earn-sheet pf-card" data-testid="position-card" aria-label={`Position ${id}`}>
       <div className="pf-upper">
@@ -55,7 +57,7 @@ export function PositionCard({
           <div className="pf-meta">
             <SideTag isPut={pos.isPut} />
             <span>
-              #{String(id)} · {weekDay(expiry)} · {fmtTimeUtc(expiry)}
+              {weekDay(expiry)} · {stage === "running" ? `ends ${fmtRelative(expiry, now)}` : `expired at ${fmtTimeUtc(expiry)}`}
             </span>
           </div>
           <h3>
@@ -69,43 +71,31 @@ export function PositionCard({
         </Stack>
       </div>
       <div className="pf-foot">
-        <div>
-          {stage === "running" ? (
-            <>
-              <p>
-                If BTC finishes {pos.isPut ? "below" : "above"} {fmtPrice8(pos.strike)}, {trade}. Otherwise, {gets}{" "}
-                {money(locked(pos))} back.
-              </p>
-              <small>
-                Ends {fmtRelative(expiry, now)}.
-                {spot !== undefined &&
-                  (wouldTrade(pos, spot)
-                    ? ` At today's price ${you} would ${verb.toLowerCase()}.`
-                    : ` At today's price the ${pos.isPut ? "USDC" : "BTC"} would come back.`)}
-              </small>
-            </>
-          ) : (
-            <>
-              <p>
-                {stage === "fixed"
-                  ? `Expired at ${fmtTimeUtc(expiry)}. The final price is being published.`
-                  : `Expired at ${fmtTimeUtc(expiry)}. Waiting for settlement at the final Pyth price.`}
-              </p>
-              <small>
-                {stage === "fixed"
-                  ? `It can be settled from ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)}, and settles by itself.`
-                  : "It settles by itself. You can also settle it now; that only costs a little gas."}
-              </small>
-            </>
-          )}
-          {error && (
-            <p className="earn-neg" role="alert">
-              {error}
+        {stage === "running" ? (
+          <dl className="pf-ends">
+            <End when={`${pos.isPut ? "Below" : "Above"} ${strike}`} today={today === true}>
+              Receive {money(paid(pos, true))}
+            </End>
+            <End when={`At or ${pos.isPut ? "above" : "below"} ${strike}`} today={today === false}>
+              {money(locked(pos))} back
+            </End>
+          </dl>
+        ) : (
+          <div className="pf-wait">
+            <Badge waiting>{stage === "fixed" ? "Awaiting price" : "Settling"}</Badge>
+            <p>
+              {stage === "fixed"
+                ? `It settles by itself from ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)}.`
+                : "It settles by itself. Settling it now costs a little gas."}
             </p>
-          )}
-        </div>
+            {error && (
+              <p className="earn-neg" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
+        )}
         <div className="pf-tools">
-          {stage !== "running" && <Badge waiting>{stage === "fixed" ? "Awaiting price" : "Settling"}</Badge>}
           <button type="button" className="pf-link" aria-label={`Details of position ${id}`} onClick={() => setOpen(true)}>
             Details
           </button>
@@ -119,7 +109,7 @@ export function PositionCard({
       {open && (
         <EarnDialog title={`Position #${id}`} onClose={() => setOpen(false)}>
           <p>
-            {verb} {qty} at {fmtPrice8(pos.strike)} · {pos.isPut ? "Cash-secured put" : "Covered call"}
+            {verb} {qty} at {strike} · {pos.isPut ? "Cash-secured put" : "Covered call"}
           </p>
           <Detail label="Expiry, UTC">{utcStamp(expiry)}</Detail>
           <Detail label="Expiry, local">{localStamp(expiry)}</Detail>
@@ -128,6 +118,9 @@ export function PositionCard({
           <Detail label={`Effective ${pos.isPut ? "buy" : "sale"} price if traded`}>
             {fmtPrice8(effectiveTarget(pos) ?? pos.strike, 2)}
           </Detail>
+          <p>
+            If BTC finishes {pos.isPut ? "below" : "above"} {strike}, {trade}. Otherwise, {gets} {money(locked(pos))} back.
+          </p>
           <p>
             The result uses the first verifiable Pyth BTC/USD price at or after expiry. Exactly at the target, the
             collateral comes back.
@@ -139,6 +132,19 @@ export function PositionCard({
         </EarnDialog>
       )}
     </article>
+  );
+}
+
+/** One way it can end, on one line; `today` marks the one BTC's price now would bring. */
+function End({ when, today, children }: { when: string; today: boolean; children: ReactNode }) {
+  return (
+    <div className={today ? "pf-today" : undefined}>
+      <dt>
+        {when}
+        {today && <small>At today&apos;s price</small>}
+      </dt>
+      <dd>{children}</dd>
+    </div>
   );
 }
 

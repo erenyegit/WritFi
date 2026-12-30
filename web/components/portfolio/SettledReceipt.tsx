@@ -4,9 +4,9 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { addressUrl } from "@/lib/addresses";
-import { localStamp, utcStamp } from "@/lib/earnDates";
+import { localStamp, longDay, utcStamp } from "@/lib/earnDates";
 import { fmtBtc8, fmtPrice8, fmtUsdcExact, shortAddr } from "@/lib/format";
-import { effectiveTarget, finished, locked, outcomeTitle, paid, sameTermsHref } from "@/lib/positionView";
+import { effectiveTarget, finished, locked, outcomeTitle, paid, paidTitle, sameTermsHref } from "@/lib/positionView";
 import { saveReceipt } from "@/lib/receiptImage";
 import type { Row } from "@/lib/usePositions";
 
@@ -35,13 +35,14 @@ export function SettledReceipt({ row, own, onBack }: { row: Row; own: boolean; o
     const ok = await saveReceipt({
       id: String(id),
       title,
+      term: pos.assigned ? `${qty} at ${strike}` : term,
+      date: longDay(Number(pos.expiry)),
       rows: [
-        ["Position", term],
+        ["Target", strike],
         ["BTC at expiry", price],
+        [paidTitle(pos), back],
         ["Premium at opening", premium],
-        ["To wallet", back],
       ],
-      foot: `${utcStamp(Number(pos.expiry))}  /  GIWA Sepolia testnet  /  Premium already paid at opening`,
     }).catch(() => false);
     if (!ok) setNote("This browser could not save the image. A screenshot works too.");
   };
@@ -81,7 +82,7 @@ export function SettledReceipt({ row, own, onBack }: { row: Row; own: boolean; o
           <Rule label="Premium received at opening">{premium}</Rule>
           {pos.assigned && <Rule label="Effective price per BTC">{fmtPrice8(effectiveTarget(pos) ?? pos.strike, 2)}</Rule>}
           <div className="pf-transfer">
-            <Stack label={`${pos.assigned ? "Sent" : "Back"} to ${own ? "your" : "the writer's"} wallet`}>{back}</Stack>
+            <Stack label={paidTitle(pos)}>{back}</Stack>
             <Badge>Settled</Badge>
           </div>
           <p className="pf-explain">
@@ -102,7 +103,7 @@ export function SettledReceipt({ row, own, onBack }: { row: Row; own: boolean; o
             </Link>
           </div>
           <p className="pf-explain pf-under" role="status">
-            {note ?? "Opens Earn on the next listed Friday. If this target is no longer listed, Earn picks another and says so."}
+            {note ?? "Opens Earn on the next listed Friday. If this target is no longer listed, you choose a new one there."}
           </p>
         </div>
       </article>

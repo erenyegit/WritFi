@@ -4,15 +4,19 @@ import { test } from "node:test";
 
 import { effectivePrice } from "../lib/earnScenario.ts";
 import {
+  daysOf,
   effectiveTarget,
   finished,
   historyOrder,
+  narrow,
   openOrder,
   outcomeTitle,
   paid,
+  paidTitle,
   placeHref,
   readPlace,
   sameTermsHref,
+  sortRows,
   stageOf,
   targetPlace,
   totals,
@@ -58,6 +62,9 @@ test("the outcome in words matches what the contract recorded", () => {
   assert.equal(outcomeTitle(settled(put, 45_000)), "Bought BTC");
   assert.equal(outcomeTitle(settled(put, 48_000)), "Collateral returned");
   assert.equal(outcomeTitle(settled(call, 53_000)), "Sold BTC");
+  assert.equal(paidTitle(settled(put, 45_000)), "Received at settlement");
+  assert.equal(paidTitle(settled(call, 53_000)), "Received at settlement");
+  assert.equal(paidTitle(settled(put, 47_500)), "Collateral returned");
   assert.equal(finished(settled(put, 45_000)), "below");
   assert.equal(finished(settled(put, 47_500)), "exactly at");
   assert.equal(finished(settled(call, 53_000)), "above");
@@ -104,14 +111,47 @@ test("open positions: due ones first, then the nearest date; history: the latest
   assert.deepEqual(historyOrder(rows).map((r) => r.id), [2n, 1n]);
 });
 
+test("a list narrows to a side and an expiry day; a day that is gone narrows nothing", () => {
+  const day = T - (T % 86_400);
+  const next = day + 604_800;
+  // The fourth ends later on the first one's day, as a short test position does.
+  const rows = [{ id: 1n, pos: put }, { id: 2n, pos: call }, { id: 3n, pos: { ...put, expiry: call.expiry } }, { id: 4n, pos: { ...call, expiry: BigInt(T + 7_200) } }];
+  const ids = (side, d) => narrow(rows, side, d).map((r) => r.id);
+  assert.deepEqual(daysOf(rows), [day, next]);
+  assert.deepEqual(ids("all", null), [1n, 2n, 3n, 4n]);
+  assert.deepEqual(ids("put", null), [1n, 3n]);
+  assert.deepEqual(ids("call", null), [2n, 4n]);
+  assert.deepEqual(ids("all", day), [1n, 4n]);
+  assert.deepEqual(ids("put", next), [3n]);
+  assert.deepEqual(narrow(rows.slice(0, 1), "call", day), []);
+  assert.deepEqual(ids("all", day - 604_800), [1n, 2n, 3n, 4n]);
+});
+
+test("a list sorts by what was asked, and rows that tie keep their order", () => {
+  const rows = [
+    { id: 1n, pos: put },
+    { id: 2n, pos: call },
+    { id: 3n, pos: { ...put, qty: 2_000_000n, premium: 1n, strike: usd(49_000) } },
+    { id: 4n, pos: put },
+  ];
+  const ids = (by, spot) => sortRows(rows, by, spot).map((r) => r.id);
+  assert.deepEqual(ids("date"), [1n, 2n, 3n, 4n]);
+  assert.deepEqual(ids("date-last"), [2n, 1n, 3n, 4n]);
+  assert.deepEqual(ids("near", 50_000), [3n, 2n, 1n, 4n]);
+  assert.deepEqual(ids("near"), [1n, 2n, 3n, 4n]); // no price yet
+  assert.deepEqual(ids("amount"), [3n, 1n, 2n, 4n]);
+  assert.deepEqual(ids("premium"), [2n, 1n, 4n, 3n]);
+  assert.deepEqual(rows.map((r) => r.id), [1n, 2n, 3n, 4n]); // the list itself is left alone
+});
+
 test("totals lock only open positions; the premium counts both ways", () => {
   const t = totals([{ id: 1n, pos: put }, { id: 2n, pos: call }, { id: 3n, pos: settled(put, 40_000) }]);
   assert.deepEqual(t, { usdc: 475_000_000n, btc: 1_000_000n, openPremium: 17_930_000n, premium: 26_180_000n });
 });
 
 test("the same terms again: side, whole-dollar target and amount, no date", () => {
-  assert.equal(sameTermsHref(put), "/earn?side=put&strike=47500&qty=0.01");
-  assert.equal(sameTermsHref({ isPut: false, strike: usd(49_900.5), qty: 200_030_000n }), "/earn?side=call&strike=49901&qty=2.0003");
+  assert.equal(sameTermsHref(put), "/earn?side=put&strike=47500&qty=0.01&reuse=1");
+  assert.equal(sameTermsHref({ isPut: false, strike: usd(49_900.5), qty: 200_030_000n }), "/earn?side=call&strike=49901&qty=2.0003&reuse=1");
 });
 
 test("the page's address reads back as it was written, and junk is not a receipt", () => {
