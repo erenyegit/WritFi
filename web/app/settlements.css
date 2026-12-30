@@ -1,0 +1,61 @@
+/* Settlement Center, in the frame and colours of earn.css (.earn-shell), with the
+   titles, buttons and lists of portfolio.css. */
+
+.st-head,
+.st-foot,
+.st-foot nav { display: flex; align-items: center; gap: 12px 18px; }
+.st-head,
+.st-foot { justify-content: space-between; }
+.st-card { padding: 28px 31px 22px; }
+.st-head { align-items: flex-start; }
+.earn-ui .st-head h1,
+.earn-ui .st-head h2 { font-size: 1.6rem; letter-spacing: -.045em; font-weight: 715; }
+.st-head small { margin-top: 6px; }
+.st-head .pf-badge { margin-top: 9px; font-size: .92rem; }
+.st-stats { display: grid; grid-template-columns: 1.1fr 1.25fr 1fr; gap: 20px; margin: 27px 0 19px; }
+.st-stats .pf-stack span { font-size: .89rem; }
+.st-stats .pf-stack b { font-size: clamp(1.3rem,2.3cqw,1.85rem); letter-spacing: -.045em; font-weight: 690; }
+.st-bar { height: 6px; overflow: hidden; border-radius: 4px; background: var(--line); }
+.st-bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+[data-stage="completed"] .st-bar span { background: var(--pos); }
+.earn-ui .st-say { margin-top: 15px; color: var(--body); font-size: .93rem; line-height: 1.55; }
+.st-foot { margin-top: 21px; padding-top: 17px; border-top: 1px solid var(--line2); }
+.st-foot nav { flex-wrap: wrap; }
+.st-foot nav > span { color: var(--sub); font-size: .86rem; }
+.st-link { font-size: .84rem; overflow-wrap: anywhere; user-select: all; }
+
+.pf-badge.st-waiting { color: #8a5a00; }
+[data-theme="night"] .pf-badge.st-waiting { color: #f3c264; }
+.pf-badge.st-settling { color: var(--accent); }
+.pf-badge.st-incomplete { color: var(--neg); }
+
+.earn-ui .st-past { margin: 33px 0 14px; }
+.st-list .pf-lhead,
+.earn-ui .st-list .pf-lrow { grid-template-columns: 1.15fr 1.1fr 1.15fr 1.1fr .95fr 16px; }
+.st-list i { display: none; font-style: normal; color: var(--sub); }
+
+@media (hover:hover) {
+  .earn-ui .st-list .pf-lrow:hover { background: var(--faint); }
+}
+
+@container earn (max-width:719px) {
+  .st-card { padding: 19px 16px 14px; }
+  .earn-ui .st-head h1,
+  .earn-ui .st-head h2 { font-size: 1.22rem; }
+  .st-head small { font-size: .8rem; }
+  .st-head .pf-badge { margin-top: 4px; font-size: .82rem; }
+  .st-stats { grid-template-columns: 1fr 1fr; gap: 15px 12px; margin: 19px 0 16px; }
+  .st-stats .pf-stack span { font-size: .8rem; }
+  .st-stats .pf-stack b { font-size: 1.16rem; }
+  .earn-ui .st-say { font-size: .87rem; }
+  .st-foot { flex-direction: column; align-items: stretch; gap: 8px; margin-top: 15px; padding-top: 10px; }
+  .st-foot nav { gap: 0 18px; }
+  .st-foot nav > span { flex: 1 0 100%; }
+  .st-foot .pf-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .earn-ui .st-past { margin: 25px 0 11px; }
+  .earn-ui .st-list .pf-lrow { grid-template-columns: 1fr auto; gap: 7px 10px; padding: 16px; }
+  .st-list .pf-lrow > span:not(.st-day,.pf-badge) { grid-column: 1/-1; display: flex; justify-content: space-between; gap: 10px; order: 1; }
+  .st-list .pf-lrow small { margin: 2px 0 0; }
+  .st-list .pf-badge { align-self: start; margin-top: 3px; }
+  .st-list i { display: inline; }
+}

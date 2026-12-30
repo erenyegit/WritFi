@@ -7,7 +7,7 @@ import { EarnShell } from "./earn/EarnShell";
 /** The pages on the V3 design. Before the desk opens, the desk's own show the site's frame like the rest. */
 const DESK = new Set(["/", "/earn", "/positions"]);
 
-/** Earn, Portfolio and Writ Points have a frame of their own; every other page gets the site's (`site`). */
+/** Earn, Portfolio, the Settlement Center and Writ Points have a frame of their own; every other page gets the site's (`site`). */
 export function DeskFrame({
   homeHref,
   soon,
@@ -21,7 +21,7 @@ export function DeskFrame({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  if (pathname === "/early" || (!soon && DESK.has(pathname))) {
+  if (pathname === "/early" || pathname.startsWith("/settlements") || (!soon && DESK.has(pathname))) {
     return (
       <EarnShell homeHref={homeHref} soon={soon}>
         {children}
