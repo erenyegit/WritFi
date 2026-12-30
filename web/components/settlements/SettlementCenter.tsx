@@ -82,7 +82,7 @@ export function SettlementCenter({ expiry }: { expiry?: number }) {
           </Link>
         </p>
       )}
-      {book?.sample && <p className="pf-line pf-old">Sample data. These figures are made up to show the design.</p>}
+      {book?.sample && <p className="pf-line pf-old">Sample data. The figures are made up to show the design, and every link opens the contract.</p>}
       {failed && (
         <p className="pf-line pf-old" role="status">
           {book
