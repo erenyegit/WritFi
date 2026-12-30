@@ -21,6 +21,7 @@ import {
 import { leastPremium, type Terms } from "@/lib/earnScenario";
 import { fmtBtc, fmtUsd0 } from "@/lib/format";
 import { useTx, useWallet } from "@/lib/hooks";
+import { marketFull, marketFullText } from "@/lib/marketFull";
 import { QUOTE_RETRY_MS, quoteRetryable } from "@/lib/quoteRetry";
 import { aheadOf, localDeadline, needsFreshQuote, withLocalFreesAt } from "@/lib/quoteTiming";
 
@@ -224,12 +225,15 @@ export function useTicket({
     by: makerRoom <= Math.min(capQty, maxSize) ? ("maker" as const) : capQty <= maxSize ? ("wallet" as const) : ("ticket" as const),
   };
   /**
-   * Why this size cannot be quoted, and what kind of limit it is: "full" (the
-   * maker has no room on this side), "wallet" (this wallet's own cap leaves no
+   * Why this size cannot be quoted, and what kind of limit it is: "market" (no
+   * one has room: no side, price or amount would fit), "full" (the maker has no
+   * room on this side), "wallet" (this wallet's own cap leaves no
    * room), "amount" (not a size, or below the smallest one), or "room" (a
    * smaller size would do).
    */
-  const problem = ((): { kind: "full" | "wallet" | "amount" | "room"; text: string } | null => {
+  const problem = ((): { kind: "market" | "full" | "wallet" | "amount" | "room"; text: string } | null => {
+    // Not while this ticket holds a quote, which has its room.
+    if (!quote && marketFull(limits)) return { kind: "market", text: marketFullText(now) };
     if (makerRoom < minQty) {
       return { kind: "full", text: `The maker has no room for ${isPut ? "buy" : "sell"} offers at this price right now. Your amount is unchanged.` };
     }

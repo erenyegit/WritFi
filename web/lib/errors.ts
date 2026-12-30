@@ -35,7 +35,7 @@ const REASONS: Record<string, string> = {
   PremiumAboveMakerCap: "The premium is above the maker's own per-BTC cap.",
   PositionTooSmall: "That size is below the minimum position.",
   PositionTooLarge: "That size is above the per-position limit.",
-  ProtocolCapReached: "The market is at its open-interest cap.",
+  ProtocolCapReached: "Earn is full right now, so this position could not be opened. Your open positions are not affected.",
   InsufficientMakerLiquidity: "The maker does not hold enough USDC to back this right now. Try a smaller size.",
   InsufficientMakerInventory: "The maker does not hold enough BTC to back this right now. Try a smaller size.",
   ExpiryOutOfRange: "That expiry is too close or too far away.",

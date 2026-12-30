@@ -100,7 +100,8 @@ export function Receipt({
   });
   /** Why some of them cannot be picked. The tightest limit is the one they are all over. */
   const presetNote = ((): string | null => {
-    if (!presets.some((p) => p.over)) return null;
+    // With the whole market full, the button's own line says so.
+    if (problem?.kind === "market" || !presets.some((p) => p.over)) return null;
     const fits = room.qty >= minQty ? lotsToSize(BigInt(Math.round(room.qty * 1e4))) : null;
     const most = fits && (amount.unit === "USDC" ? `${fmtUsdcExact(earnAmounts(strike, fits)?.notional ?? 0n)} USDC` : `${fits} BTC`);
     if (room.by === "ticket") return `This ticket takes up to ${most ?? "less than the smallest amount"}.`;
@@ -123,6 +124,7 @@ export function Receipt({
       };
     }
     if (ticket.paused) return { label: "New positions paused", note: "Open positions still settle. Try again later." };
+    if (problem?.kind === "market") return { label: "Earn is full right now", note: problem.text };
     if (problem?.kind === "amount") return { label: "Enter an amount" };
     // The beta allows no more open positions for this wallet: nothing here can be
     // signed, so there is nothing to claim or approve either.

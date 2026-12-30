@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { isGridExpiry, MIN_LEAD_SEC } from "../expiry";
+import { marketFullText } from "../marketFull";
 import { readBook, type Book } from "./book";
 import { deskConfig, resolveQuoterKey } from "./config";
 import { getVolSurface } from "./marketVol";
@@ -15,6 +16,8 @@ export class QuoteError extends Error {
   constructor(
     message: string,
     readonly status = 422,
+    /** Set when the page has something of its own to do with it. */
+    readonly code: "market_full" | null = null,
   ) {
     super(message);
   }
@@ -165,7 +168,7 @@ export async function priceQuote(req: QuoteRequest, spot: number, book?: Book, t
     throw new QuoteError(`Maximum position is ${usdc(b.limits.maxPositionNotional)} USDC of notional.`);
   }
   if (b.limits.totalOpenNotional + notional > b.limits.maxTotalNotional) {
-    throw new QuoteError("The market is at its open-interest cap.");
+    throw new QuoteError(marketFullText(now), 409, "market_full");
   }
 
   // ---- price
