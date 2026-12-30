@@ -11,6 +11,7 @@ import {
 } from "@/lib/early/quests";
 import type { Account, Signal } from "@/lib/early/types";
 
+import { friendsLine } from "./AccountPanel";
 import { SignalModal } from "./SignalModal";
 
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -53,8 +54,8 @@ export function InvitePanel({ account, inviteUrl }: { account: Account | null; i
         </button>
       </div>
       <p>
-        Invite real people into Writ. Qualified referrals earn {REFERRAL_BASE_WP} WP, with additional bonuses for
-        established X accounts: up to +{fmt(MAX_SIGNAL_WP)} WP in Signal Bonuses.
+        Invite real people into Writ: your first {REFERRAL_BASE_LIMIT} qualified referrals earn {REFERRAL_BASE_WP} WP each.
+        Established X accounts add up to +{fmt(MAX_SIGNAL_WP)} WP in Signal Bonuses, on every qualified referral.
       </p>
 
       {account && inviteUrl ? (
@@ -73,9 +74,7 @@ export function InvitePanel({ account, inviteUrl }: { account: Account | null; i
         </div>
       )}
       {account && (
-        <p className="pts-friends">
-          <b>{fmt(account.referrals.counted)}</b> qualified · <b>{fmt(account.referrals.joined)}</b> joined
-        </p>
+        <p className="pts-friends">{friendsLine(account)}</p>
       )}
 
       <ol className="pts-how">

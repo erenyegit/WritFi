@@ -20,14 +20,14 @@ export function Leaderboard({ board, account }: { board: Board | null; account: 
         <h2 id="leaderboard">Leaderboard</h2>
         {board && (
           <span>
-            {fmt(board.total)} {board.total === 1 ? "person" : "people"} in line
+            {fmt(board.total)} {board.total === 1 ? "wallet" : "wallets"}
           </span>
         )}
       </div>
       {!board ? (
         <p className="pts-none">Loading the board…</p>
       ) : board.top.length === 0 ? (
-        <p className="pts-none">No one is in line yet. Sign in to be first.</p>
+        <p className="pts-none">No wallets yet. Sign in to be first.</p>
       ) : (
         <table className="pts-board">
           <thead>

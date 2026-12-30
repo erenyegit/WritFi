@@ -23,8 +23,8 @@ export type QuestGroup = "start" | "social" | "onchain";
 
 export const QUEST_GROUPS: readonly { id: QuestGroup; title: string; where: string }[] = [
   { id: "start", title: "Start", where: "Writ" },
-  { id: "social", title: "Social", where: "X" },
   { id: "onchain", title: "On-chain", where: "GIWA Sepolia" },
+  { id: "social", title: "Social", where: "X" },
 ];
 
 export interface Quest {
@@ -33,7 +33,7 @@ export interface Quest {
   title: string;
   body: string;
   points: number;
-  /** Marked New on its card until it is done. */
+  /** Marked New on its card until it is done. For a step just added; take it off once it is not news. */
   isNew?: boolean;
   /** A contest's prizes, shown in place of points: it credits nothing itself (contest.ts). */
   prize?: string;
@@ -46,6 +46,13 @@ export const QUESTS: readonly Quest[] = [
     title: "Join Early Access",
     body: "Sign in with your wallet and enter the board.",
     points: 100,
+  },
+  {
+    id: "testnet",
+    group: "onchain",
+    title: "Write your first option",
+    body: "Open a position on the GIWA Sepolia desk with free test funds.",
+    points: 200,
   },
   {
     id: "follow_x",
@@ -81,7 +88,6 @@ export const QUESTS: readonly Quest[] = [
     title: "Read Options, Rewritten",
     body: "Read our new article, like it on X, and answer one question.",
     points: 200,
-    isNew: true,
   },
   {
     id: "beta_announcement",
@@ -89,7 +95,6 @@ export const QUESTS: readonly Quest[] = [
     title: "The First 50 Are In",
     body: "The first beta wave is live on GIWA Sepolia. Like, repost and reply to our announcement on X.",
     points: 50,
-    isNew: true,
   },
   {
     id: "final_wave",
@@ -97,7 +102,6 @@ export const QUESTS: readonly Quest[] = [
     title: "The Final 200 Are In",
     body: "200 more from the leaderboard are in: our last early wave before public launch. Like, repost and reply to our announcement on X.",
     points: 50,
-    isNew: true,
   },
   {
     id: "explain_option",
@@ -105,7 +109,6 @@ export const QUESTS: readonly Quest[] = [
     title: "Explain a BTC option to a friend",
     body: "Quote our challenge post on X with your own explanation and your invite link, then send us the link to your quote post.",
     points: 0,
-    isNew: true,
     prize: "Top 10 earn WP · Top 5 also share 300 USDC",
   },
   {
@@ -114,7 +117,6 @@ export const QUESTS: readonly Quest[] = [
     title: "Friday settlement on X",
     body: "Like the post and reply on X. If you had a position, tell us how it settled. If you didn't, tell us what you'd like to know about Writ Earn. Screenshots are optional.",
     points: 50,
-    isNew: true,
   },
   {
     id: "december_settlements",
@@ -122,14 +124,6 @@ export const QUESTS: readonly Quest[] = [
     title: "December settlements on X",
     body: "Every BTC option expiring on December 11 and December 18 has settled on Writ Earn. Like our post on X.",
     points: 50,
-    isNew: true,
-  },
-  {
-    id: "testnet",
-    group: "onchain",
-    title: "Write your first option",
-    body: "Open a position on the GIWA Sepolia desk with free test funds.",
-    points: 200,
   },
 ];
 
@@ -241,18 +235,18 @@ export interface OpenSteps {
 
 /**
  * The steps the pass lists. The final wave's step waits, unlisted, until the
- * server has its post (EARLY_FINAL_WAVE_POST), and the X contest until its
- * challenge post is set in /early/admin, so neither shows before its post does;
- * a wallet that has one done keeps it listed.
+ * server has its post (EARLY_FINAL_WAVE_POST); a wallet that has it done keeps it
+ * listed. The X contest is listed only while it takes entries, for everyone: once
+ * it closes, entries and the WP given for them stay on record (contest.ts), and the
+ * remaining steps are numbered without it.
  */
 export function listedQuests(open: OpenSteps, done: readonly string[]): readonly Quest[] {
   return QUESTS.filter((q) => {
+    if (q.id === "explain_option") return !!open.contest?.open;
     if (done.includes(q.id)) return true;
     if (q.id === "final_wave") return !!open.finalWavePost;
     if (q.id === "friday_settlement") return !!open.fridayPost;
     if (q.id === "december_settlements") return !!open.settledPost;
-    // The contest shows once its challenge post is set, and stays (closed) after it closes.
-    if (q.id === "explain_option") return !!open.contest;
     return true;
   });
 }
@@ -273,13 +267,6 @@ export function isStepOpen(id: QuestId, open: OpenSteps) {
   if (id === "explain_option") return open.connect && !!open.contest?.open;
   return true;
 }
-
-/**
- * The contest closed without this wallet's entry. It stays listed, but nobody can
- * do it any more, so it counts neither as a step to come nor in the steps' total.
- */
-export const missedContest = (id: QuestId, open: OpenSteps, done: readonly string[]) =>
-  id === "explain_option" && !!open.contest && !open.contest.open && !done.includes(id);
 
 /**
  * Invite codes: six characters from an alphabet without look-alikes (no 0/O,

@@ -51,7 +51,7 @@ function keepOpen(id: QuestId | null) {
 }
 
 /**
- * The steps in their groups (on Writ, on X, on-chain), one line each. One step
+ * The steps in their groups (on Writ, on-chain, on X), one line each. One step
  * is open at a time: the next one to do, unless another is picked. A step that
  * is not open yet still shows, so the pass shows what is coming.
  */
@@ -62,7 +62,7 @@ export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, 
   const [back, setBack] = useState<QuestId | null>(null);
   useEffect(() => setBack(readOpen()), []);
   const next = steps.find((s) => s.state === "current")?.quest.id ?? null;
-  const openId = picked === "none" ? null : (picked ?? (back && !account?.done.includes(back) ? back : null) ?? next);
+  const openId = picked === "none" ? null : (picked ?? (steps.some((s) => s.quest.id === back && s.state !== "done") ? back : null) ?? next);
   const toggle = (id: QuestId) => {
     const to = openId === id ? "none" : id;
     setPicked(to);
@@ -73,7 +73,7 @@ export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, 
     if (openId && e.target instanceof Element && e.target.closest("a")) keepOpen(openId);
   };
 
-  const tally = (list: Step[]) => `${list.filter((s) => s.state === "done").length} / ${list.filter((s) => s.counts).length}`;
+  const tally = (list: Step[]) => `${list.filter((s) => s.state === "done").length} / ${list.length}`;
 
   return (
     <section id="steps" className="earn-sheet pts-box pts-tasks" aria-labelledby="tasks">

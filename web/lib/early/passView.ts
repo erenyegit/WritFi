@@ -1,4 +1,4 @@
-import { isStepOpen, listedQuests, missedContest, type OpenSteps, type Quest } from "./quests";
+import { isStepOpen, listedQuests, type OpenSteps, type Quest } from "./quests";
 import type { Account } from "./types";
 
 /**
@@ -18,8 +18,6 @@ export interface Step {
   state: QuestState;
   /** Closed to this visitor alone, with why. */
   betaOnly: BetaOnly;
-  /** False for a contest that closed without an entry: listed, and in no count. */
-  counts: boolean;
 }
 
 /** Every listed step as this visitor has it, in the order the page shows them. */
@@ -37,7 +35,7 @@ export function stepsView(account: Account | null, open: OpenSteps, testnetBetaO
       state = pointed ? "open" : "current";
       pointed = true;
     }
-    return { quest, state, betaOnly, counts: !missedContest(quest.id, open, done) };
+    return { quest, state, betaOnly };
   });
 }
 
