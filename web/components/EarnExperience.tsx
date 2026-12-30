@@ -9,6 +9,7 @@ import { useInviteRef } from "@/lib/early/client";
 import { openingScenario, scenarioRange } from "@/lib/earnScenario";
 import { fmtBtc, fmtUsd } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
+import { marketFull, marketFullText } from "@/lib/marketFull";
 import { useAmount } from "@/lib/useAmount";
 import { useTicket, type Side } from "@/lib/useTicket";
 import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
@@ -155,6 +156,11 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
   const [topic, setTopic] = useState<InfoTopic | null>(null);
 
   const alerts = [
+    marketFull(market.limits) && (
+      <span data-testid="earn-full-notice">
+        {marketFullText(now)} <Link href="/positions">See your positions</Link>
+      </span>
+    ),
     gone && "That price or date is no longer listed. We selected an available alternative; your amount is unchanged.",
     beta?.state === "closed" && (
       <>

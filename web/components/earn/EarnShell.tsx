@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 import { MARK_PATH } from "@/components/Logo";
@@ -17,11 +18,12 @@ import { Icon } from "./icons";
 
 const TRADER_URL = "https://demo.writ.fi/";
 
-/** The Earn page's own frame: its header, footer and colours around the page. */
+/** The frame of the pages on the V3 design, Earn and Portfolio: header, footer and colours around the page. */
 export function EarnShell({ homeHref, children }: { homeHref: string; children: React.ReactNode }) {
   const [theme, flip] = useTheme();
   const [open, setOpen] = useState<"menu" | "trader" | "how" | null>(null);
   const close = () => setOpen(null);
+  const inPortfolio = usePathname() === "/positions";
 
   // The explainer has an address, /#how, which the other pages' footers link to.
   useEffect(() => {
@@ -56,10 +58,21 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             <b>Writ Fi</b>
           </Link>
           <nav className="earn-nav" aria-label="Sections">
-            <span className="earn-current" aria-current="page">
-              Earn
-            </span>
-            <Link href="/positions">Portfolio</Link>
+            {inPortfolio ? (
+              <>
+                <Link href="/earn">Earn</Link>
+                <span className="earn-current" aria-current="page">
+                  Portfolio
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="earn-current" aria-current="page">
+                  Earn
+                </span>
+                <Link href="/positions">Portfolio</Link>
+              </>
+            )}
             <Link href="/early">Writ Points</Link>
             <a href={TRADER_URL} target="_blank" rel="noopener noreferrer" onClick={trader}>
               Trader ↗
@@ -129,8 +142,8 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
       {open === "how" && <HowEarnWorks onClose={closeHow} />}
       {open === "menu" && (
         <EarnDialog title="Writ Fi" onClose={close}>
-          <Link className="earn-list" href="/positions">
-            Portfolio
+          <Link className="earn-list" href={inPortfolio ? "/earn" : "/positions"}>
+            {inPortfolio ? "Earn" : "Portfolio"}
           </Link>
           <Link className="earn-list" href="/early">
             Writ Points
@@ -142,7 +155,7 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             How Earn works
           </button>
           <button type="button" className="earn-secondary" onClick={close}>
-            Back to Earn
+            Back to {inPortfolio ? "Portfolio" : "Earn"}
           </button>
         </EarnDialog>
       )}
@@ -157,7 +170,7 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             Open Trader ↗
           </a>
           <button type="button" className="earn-secondary" onClick={close}>
-            Stay in Earn
+            Stay in {inPortfolio ? "Portfolio" : "Earn"}
           </button>
         </EarnDialog>
       )}
