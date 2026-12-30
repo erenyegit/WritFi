@@ -13,7 +13,10 @@ const matchMedia = () => ({ matches: true, addEventListener() {}, removeEventLis
 globalThis.window = Object.assign(new EventTarget(), { location: new URL("http://writ.test/early"), matchMedia });
 const { useEarly } = await import("../lib/early/client.ts");
 const { EARLY_SIGNED_OUT } = await import("../lib/early/signOutOnDisconnect.ts");
+const { sourcesOf, stepsView, waitingWp } = await import("../lib/early/passView.ts");
 const { AccountPanel } = await import("../components/early/AccountPanel.tsx");
+const { Leaderboard } = await import("../components/early/Leaderboard.tsx");
+const { PointsCard } = await import("../components/early/PointsCard.tsx");
 const { QuestBoard } = await import("../components/early/QuestBoard.tsx");
 const { listedQuests, missedContest, QUESTS } = await import("../lib/early/quests.ts");
 const { default: AdminPage } = await import("../app/(desk)/early/admin/page.tsx");
@@ -118,8 +121,10 @@ test("account panel: a contest that closed without an entry does not keep the st
 });
 
 test("steps board: its total leaves the missed contest out, as the account panel's does, and still lists it", () => {
-  const board = (c) =>
-    mount(h(QuestBoard, { loading: false, account: pass({ done: [] }), open: open(c), testnetBetaOnly: null, inviteUrl: "", auth: {} })).text();
+  const board = (c) => {
+    const account = pass({ done: [] });
+    return mount(h(QuestBoard, { loading: false, account, open: open(c), steps: stepsView(account, open(c), null), inviteUrl: "", auth: {} })).text();
+  };
   const title = QUESTS.find((x) => x.id === "explain_option").title;
   assert.ok(board(contest(false)).includes(`0 / ${steps.length - 1}`) && board(contest(false)).includes(title));
   assert.ok(board(contest(true)).includes(`0 / ${steps.length}`));
@@ -129,6 +134,68 @@ test("a missed contest stays listed", () => {
   assert.ok(listedQuests(open(contest(false)), []).some((x) => x.id === "explain_option"));
   assert.deepEqual(steps.filter((id) => missedContest(id, open(contest(false)), [])), ["explain_option"]);
   assert.equal(missedContest("explain_option", open(null), []), false);
+});
+
+// ---------------------------------------------------------------- the steps, and what a pass is made of
+
+const states = (account, o = open(contest(false)), beta = null) =>
+  Object.fromEntries(stepsView(account, o, beta).map((s) => [s.quest.id, s.state]));
+
+test("steps: the first one still to do is the one pointed at, and only that one", () => {
+  const s = states(pass({ done: ["waitlist", "follow_x"] }));
+  assert.deepEqual([s.waitlist, s.follow_x, s.post_x, s.like_x, s.explain_option, s.testnet], ["done", "done", "current", "open", "closed", "open"]);
+  assert.equal(Object.values(s).filter((x) => x === "current").length, 1);
+  assert.equal(states(null).waitlist, "current", "signed out, it is the sign-in");
+});
+
+test("steps: a first position waiting for its check is pending, and never the next step", () => {
+  const rest = steps.filter((id) => id !== "testnet");
+  const waiting = pass({ done: rest, pending: { firstOption: 200, after: null, friends: 0, friendsPoints: 0 } });
+  assert.equal(states(waiting).testnet, "pending");
+  assert.equal(states(pass({ done: rest })).testnet, "current");
+});
+
+test("steps: a desk open to the beta group alone is closed to everyone else, and says whom", () => {
+  for (const beta of ["signin", "outside"]) {
+    const step = stepsView(pass(), open(null), beta).find((s) => s.quest.id === "testnet");
+    assert.deepEqual([step.state, step.betaOnly], ["closed", beta]);
+  }
+  const shut = stepsView(pass(), { ...open(null), testnet: false }, "outside").find((s) => s.quest.id === "testnet");
+  assert.deepEqual([shut.state, shut.betaOnly], ["closed", null], "closed to all, no group to name");
+  assert.equal(states(pass({ done: ["testnet"] }), open(null), "outside").testnet, "done");
+});
+
+const rich = { points: 1735, done: ["waitlist", "testnet"], gifts: 250, trades: { counted: 9, extra: 420 }, referrals: { counted: 2, joined: 5, points: 765, recent: [] } };
+const card = (account) => mount(h(PointsCard, { account, steps: stepsView(account, open(null), null) })).text();
+
+test("your points: the sources add up to the total, and what is pending is outside it", () => {
+  const account = pass(rich);
+  const sources = sourcesOf(account, stepsView(account, open(null), null));
+  assert.deepEqual(sources.map((s) => [s.id, s.wp]), [["steps", 300], ["friends", 765], ["positions", 420], ["gifts", 250]]);
+  assert.equal(sources.reduce((n, s) => n + s.wp, 0), account.points);
+  const waiting = pass({ pending: { firstOption: 200, after: null, friends: 1, friendsPoints: 120 } });
+  assert.equal(waitingWp(waiting), 320);
+  assert.match(card(waiting), /Tasks100 WPFriends0 WPPending, not in your total320 WPTotal points100 WP$/);
+});
+
+test("your points: a pass shown by its total alone names no source and nothing pending", () => {
+  const account = pass({ ...rich, breakdown: false, pending: { firstOption: 200, after: null, friends: 1, friendsPoints: 120 } });
+  assert.equal(sourcesOf(account, stepsView(account, open(null), null)), null);
+  assert.equal(waitingWp(account), 0);
+  assert.equal(card(account), "Your pointsTotal points1,735 WP");
+});
+
+test("leaderboard: rank, wallet and points only, with the visitor's own line once", () => {
+  const row = (rank, wallet, points) => ({ rank, wallet, points, referrals: 7 });
+  const board = { total: 40, top: [row(1, "0x1111…1111", 900), row(2, "0x7099…79C8", 800)] };
+  const text = (over) => mount(h(Leaderboard, { board, account: over && pass(over) })).text();
+  const top = "RankWalletWP10x1111…111190020x7099…79C8";
+  assert.ok(text(null).endsWith(`${top}800`));
+  assert.ok(text({ rank: 2, points: 800 }).endsWith(`${top}You800`), "on the board: marked, not repeated");
+  const below = pass({ address: "0x2222000000000000000000000000000000002222", rank: 31, points: 40 });
+  assert.ok(mount(h(Leaderboard, { board, account: below })).text().endsWith(`${top}800310x2222…2222You40`));
+  const unranked = mount(h(Leaderboard, { board, account: { ...below, rank: null } })).text();
+  assert.ok(unranked.endsWith(`${top}800`), "no rank, no line");
 });
 
 // ---------------------------------------------------------------- the team's page

@@ -2,6 +2,7 @@
 
 import { useAccount } from "wagmi";
 
+import { DialogPanel } from "@/components/earn/EarnDialog";
 import { WalletButton } from "@/components/WalletButton";
 import type { SignIn } from "@/lib/early/client";
 import { isStepOpen, listedQuests, missedContest, type OpenSteps } from "@/lib/early/quests";
@@ -17,38 +18,27 @@ interface Props {
   auth: SignIn;
 }
 
-/** The hero's working half: sign in when signed out, where you stand when signed in. */
+/** Under the pass: sign in when signed out, where you stand when signed in. */
 export function AccountPanel({ loading, account, invited, open, auth }: Props) {
-  if (loading) return <p className="h-12 text-[14px] leading-[3rem] text-ink-400">Loading your account…</p>;
+  if (loading) return <p className="pts-loading">Loading your account…</p>;
   return account ? <SignedIn account={account} open={open} auth={auth} /> : <SignedOut invited={invited} auth={auth} />;
 }
 
 /**
- * The one way in, in the hero and on the first step: connects the wallet when
- * it is not connected, and the signature follows on its own.
+ * The one way in, under the pass and on the first step: connects the wallet
+ * when it is not connected, and the signature follows on its own.
  */
-export function SignInButton({
-  auth,
-  className,
-  connectLabel,
-  panelClassName,
-}: {
-  auth: SignIn;
-  className: string;
-  connectLabel?: string;
-  panelClassName?: string;
-}) {
+export function SignInButton({ auth, className, connectLabel }: { auth: SignIn; className: string; connectLabel?: string }) {
   const { address, isConnected } = useAccount();
   return isConnected && address ? (
-    <button className={className} onClick={auth.signIn} disabled={auth.busy}>
+    <button type="button" className={className} onClick={auth.signIn} disabled={auth.busy}>
       {auth.busy ? "Check your wallet…" : `Sign in as ${shortWallet(address)}`}
     </button>
   ) : (
     <WalletButton
       connectClassName={className}
       connectLabel={connectLabel}
-      panelClassName={panelClassName}
-      align="left"
+      panel={DialogPanel}
       requireGiwa={false}
       onConnect={auth.signInAfterConnect}
     />
@@ -57,18 +47,15 @@ export function SignInButton({
 
 function SignedOut({ invited, auth }: { invited: boolean; auth: Props["auth"] }) {
   return (
-    <div>
-      {invited && (
-        <p className="mb-5 inline-flex items-center gap-2 rounded-md border border-paper-rule px-3 py-1.5 text-[13.5px] text-ink-700">
-          <span className="dot bg-brand" />
-          You were invited by a friend. Sign in to accept.
+    <div className="pts-signin">
+      {invited && <p className="pts-invited">You were invited by a friend. Sign in to accept.</p>}
+      <SignInButton auth={auth} className="pf-button pf-solid" />
+      <small>Free. One signature, no transaction.</small>
+      {auth.error && (
+        <p className="earn-error" role="alert">
+          {auth.error}
         </p>
       )}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
-        <SignInButton auth={auth} className="btn-primary h-12 px-6" />
-        <span className="text-[13.5px] text-ink-400">Free. One signature, no transaction.</span>
-      </div>
-      {auth.error && <p className="mt-3 max-w-md text-[13px] text-bad">{auth.error}</p>}
     </div>
   );
 }
@@ -84,58 +71,45 @@ function SignedIn({ account, open, auth }: { account: Account; open: OpenSteps; 
   const progress = toDo > 0 ? "Keep going" : done < listed.length ? "Next step soon" : "All done";
 
   return (
-    <div>
-      <dl className="grid max-w-xl grid-cols-2 gap-px overflow-hidden rounded-xl border border-paper-line bg-paper-line sm:grid-cols-3">
+    <>
+      <dl className="pts-stats">
+        <Stat label="Tasks done" value={`${done} / ${listed.length}`} sub={progress} />
         <Stat label="Friends" value={String(account.referrals.counted)} sub={`of ${account.referrals.joined} joined`} />
-        <Stat label="Steps done" value={`${done} / ${listed.length}`} sub={progress} />
         <Stat
           label="X account"
           value={account.x ? `@${account.x}` : "Not linked"}
-          sub={account.x ? "Connected" : open.connect ? "Connect it in step 2" : "Opens soon"}
-          small
-          wide
+          sub={account.x ? "Connected" : open.connect ? "Connect it in Tasks" : "Opens soon"}
         />
       </dl>
-      <p className="mt-4 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
-        <span className="dot-live" />
-        Signed in as <span className="num text-ink">{shortWallet(account.address)}</span>
-        <span className="text-ink-300">·</span>
-        <button onClick={auth.signOut} className="underline decoration-paper-rule underline-offset-4 hover:text-ink">
+      <div className="pts-session">
+        <span>Signed in as {shortWallet(account.address)}</span>
+        <button type="button" className="pf-link" onClick={auth.signOut}>
           Sign out
         </button>
-      </p>
-      {switched && (
-        <p className="mt-3 text-[13.5px] text-ink-500">
-          Your wallet is now on {shortWallet(address!)}.{" "}
-          <button onClick={auth.signIn} disabled={auth.busy} className="link">
-            {auth.busy ? "Check your wallet…" : "Sign in with this wallet"}
-          </button>
-        </p>
-      )}
-      {auth.error && <p className="mt-3 text-[13px] text-bad">{auth.error}</p>}
-    </div>
+        {switched && (
+          <p>
+            Your wallet is now on {shortWallet(address!)}.{" "}
+            <button type="button" className="pf-link" onClick={auth.signIn} disabled={auth.busy}>
+              {auth.busy ? "Check your wallet…" : "Sign in with this wallet"}
+            </button>
+          </p>
+        )}
+        {auth.error && (
+          <p className="earn-error" role="alert">
+            {auth.error}
+          </p>
+        )}
+      </div>
+    </>
   );
 }
 
-function Stat({
-  label,
-  value,
-  sub,
-  small,
-  wide,
-}: {
-  label: string;
-  value: string;
-  sub: string;
-  small?: boolean;
-  /** Takes the full row on a phone, where three columns are too narrow for a handle. */
-  wide?: boolean;
-}) {
+function Stat({ label, value, sub }: { label: string; value: string; sub: string }) {
   return (
-    <div className={`min-w-0 bg-paper-sheet px-4 py-4 ${wide ? "col-span-2 sm:col-span-1" : ""}`}>
-      <dt className="label">{label}</dt>
-      <dd className={`num mt-2.5 truncate leading-none text-ink ${small ? "pt-[9px] text-[15px]" : "text-[24px]"}`}>{value}</dd>
-      <dd className="mt-2 truncate text-[12px] text-ink-400">{sub}</dd>
+    <div>
+      <dt>{label}</dt>
+      <dd title={value}>{value}</dd>
+      <dd>{sub}</dd>
     </div>
   );
 }

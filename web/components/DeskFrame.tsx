@@ -4,10 +4,10 @@ import { usePathname } from "next/navigation";
 
 import { EarnShell } from "./earn/EarnShell";
 
-/** The pages on the V3 design; before the desk opens they show the site's frame like the rest. */
-const V3 = new Set(["/", "/earn", "/positions"]);
+/** The pages on the V3 design. Before the desk opens, the desk's own show the site's frame like the rest. */
+const DESK = new Set(["/", "/earn", "/positions"]);
 
-/** Earn and Portfolio have a frame of their own; every other page gets the site's (`site`). */
+/** Earn, Portfolio and Writ Points have a frame of their own; every other page gets the site's (`site`). */
 export function DeskFrame({
   homeHref,
   soon,
@@ -21,7 +21,13 @@ export function DeskFrame({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  if (!soon && V3.has(pathname)) return <EarnShell homeHref={homeHref}>{children}</EarnShell>;
+  if (pathname === "/early" || (!soon && DESK.has(pathname))) {
+    return (
+      <EarnShell homeHref={homeHref} soon={soon}>
+        {children}
+      </EarnShell>
+    );
+  }
   return (
     // isolate: the backdrop's negative z-index stays inside this layer, above the body.
     <div className="relative isolate flex min-h-screen flex-col">

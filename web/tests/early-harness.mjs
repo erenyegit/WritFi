@@ -21,7 +21,7 @@ const js = (source) => ({ url: `data:text/javascript,${encodeURIComponent(source
 const STUBS = {
   react: `const r = () => globalThis.__hooks;
     export const useState = (v) => r().useState(v), useRef = (v) => r().useRef(v), useMemo = (f, d) => r().useMemo(f, d),
-      useCallback = (f, d) => r().useMemo(() => f, d), useEffect = (f, d) => r().useEffect(f, d);`,
+      useCallback = (f, d) => r().useMemo(() => f, d), useEffect = (f, d) => r().useEffect(f, d), useId = () => "id";`,
   wagmi: `export const useAccount = () => ({}), useSignMessage = () => ({});`,
   "@/components/WalletButton": `export const WalletButton = () => null;`,
   "next/link": `export default "a";`,

@@ -18,12 +18,29 @@ import { Icon } from "./icons";
 
 const TRADER_URL = "https://demo.writ.fi/";
 
-/** The frame of the pages on the V3 design, Earn and Portfolio: header, footer and colours around the page. */
-export function EarnShell({ homeHref, children }: { homeHref: string; children: React.ReactNode }) {
+const SECTIONS = [
+  { href: "/earn", label: "Earn" },
+  { href: "/positions", label: "Portfolio" },
+  { href: "/early", label: "Writ Points" },
+];
+
+/** The frame of the pages on the V3 design: header, footer and colours around the page. */
+export function EarnShell({
+  homeHref,
+  soon = false,
+  children,
+}: {
+  homeHref: string;
+  /** Pre-launch, when only Writ Points is open: the wallet is for signing in alone, on any chain. */
+  soon?: boolean;
+  children: React.ReactNode;
+}) {
   const [theme, flip] = useTheme();
   const [open, setOpen] = useState<"menu" | "trader" | "how" | null>(null);
   const close = () => setOpen(null);
-  const inPortfolio = usePathname() === "/positions";
+  const pathname = usePathname();
+  // "/" is Earn too.
+  const here = SECTIONS.find((s) => s.href === pathname) ?? SECTIONS[0];
 
   // The explainer has an address, /#how, which the other pages' footers link to.
   useEffect(() => {
@@ -58,37 +75,34 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             <b>Writ Fi</b>
           </Link>
           <nav className="earn-nav" aria-label="Sections">
-            {inPortfolio ? (
-              <>
-                <Link href="/earn">Earn</Link>
-                <span className="earn-current" aria-current="page">
-                  Portfolio
+            {SECTIONS.map((s) =>
+              s === here ? (
+                <span key={s.href} className="earn-current" aria-current="page">
+                  {s.label}
                 </span>
-              </>
-            ) : (
-              <>
-                <span className="earn-current" aria-current="page">
-                  Earn
-                </span>
-                <Link href="/positions">Portfolio</Link>
-              </>
+              ) : (
+                <Link key={s.href} href={s.href} title={soon && s.href !== "/early" ? "Coming soon" : undefined}>
+                  {s.label}
+                </Link>
+              ),
             )}
-            <Link href="/early">Writ Points</Link>
             <a href={TRADER_URL} target="_blank" rel="noopener noreferrer" onClick={trader}>
               Trader ↗
             </a>
           </nav>
           <div className="earn-tools">
-            <TestFunds
-              className="earn-tools-link"
-              panel={DialogPanel}
-              label={
-                <>
-                  <Icon name="drop" />
-                  <span>Test funds</span>
-                </>
-              }
-            />
+            {!soon && (
+              <TestFunds
+                className="earn-tools-link"
+                panel={DialogPanel}
+                label={
+                  <>
+                    <Icon name="drop" />
+                    <span>Test funds</span>
+                  </>
+                }
+              />
+            )}
             <button
               type="button"
               className="earn-icon"
@@ -100,6 +114,7 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             </button>
             <WalletButton
               listenForRequests
+              requireGiwa={!soon}
               panel={DialogPanel}
               icon={<Icon name="wallet" />}
               trailing={<Icon name="chevron" small />}
@@ -142,12 +157,12 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
       {open === "how" && <HowEarnWorks onClose={closeHow} />}
       {open === "menu" && (
         <EarnDialog title="Writ Fi" onClose={close}>
-          <Link className="earn-list" href={inPortfolio ? "/earn" : "/positions"}>
-            {inPortfolio ? "Earn" : "Portfolio"}
-          </Link>
-          <Link className="earn-list" href="/early">
-            Writ Points
-          </Link>
+          {SECTIONS.filter((s) => s !== here).map((s) => (
+            <Link key={s.href} className="earn-list" href={s.href} onClick={close}>
+              {s.label}
+              {soon && s.href !== "/early" && <small>Coming soon</small>}
+            </Link>
+          ))}
           <button type="button" className="earn-list" onClick={() => setOpen("trader")}>
             Trader ↗
           </button>
@@ -155,7 +170,7 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             How Earn works
           </button>
           <button type="button" className="earn-secondary" onClick={close}>
-            Back to {inPortfolio ? "Portfolio" : "Earn"}
+            Back to {here.label}
           </button>
         </EarnDialog>
       )}
@@ -170,7 +185,7 @@ export function EarnShell({ homeHref, children }: { homeHref: string; children: 
             Open Trader ↗
           </a>
           <button type="button" className="earn-secondary" onClick={close}>
-            Stay in {inPortfolio ? "Portfolio" : "Earn"}
+            Stay in {here.label}
           </button>
         </EarnDialog>
       )}
