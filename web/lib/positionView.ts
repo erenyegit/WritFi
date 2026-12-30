@@ -58,6 +58,12 @@ export const wouldTrade = (p: Pick<PositionTerms, "isPut" | "strike">, spot: num
   return p.isPut ? spot < strike : spot > strike;
 };
 
+/** A price first seen this long ago (seconds) is not "today's" any more: two refreshes in a row have failed. */
+const PRICE_GOOD_FOR = 90;
+
+/** Whether a price first seen at `seen` can still speak for now. */
+export const priceIsOld = (seen: number, now: number) => now - seen > PRICE_GOOD_FOR;
+
 /** Where the target lies from today's price: percent, signed, and a place on a line with that price at 50. */
 export function targetPlace(strike: bigint, spot: number) {
   const pct = (Number(strike) / 1e8 / spot - 1) * 100;
@@ -106,11 +112,39 @@ export function historyOrder<P extends PositionTerms>(rows: readonly Row<P>[]): 
 export type SideFilter = "all" | "put" | "call";
 export type SortBy = "date" | "date-last" | "near" | "amount" | "premium";
 
+/** What a list shows and in which order. */
+export interface Choice {
+  side: SideFilter;
+  /** One expiry day (daysOf), or null for all of them. */
+  day: number | null;
+  by: SortBy;
+}
+
+export const EVERYTHING: Choice = { side: "all", day: null, by: "date" };
+/** Fewer rows than this and there is nothing to filter: no choices are shown, and none apply. */
+const FILTER_FROM = 4;
+export const canFilter = (rows: readonly unknown[]) => rows.length >= FILTER_FROM;
+
 /** The start of the UTC day a position expires on: short ones can end at several times of one day. */
 const dayOf = (p: PositionTerms) => Number(p.expiry) - (Number(p.expiry) % 86_400);
 
 /** The expiry days among these rows, in their order. */
 export const daysOf = (rows: readonly Row<PositionTerms>[]) => [...new Set(rows.map((r) => dayOf(r.pos)))];
+
+/**
+ * The part of a choice the page still shows a control for. Rows settle and leave
+ * a list while it is open, and a choice nobody can see must not go on hiding or
+ * ordering what is left.
+ */
+export function inForce(rows: readonly Row<PositionTerms>[], pick: Choice): Choice {
+  if (!canFilter(rows)) return EVERYTHING;
+  const days = daysOf(rows);
+  return {
+    side: pick.side,
+    day: days.length > 1 && pick.day !== null && days.includes(pick.day) ? pick.day : null,
+    by: days.length === 1 && pick.by === "date-last" ? "date" : pick.by,
+  };
+}
 
 /** The rows of one side, of one expiry day, or both. A day none of them has filters nothing: its positions moved on. */
 export function narrow<P extends PositionTerms>(rows: readonly Row<P>[], side: SideFilter, day: number | null): Row<P>[] {
@@ -145,16 +179,27 @@ export function totals(rows: readonly Row<PositionTerms>[]) {
   return t;
 }
 
+/** 1e8 units as a plain decimal, every digit of it: 4990050000000 -> "49900.5". */
+function plain8(v: bigint): string {
+  const frac = (v % 10n ** 8n).toString().padStart(8, "0").replace(/0+$/, "");
+  return `${v / 10n ** 8n}${frac ? `.${frac}` : ""}`;
+}
+
+/** The target a link asks for. Only a reused one may lie between two dollars, which no listed target does. */
+export function askedStrike(text: string | null, reuse: boolean): number | null {
+  const strike = Number(text);
+  return strike > 0 && (Number.isSafeInteger(strike) || (reuse && Number.isFinite(strike))) ? strike : null;
+}
+
 /**
  * An Earn link with the same side, target and amount; the date is left to the
  * page, which takes the next listed one. `reuse` has it ask for a new target
- * when this one is no longer listed, instead of taking another by itself.
+ * when this one is no longer listed, instead of taking another by itself. Earn
+ * lists whole dollars and a short test position's target can lie between two:
+ * it goes out as it was, so it is never taken for its neighbour.
  */
 export function sameTermsHref(p: Pick<PositionTerms, "isPut" | "strike" | "qty">): string {
-  const frac = (p.qty % 10n ** 8n).toString().padStart(8, "0").replace(/0+$/, "");
-  const qty = `${p.qty / 10n ** 8n}${frac ? `.${frac}` : ""}`;
-  // Earn lists whole dollars; a short test position's target can lie between two.
-  return `/earn?side=${p.isPut ? "put" : "call"}&strike=${(p.strike + 5n * 10n ** 7n) / 10n ** 8n}&qty=${qty}&reuse=1`;
+  return `/earn?side=${p.isPut ? "put" : "call"}&strike=${plain8(p.strike)}&qty=${plain8(p.qty)}&reuse=1`;
 }
 
 /** The page's address: the wallet looked up, the open tab and the receipt on screen. */

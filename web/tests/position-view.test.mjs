@@ -4,16 +4,21 @@ import { test } from "node:test";
 
 import { effectivePrice } from "../lib/earnScenario.ts";
 import {
+  askedStrike,
+  canFilter,
   daysOf,
   effectiveTarget,
+  EVERYTHING,
   finished,
   historyOrder,
+  inForce,
   narrow,
   openOrder,
   outcomeTitle,
   paid,
   paidTitle,
   placeHref,
+  priceIsOld,
   readPlace,
   sameTermsHref,
   sortRows,
@@ -149,9 +154,44 @@ test("totals lock only open positions; the premium counts both ways", () => {
   assert.deepEqual(t, { usdc: 475_000_000n, btc: 1_000_000n, openPremium: 17_930_000n, premium: 26_180_000n });
 });
 
-test("the same terms again: side, whole-dollar target and amount, no date", () => {
+test("a choice applies only while the page shows a control for it", () => {
+  const day = T - (T % 86_400);
+  const rows = [put, call, put, { ...call, expiry: put.expiry }].map((pos, i) => ({ id: BigInt(i + 1), pos }));
+  const pick = { side: "put", day, by: "premium" };
+  assert.deepEqual(inForce(rows, pick), pick);
+  // One settles and three are left: the controls go, and so does what they hid.
+  assert.equal(canFilter(rows.slice(1)), false);
+  assert.deepEqual(inForce(rows.slice(1), pick), EVERYTHING);
+  // The day's last position left, and with one day there is neither a day nor "latest" to choose.
+  assert.deepEqual(inForce(rows, { ...pick, day: day - 604_800 }), { ...pick, day: null });
+  const oneDay = [put, put, put, put].map((pos, i) => ({ id: BigInt(i + 1), pos }));
+  assert.deepEqual(inForce(oneDay, { side: "call", day, by: "date-last" }), { side: "call", day: null, by: "date" });
+});
+
+test("a price is today's until two refreshes in a row have failed", () => {
+  assert.equal(priceIsOld(T, T), false);
+  assert.equal(priceIsOld(T, T + 90), false);
+  assert.equal(priceIsOld(T, T + 91), true);
+  assert.equal(priceIsOld(T + 1, T), false); // seen within this second
+});
+
+test("the same terms again: side, exact target and amount, no date", () => {
   assert.equal(sameTermsHref(put), "/earn?side=put&strike=47500&qty=0.01&reuse=1");
-  assert.equal(sameTermsHref({ isPut: false, strike: usd(49_900.5), qty: 200_030_000n }), "/earn?side=call&strike=49901&qty=2.0003&reuse=1");
+  assert.equal(sameTermsHref({ isPut: false, strike: usd(49_900.5), qty: 200_030_000n }), "/earn?side=call&strike=49900.5&qty=2.0003&reuse=1");
+});
+
+test("a reused target between two dollars is kept as it was, never taken for a listed one", () => {
+  const strike = (href) => askedStrike(new URL(href, "https://x.test").searchParams.get("strike"), true);
+  assert.equal(strike(sameTermsHref(put)), 47_500);
+  for (const v of [49_900.5, 49_900.01, 49_899.99999999, 0.5]) {
+    const back = strike(sameTermsHref({ ...put, strike: usd(v) }));
+    assert.equal(back, v);
+    assert.equal(Number.isInteger(back), false); // every listed target is whole dollars
+  }
+  // Any other link keeps to whole dollars, and junk asks for nothing.
+  assert.equal(askedStrike("49900.5", false), null);
+  assert.equal(askedStrike("49900", false), 49_900);
+  for (const bad of [null, "", "abc", "0", "-5", "Infinity"]) assert.equal(askedStrike(bad, true), null);
 });
 
 test("the page's address reads back as it was written, and junk is not a receipt", () => {

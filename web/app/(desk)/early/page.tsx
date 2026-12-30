@@ -1,16 +1,18 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import { AccountPanel } from "@/components/early/AccountPanel";
-import { BetaHero, BetaPanel, betaLive, betaOnlyFor, PublicHero, useBetaStatus } from "@/components/early/BetaPanel";
+import { betaLive, BetaNotes, betaOnlyFor, FirstPosition, useBetaStatus } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
+import { PointsCard } from "@/components/early/PointsCard";
 import { QuestBoard } from "@/components/early/QuestBoard";
 import type { XNotice } from "@/components/early/QuestRow";
-import { Reveal } from "@/components/motion/Reveal";
 import { syncTrades, useEarly, useInviteRef, useSignIn } from "@/lib/early/client";
+import { stepsView } from "@/lib/early/passView";
 import { questById } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
@@ -184,29 +186,55 @@ export default function EarlyAccessPage() {
     };
   }, [signedIn, canTrade, onAccount]);
 
+  const steps = stepsView(early.account, early.open, betaOnlyFor(beta));
+  const live = betaLive(beta);
+
   return (
-    <div className="pt-10 sm:pt-16">
-      <section id="account" className="grid scroll-mt-28 items-center gap-12 lg:grid-cols-[minmax(0,1.1fr)_minmax(0,0.9fr)] lg:gap-16">
-        <div data-backdrop-avoid>
-          <div className="eyebrow">Early access</div>
-          {betaLive(beta) ? (
-            <BetaHero />
-          ) : PUBLIC_SITE ? (
-            <PublicHero />
-          ) : (
-            <>
-              <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Earn your place in Writ Fi.</h1>
-              <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
-                Complete quests, invite friends and earn Writ Points. Early access will be prioritized from this board.
-              </p>
-            </>
-          )}
-          {early.error && (
-            <p className="mt-6 rounded-lg border border-paper-line bg-paper-sunk px-4 py-3 text-[14px] text-ink-700">
-              {early.error}
-            </p>
-          )}
-          <div className="mt-8">
+    <div className="earn-wrap pf pts">
+      <div className="pf-title">
+        <div>
+          <h1>Writ Points</h1>
+          <p>
+            {live
+              ? "Your Writ beta access is live. Write your first BTC option on GIWA Sepolia using test tokens. Use MetaMask on desktop for this beta."
+              : PUBLIC_SITE
+                ? "Write BTC options on GIWA Sepolia with test tokens, and earn Writ Points as you go: tasks, friends and your positions. Use MetaMask on desktop."
+                : "Complete tasks, invite friends and earn Writ Points. Early access will be prioritized from this board."}
+          </p>
+        </div>
+        {(live || PUBLIC_SITE) && (
+          <div className="pf-tools">
+            <Link href="/earn#test-positions" className="pf-button">
+              {live ? "Open beta desk" : "Open the desk"}
+            </Link>
+          </div>
+        )}
+      </div>
+
+      <div className="earn-alerts pts-alerts">
+        {early.error && <p role="alert">{early.error}</p>}
+        {!early.loading && <BetaNotes beta={beta} />}
+      </div>
+
+      {/* Two columns of cards. On a phone they are one, in the order points.css gives each. */}
+      <div className="pts-layout">
+        <div className="pts-main">
+          <QuestBoard
+            loading={early.loading}
+            account={early.account}
+            open={early.open}
+            steps={steps}
+            inviteUrl={inviteUrl}
+            xNotice={xNotice}
+            onAccount={onAccount}
+            auth={auth}
+          />
+          {!early.loading && <FirstPosition beta={beta} had={!!early.account && early.account.trades.counted > 0} />}
+          <InvitePanel account={early.account} inviteUrl={inviteUrl} />
+        </div>
+        <div className="pts-aside">
+          <section id="account" className="earn-sheet pts-pass" aria-label="Your pass">
+            <PassCard account={early.account} />
             <AccountPanel
               loading={early.loading}
               account={early.account}
@@ -214,47 +242,17 @@ export default function EarlyAccessPage() {
               open={early.open}
               auth={auth}
             />
-            {!early.loading && <BetaPanel beta={beta} />}
-          </div>
+          </section>
+          {early.account && <PointsCard account={early.account} steps={steps} />}
+          <Leaderboard board={early.board} account={early.account} />
         </div>
-        <PassCard account={early.account} />
-      </section>
+      </div>
 
-      <Reveal className="mt-20 sm:mt-28">
-        <QuestBoard
-          loading={early.loading}
-          account={early.account}
-          open={early.open}
-          testnetBetaOnly={betaOnlyFor(beta)}
-          inviteUrl={inviteUrl}
-          xNotice={xNotice}
-          onAccount={onAccount}
-          auth={auth}
-        />
-      </Reveal>
-
-      <Reveal className="mt-20 sm:mt-24">
-        <InvitePanel account={early.account} inviteUrl={inviteUrl} />
-      </Reveal>
-
-      <Reveal className="mt-20 sm:mt-24">
-        <Leaderboard board={early.board} account={early.account} />
-      </Reveal>
-
-      <section className="mt-20 grid gap-8 sm:mt-24 md:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)] md:gap-10">
-        <div>
-          <div className="eyebrow">The fine print</div>
-          <h2 className="display mt-3 text-[26px] leading-[1.15] sm:text-[30px]">How points work.</h2>
-        </div>
-        <ol className="border-b border-paper-line">
-          {RULES.map((rule, i) => (
-            <li
-              key={i}
-              className="grid grid-cols-[36px_minmax(0,1fr)] gap-3 border-t border-paper-line py-4 text-[14.5px] leading-relaxed text-ink-500"
-            >
-              <span className="num pt-[3px] text-[12px] text-ink-400">{String(i + 1).padStart(2, "0")}</span>
-              <span>{rule}</span>
-            </li>
+      <section className="earn-sheet pts-box pts-rules" aria-labelledby="rules">
+        <h2 id="rules">How points work</h2>
+        <ol>
+          {RULES.map((rule) => (
+            <li key={rule}>{rule}</li>
           ))}
         </ol>
       </section>

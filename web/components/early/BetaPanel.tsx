@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 
+import { Icon } from "@/components/earn/icons";
 import { GAS_FAUCET_URL, GIWA_FAUCET_URL } from "@/lib/addresses";
 import { getBetaStatus, type BetaStatus } from "@/lib/api";
+import type { BetaOnly } from "@/lib/early/passView";
 
 /**
  * Where the signed-in wallet stands in the beta. The server decides (see
@@ -46,11 +48,11 @@ export type BetaView = ReturnType<typeof useBetaStatus>;
 export const betaLive = (beta: BetaView) => beta.status?.state === "eligible";
 
 /**
- * Who the first-trade step leaves out while the desk is open to the beta group
- * only: "signin" when we cannot tell yet, "outside" for a wallet not in the
- * group, null for the group, the team, an ungated desk, or no answer yet.
+ * Who the first-trade step leaves out (BetaOnly): "signin" when we cannot tell
+ * yet, "outside" for a wallet not in the group, null for the group, the team,
+ * an ungated desk, or no answer yet.
  */
-export function betaOnlyFor(beta: BetaView): "signin" | "outside" | null {
+export function betaOnlyFor(beta: BetaView): BetaOnly {
   switch (beta.status?.state) {
     case "signin":
       return "signin";
@@ -62,180 +64,97 @@ export function betaOnlyFor(beta: BetaView): "signin" | "outside" | null {
   }
 }
 
-/**
- * The top of Early access for a wallet whose beta access is live: what it can do
- * now and the way in, ahead of the points that earned it.
- */
-export function BetaHero() {
-  return (
-    <>
-      <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Your Writ beta access is live.</h1>
-      <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
-        Write your first BTC option on GIWA Sepolia using test tokens.
-      </p>
-      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Link href="/earn#test-positions" className="btn-primary inline-flex h-11 items-center px-5">
-          Open beta desk
-        </Link>
-        <span className="text-[13.5px] text-ink-500">Use MetaMask on desktop for this beta.</span>
-      </div>
-    </>
-  );
-}
-
-/**
- * The top of Early access once the site is public: the desk is open to every
- * wallet, and Writ Points still count what each one does.
- */
-export function PublicHero() {
-  return (
-    <>
-      <h1 className="display mt-4 text-[40px] leading-[1.04] sm:text-[58px]">Writ Fi is open to everyone.</h1>
-      <p className="mt-5 max-w-xl text-[16.5px] leading-relaxed text-ink-500">
-        Write BTC options on GIWA Sepolia with test tokens, and earn Writ Points as you go: quests, friends and your
-        positions.
-      </p>
-      <div className="mt-6 flex flex-wrap items-center gap-x-4 gap-y-2">
-        <Link href="/earn#test-positions" className="btn-ink inline-flex h-11 items-center px-5">
-          Open the desk
-        </Link>
-        <span className="text-[13.5px] text-ink-500">Use MetaMask on desktop.</span>
-      </div>
-    </>
-  );
-}
-
-/** The beta's state under the account panel; for a live wallet, what to have ready and how it works. */
-export function BetaPanel({ beta }: { beta: BetaView }) {
+/** What is worth knowing before anything else on the page: the wallet's place in the beta, and a service that is behind. */
+export function BetaNotes({ beta }: { beta: BetaView }) {
   const { status, failed, asking, retry } = beta;
-
   if (failed) {
     return (
-      <Box>
-        <p>We could not check your beta access just now.</p>
-        <button className="btn-quiet btn-sm mt-3" onClick={retry} disabled={asking}>
+      <p>
+        We could not check your beta access just now.{" "}
+        <button type="button" className="pf-link" onClick={retry} disabled={asking}>
           {asking ? "Checking…" : "Try again"}
         </button>
-      </Box>
+      </p>
     );
   }
   if (!status) return null;
-
-  const service = [
-    status.service.pyth === "down" && "Pyth is not answering right now, so settlement waits until it does.",
-    status.service.settlement === "late" && "Settlement is running late; positions past their fixing settle once it catches up.",
-  ].filter(Boolean) as string[];
-
-  switch (status.state) {
-    case "signin":
-      return status.started ? (
-        <p className="mt-5 text-[13.5px] text-ink-500">Picked for the beta? Sign in with the wallet you joined with to see it.</p>
-      ) : null;
-    case "not_selected":
-      return (
-        <Box>
-          <p>This wallet is not in the current beta group.</p>
-        </Box>
-      );
-    case "closed":
-      return (
-        <Box>
-          <p>The beta is closed to new positions for now. Positions you already have still settle.</p>
-          <Link href="/positions" className="btn-quiet btn-sm mt-3 inline-flex">
-            Open Portfolio
-          </Link>
-          <Service lines={service} />
-        </Box>
-      );
-    case "team":
-      return (
-        <Box>
-          <p>Team access is on for this wallet: short test positions, with strikes on both sides of spot.</p>
-          <Link href="/earn#test-positions" className="btn-quiet btn-sm mt-3 inline-flex">
-            Open the desk
-          </Link>
-          <Service lines={service} />
-        </Box>
-      );
-    case "eligible":
-      return <FirstPosition eyebrow="Beta" heading="How the beta works" limits={status.limits} service={service} />;
-    case "public":
-      return <FirstPosition eyebrow="Testnet" heading="How it works" limits={null} service={service} />;
-    default:
-      return null;
-  }
+  const { state, service } = status;
+  const trades = state !== "signin" && state !== "not_selected" && state !== "not_started";
+  return (
+    <>
+      {state === "signin" && status.started && <p>Picked for the beta? Sign in with the wallet you joined with to see it.</p>}
+      {state === "not_selected" && <p>This wallet is not in the current beta group.</p>}
+      {state === "closed" && (
+        <p>
+          The beta is closed to new positions for now. Positions you already have still settle.{" "}
+          <Link href="/positions">Open Portfolio</Link>
+        </p>
+      )}
+      {state === "team" && (
+        <p>
+          Team access is on for this wallet: short test positions, with strikes on both sides of spot.{" "}
+          <Link href="/earn#test-positions">Open the desk</Link>
+        </p>
+      )}
+      {trades && service.pyth === "down" && <p>Pyth is not answering right now, so settlement waits until it does.</p>}
+      {trades && service.settlement === "late" && (
+        <p>Settlement is running late; positions past their fixing settle once it catches up.</p>
+      )}
+    </>
+  );
 }
 
-/** What to have ready before a first position, and how one works. */
-function FirstPosition({
-  eyebrow,
-  heading,
-  limits,
-  service,
-}: {
-  eyebrow: string;
-  heading: string;
-  limits: { maxQtyBtc: number; maxOpen: number } | null;
-  service: string[];
-}) {
+/** What to have ready before a first position, and how one works. Folded away once the wallet has had its first. */
+export function FirstPosition({ beta, had }: { beta: BetaView; had: boolean }) {
+  const { status } = beta;
+  if (status?.state !== "eligible" && status?.state !== "public") return null;
+  const limits = status.state === "eligible" ? status.limits : null;
   return (
-    <Box>
-      <div className="eyebrow">{eyebrow}</div>
-      <p className="mt-2 text-[15px] font-medium text-ink">Before your first position</p>
-      <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
-        <li>
-          First, gas: a little GIWA Sepolia ETH from the{" "}
-          <a href={GAS_FAUCET_URL} target="_blank" rel="noreferrer" className="link">
-            Nodit faucet
-          </a>{" "}
-          or{" "}
-          <a href={GIWA_FAUCET_URL} target="_blank" rel="noreferrer" className="link">
-            GIWA&apos;s faucet
-          </a>
-          .
-        </li>
-        <li>
-          Then test USDC: on the desk, press Test funds at the top of the page. Claiming it is a transaction too, so it
-          needs the gas. Test tokens have no value.
-        </li>
-      </ul>
-      <p className="mt-4 text-[15px] font-medium text-ink">{heading}</p>
-      <ul className="mt-2 space-y-1.5 text-[13.5px] leading-relaxed text-ink-500">
-        <li>
-          Start with a put below today&apos;s BTC price: you lock test USDC. You receive the premium when your position
-          opens.
-        </li>
-        <li>
-          If BTC finishes at or above your strike, you get your test USDC back. Below the strike, you buy test BTC at
-          the strike price.
-        </li>
-        <li>A minute after the fixing you can settle it in Portfolio; if you don&apos;t, the keeper settles it for you.</li>
-        {limits && (
+    <details className="earn-sheet pts-box pts-first" open={!had}>
+      <summary>
+        <h2>Before your first position</h2>
+        <Icon name="chevron" />
+      </summary>
+      <div className="pts-guide">
+        <ul>
           <li>
-            Up to {limits.maxQtyBtc} BTC per position, {limits.maxOpen} open at a time.
+            First, gas: a little GIWA Sepolia ETH from the{" "}
+            <a href={GAS_FAUCET_URL} target="_blank" rel="noreferrer">
+              Nodit faucet
+            </a>{" "}
+            or{" "}
+            <a href={GIWA_FAUCET_URL} target="_blank" rel="noreferrer">
+              GIWA&apos;s faucet
+            </a>
+            .
           </li>
-        )}
-      </ul>
-      <Service lines={service} />
-    </Box>
-  );
-}
-
-function Box({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="mt-5 max-w-xl rounded-xl border border-paper-line bg-paper-sheet px-4 py-4 text-[14px] leading-relaxed text-ink-700">
-      {children}
-    </div>
-  );
-}
-
-function Service({ lines }: { lines: string[] }) {
-  if (!lines.length) return null;
-  return (
-    <div className="mt-3 space-y-1 text-[13px] text-ink-500">
-      {lines.map((l) => (
-        <p key={l}>{l}</p>
-      ))}
-    </div>
+          <li>
+            Then test USDC: on the desk, press Test funds at the top of the page. Claiming it is a transaction too, so it
+            needs the gas. Test tokens have no value.
+          </li>
+        </ul>
+        <div>
+          <h3>{status.state === "eligible" ? "How the beta works" : "How it works"}</h3>
+          <ul>
+            <li>
+              Start with a put below today&apos;s BTC price: you lock test USDC. You receive the premium when your
+              position opens.
+            </li>
+            <li>
+              If BTC finishes at or above your strike, you get your test USDC back. Below the strike, you buy test BTC at
+              the strike price.
+            </li>
+            <li>
+              A minute after the fixing you can settle it in Portfolio; if you don&apos;t, the keeper settles it for you.
+            </li>
+            {limits && (
+              <li>
+                Up to {limits.maxQtyBtc} BTC per position, {limits.maxOpen} open at a time.
+              </li>
+            )}
+          </ul>
+        </div>
+      </div>
+    </details>
   );
 }

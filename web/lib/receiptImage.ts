@@ -2,12 +2,13 @@
 
 import { MARK_PATH } from "@/components/Logo";
 
-/** A receipt as a picture. No wallet address on it: people post these. */
+/** A receipt as a picture. No wallet address and no position number, either of which finds the wallet: people post these. */
 export interface ReceiptImage {
-  id: string;
   title: string;
   term: string;
   date: string;
+  /** The same day for the file's name: "2026-11-23". */
+  day: string;
   /** Four figures. The last one, the premium, is drawn in green. */
   rows: [string, string][];
 }
@@ -109,7 +110,7 @@ async function draw(r: ReceiptImage): Promise<HTMLCanvasElement | null> {
   });
 
   text("writ.fi", EDGE, 629, 36, 720, "#fff", 300);
-  text(`${r.date}  ·  #${r.id}`, W - EDGE, 627, 26, 560, "#cfdcff", 600, "right");
+  text(r.date, W - EDGE, 627, 26, 560, "#cfdcff", 600, "right");
   return canvas;
 }
 
@@ -118,7 +119,7 @@ export async function saveReceipt(r: ReceiptImage): Promise<boolean> {
   const canvas = await draw(r);
   const blob = canvas && (await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png")));
   if (!blob) return false;
-  const name = `writ-earn-receipt-${r.id}.png`;
+  const name = `writ-earn-receipt-${r.day}.png`;
   if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare) {
     const files = [new File([blob], name, { type: "image/png" })];
     if (navigator.canShare({ files })) {

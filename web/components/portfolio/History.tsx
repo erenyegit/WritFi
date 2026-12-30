@@ -29,7 +29,10 @@ export function History({ rows, onReceipt }: { rows: Row[]; onReceipt: (id: bigi
           </span>
           <span>{outcomeTitle(pos)}</span>
           <span className="pf-paid">{money(paid(pos, pos.assigned))}</span>
-          <span className="earn-pos pf-upfront">+{fmtPremium(pos.premium)} USDC</span>
+          <span className="pf-upfront">
+            <i>Upfront premium</i>
+            <span className="earn-pos">+{fmtPremium(pos.premium)} USDC</span>
+          </span>
           <Icon name="chevron" small />
         </button>
       ))}
