@@ -80,6 +80,9 @@ export function effectiveTarget(p: Pick<PositionTerms, "isPut" | "strike" | "qty
 /** How a settled position ended, in two words. */
 export const outcomeTitle = (p: PositionTerms) => (!p.assigned ? "Collateral returned" : p.isPut ? "Bought BTC" : "Sold BTC");
 
+/** What the amount in the wallet is: the trade's proceeds, or the collateral itself. */
+export const paidTitle = (p: Pick<PositionTerms, "assigned">) => (p.assigned ? "Received at settlement" : "Collateral returned");
+
 /** Where BTC finished against the target. */
 export const finished = (p: Pick<PositionTerms, "strike" | "settlementPrice">) =>
   p.settlementPrice < p.strike ? "below" : p.settlementPrice > p.strike ? "above" : "exactly at";
@@ -100,6 +103,35 @@ export function historyOrder<P extends PositionTerms>(rows: readonly Row<P>[]): 
     .sort((a, b) => Number(b.pos.expiry - a.pos.expiry) || (a.id < b.id ? 1 : -1));
 }
 
+export type SideFilter = "all" | "put" | "call";
+export type SortBy = "date" | "date-last" | "near" | "amount" | "premium";
+
+/** The start of the UTC day a position expires on: short ones can end at several times of one day. */
+const dayOf = (p: PositionTerms) => Number(p.expiry) - (Number(p.expiry) % 86_400);
+
+/** The expiry days among these rows, in their order. */
+export const daysOf = (rows: readonly Row<PositionTerms>[]) => [...new Set(rows.map((r) => dayOf(r.pos)))];
+
+/** The rows of one side, of one expiry day, or both. A day none of them has filters nothing: its positions moved on. */
+export function narrow<P extends PositionTerms>(rows: readonly Row<P>[], side: SideFilter, day: number | null): Row<P>[] {
+  const only = day !== null && daysOf(rows).includes(day) ? day : null;
+  return rows.filter((r) => (side === "all" || r.pos.isPut === (side === "put")) && (only === null || dayOf(r.pos) === only));
+}
+
+/** In another order. Rows that tie, and all of them by "date", stay in the order they came in. */
+export function sortRows<P extends PositionTerms>(rows: readonly Row<P>[], by: SortBy, spot?: number): Row<P>[] {
+  const last = (a: bigint, b: bigint) => (a > b ? -1 : a < b ? 1 : 0);
+  const away = (p: PositionTerms) => (spot ? Math.abs(Number(p.strike) / 1e8 - spot) : 0);
+  const order: Record<SortBy, (a: P, b: P) => number> = {
+    date: () => 0,
+    "date-last": (a, b) => last(a.expiry, b.expiry),
+    near: (a, b) => away(a) - away(b),
+    amount: (a, b) => last(a.qty, b.qty),
+    premium: (a, b) => last(a.premium, b.premium),
+  };
+  return [...rows].sort((a, b) => order[by](a.pos, b.pos));
+}
+
 /** What the open positions lock and paid, and what every position ever paid. */
 export function totals(rows: readonly Row<PositionTerms>[]) {
   const t = { usdc: 0n, btc: 0n, openPremium: 0n, premium: 0n };
@@ -113,12 +145,16 @@ export function totals(rows: readonly Row<PositionTerms>[]) {
   return t;
 }
 
-/** An Earn link with the same side, target and amount; the date is left to the page, which takes the next listed one. */
+/**
+ * An Earn link with the same side, target and amount; the date is left to the
+ * page, which takes the next listed one. `reuse` has it ask for a new target
+ * when this one is no longer listed, instead of taking another by itself.
+ */
 export function sameTermsHref(p: Pick<PositionTerms, "isPut" | "strike" | "qty">): string {
   const frac = (p.qty % 10n ** 8n).toString().padStart(8, "0").replace(/0+$/, "");
   const qty = `${p.qty / 10n ** 8n}${frac ? `.${frac}` : ""}`;
   // Earn lists whole dollars; a short test position's target can lie between two.
-  return `/earn?side=${p.isPut ? "put" : "call"}&strike=${(p.strike + 5n * 10n ** 7n) / 10n ** 8n}&qty=${qty}`;
+  return `/earn?side=${p.isPut ? "put" : "call"}&strike=${(p.strike + 5n * 10n ** 7n) / 10n ** 8n}&qty=${qty}&reuse=1`;
 }
 
 /** The page's address: the wallet looked up, the open tab and the receipt on screen. */

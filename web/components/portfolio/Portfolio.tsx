@@ -11,11 +11,12 @@ import { txUrl } from "@/lib/addresses";
 import { fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { missingText, PORTFOLIO_TEXT, portfolioView } from "@/lib/portfolioView";
-import { historyOrder, openOrder, placeHref, readPlace, totals, type PortfolioPlace } from "@/lib/positionView";
+import { historyOrder, narrow, openOrder, placeHref, readPlace, sortRows, totals, type PortfolioPlace } from "@/lib/positionView";
 import { usePositionIds, usePositions } from "@/lib/usePositions";
 import { requestWalletConnect, WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 import { EarnDialog, Note } from "../earn/EarnDialog";
+import { Filters, type Pick } from "./Filters";
 import { History } from "./History";
 import { LineArt, money, Stack } from "./parts";
 import { PositionCard } from "./PositionCard";
@@ -25,6 +26,9 @@ import { SettleQueue } from "./SettleQueue";
 /** Cards and history rows shown at first, and added by each "Show more": a wallet can have hundreds. */
 const CARDS = 10;
 const ROWS = 25;
+/** Fewer than this and there is nothing to filter. */
+const FILTER_FROM = 4;
+const EVERYTHING: Pick = { side: "all", day: null, by: "date" };
 
 export function Portfolio() {
   const { address } = useAccount();
@@ -155,6 +159,7 @@ function Book({
   const { ids, failed: idsFailed } = usePositionIds(addr);
   const { rows, missing, failed: rowsFailed, reload } = usePositions(ids);
   const [limit, setLimit] = useState({ open: CARDS, history: ROWS });
+  const [picks, setPicks] = useState({ open: EVERYTHING, history: EVERYTHING });
   const [settled, setSettled] = useState<{ id: bigint; hash: string } | null>(null);
   const open = useMemo(() => openOrder(rows ?? []), [rows]);
   const history = useMemo(() => historyOrder(rows ?? []), [rows]);
@@ -211,7 +216,9 @@ function Book({
     );
   }
 
-  const list = place.history ? history : open;
+  const all = place.history ? history : open;
+  const pick = picks[place.history ? "history" : "open"];
+  const list = sortRows(narrow(all, pick.side, pick.day), pick.by, spot);
   const most = place.history ? limit.history : limit.open;
   return (
     <>
@@ -235,8 +242,25 @@ function Book({
             {past ? `History (${history.length.toLocaleString("en-US")})` : `Open (${open.length.toLocaleString("en-US")})`}
           </button>
         ))}
-        <span>{place.history ? "Select a row to view the receipt" : spot !== undefined && `BTC / USD  ${fmtUsd(spot)}`}</span>
+        {place.history && <span className="pf-hint">Select a row to view the receipt</span>}
+        {spot !== undefined && (
+          <span className={place.history ? "pf-spot pf-past" : "pf-spot"} data-testid="portfolio-spot">
+            BTC<i> / USD</i> <b>{fmtUsd(spot)}</b>
+          </span>
+        )}
       </div>
+      {all.length >= FILTER_FROM && (
+        <Filters
+          key={String(place.history)}
+          rows={all}
+          pick={pick}
+          past={place.history}
+          onPick={(to) => {
+            setPicks((p) => ({ ...p, [place.history ? "history" : "open"]: { ...pick, ...to } }));
+            setLimit({ open: CARDS, history: ROWS });
+          }}
+        />
+      )}
 
       {settled && (
         <p className="pf-line" role="status">
@@ -251,7 +275,18 @@ function Book({
         </p>
       )}
 
-      {list.length === 0 ? (
+      {all.length > 0 && list.length === 0 ? (
+        <div className="earn-sheet pf-empty">
+          <h2>No positions match</h2>
+          <button
+            type="button"
+            className="pf-button"
+            onClick={() => setPicks((p) => ({ ...p, [place.history ? "history" : "open"]: EVERYTHING }))}
+          >
+            Show all
+          </button>
+        </div>
+      ) : list.length === 0 ? (
         <div className="earn-sheet pf-empty">
           <h2>{place.history ? "Nothing has settled yet" : "No open positions"}</h2>
           <p>{place.history ? "Positions move here once their expiry has settled." : "Settled positions are in History."}</p>
@@ -260,10 +295,10 @@ function Book({
           </button>
         </div>
       ) : place.history ? (
-        <History rows={history.slice(0, most)} onReceipt={(id) => go({ receipt: id }, true)} />
+        <History rows={list.slice(0, most)} onReceipt={(id) => go({ receipt: id }, true)} />
       ) : (
         <div className="pf-cards">
-          {open.slice(0, most).map((r) => (
+          {list.slice(0, most).map((r) => (
             <PositionCard
               key={String(r.id)}
               row={r}

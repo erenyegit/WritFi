@@ -7,7 +7,7 @@ import { useAccount } from "wagmi";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { useInviteRef } from "@/lib/early/client";
 import { openingScenario, scenarioRange } from "@/lib/earnScenario";
-import { fmtBtc, fmtUsd } from "@/lib/format";
+import { fmtBtc, fmtUsd, fmtUsd0 } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { marketFull, marketFullText } from "@/lib/marketFull";
 import { useAmount } from "@/lib/useAmount";
@@ -56,6 +56,8 @@ function asked() {
     side: (q.get("side") === "call" ? "call" : "put") as Side,
     expiry: Number.isInteger(expiry) && expiry > 0 ? expiry : null,
     strike: Number.isSafeInteger(strike) && strike > 0 ? strike : null,
+    /** From a receipt's "Reuse amount & target". */
+    reuse: q.get("reuse") === "1",
     qty: qty && /^\d*\.?\d*$/.test(qty) && qty.length <= 20 ? qty : "0.01",
   };
 }
@@ -74,11 +76,14 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
     call: link.side === "call" ? link.strike : null,
   });
   const [gone, setGone] = useState(false);
+  const [reused, setReused] = useState(link.reuse);
   const { strikes } = market[side];
   const listedExpiry = wantedExpiry !== null && market.expiries.includes(wantedExpiry);
   const listedStrike = wantedStrike[side] !== null && strikes.includes(wantedStrike[side]);
   const expiry = listedExpiry ? wantedExpiry : (market.expiries[0] ?? null);
-  const strike = listedStrike ? wantedStrike[side] : (strikes[Math.min(1, strikes.length - 1)] ?? null);
+  /** A reused target that is not listed any more: no other one is taken for it, the visitor chooses. */
+  const missed = reused && side === link.side && !listedStrike ? wantedStrike[side] : null;
+  const strike = listedStrike ? wantedStrike[side] : missed !== null ? null : (strikes[Math.min(1, strikes.length - 1)] ?? null);
   const listed = expiry !== null && strike !== null;
   useEffect(() => {
     if (!listed || (listedExpiry && listedStrike)) return;
@@ -93,6 +98,7 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
   useEffect(() => {
     if (!listed) return;
     const q = new URLSearchParams(window.location.search);
+    q.delete("reuse");
     q.set("side", side);
     q.set("expiry", String(expiry));
     q.set("strike", String(strike));
@@ -102,8 +108,10 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
     window.dispatchEvent(new Event(WALLET_PAGE_CHANGED));
   }, [listed, side, expiry, strike, size]);
 
-  const choose = (e: number, k: number) => {
+  const choose = (e: number, k: number | null) => {
     setWantedExpiry(e);
+    if (k === null) return;
+    setReused(false);
     setWantedStrike((all) => ({ ...all, [side]: k }));
     setGone(false);
   };
@@ -161,6 +169,8 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
         {marketFullText(now)} <Link href="/positions">See your positions</Link>
       </span>
     ),
+    missed !== null &&
+      `Your earlier target, ${fmtUsd0(missed)}, is no longer listed. Choose a new target below; your amount, ${amount.text} BTC, is kept.`,
     gone && "That price or date is no longer listed. We selected an available alternative; your amount is unchanged.",
     beta?.state === "closed" && (
       <>
@@ -188,7 +198,7 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
         <div className="earn-layout">
           <div className="earn-market">
             <Sides side={side} onPick={pickSide} />
-            {listed ? (
+            {expiry !== null && strikes.length > 0 ? (
               <Board
                 market={market}
                 side={side}
@@ -216,15 +226,21 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
               />
             )}
           </div>
-          <Receipt
-            ticket={ticket}
-            amount={amount}
-            spot={anchor}
-            marketError={error}
-            onInfo={setTopic}
-            onExample={showExample}
-            onOtherSide={otherHasRoom ? () => pickSide(other) : undefined}
-          />
+          {missed !== null ? (
+            <aside className="earn-sheet earn-empty" aria-label="Your position" data-testid="earn-choose">
+              Choose a target price to see your premium.
+            </aside>
+          ) : (
+            <Receipt
+              ticket={ticket}
+              amount={amount}
+              spot={anchor}
+              marketError={error}
+              onInfo={setTopic}
+              onExample={showExample}
+              onOtherSide={otherHasRoom ? () => pickSide(other) : undefined}
+            />
+          )}
         </div>
       </div>
       <TestPosition market={market} now={now} />

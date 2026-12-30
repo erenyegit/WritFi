@@ -28,9 +28,10 @@ export function Board({
   side: Side;
   now: number;
   expiry: number;
-  strike: number;
+  /** null: none chosen yet. */
+  strike: number | null;
   sizeAt: (strike: number) => string;
-  onSelect: (expiry: number, strike: number) => void;
+  onSelect: (expiry: number, strike: number | null) => void;
   onInfo: (topic: InfoTopic) => void;
 }) {
   const { strikes, cells } = market[side];
