@@ -1,5 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { lastExpiry, WEEK as WEEK_SEC } from "./lib/expiry";
+import type { ExpiryRecord, SettlementBook } from "./lib/settlements";
+
 /**
  * PREVIEW ONLY. This file is not part of the Earn change and must not reach
  * main: it puts the preview host behind a password and lends it the live
@@ -14,6 +17,8 @@ import { NextResponse, type NextRequest } from "next/server";
  *   points, no cron.
  * - Nobody can sign in here, so Writ Points shows a made-up account over the
  *   live site's signed-out answer. /early?sample=<name> picks which (SAMPLES).
+ * - The Settlement Center's records are made up too, and the page says so.
+ *   /settlements?sample=<done|settling|waiting|incomplete> picks the latest one's state.
  */
 const LIVE = "https://writ.fi";
 const READS = new Set([
@@ -38,7 +43,7 @@ const member = {
   invited: false,
   articleOpened: false,
   gifts: 250,
-  trades: { counted: 9, extra: 420 },
+  trades: { counted: 11, extra: 420 },
   contest: null,
   breakdown: true,
   pending: null,
@@ -61,6 +66,43 @@ const SAMPLES: Record<string, object | null> = {
 };
 const SAMPLE_COOKIE = "earn_preview_sample";
 const sampleOf = (name: string | null | undefined) => (name && Object.hasOwn(SAMPLES, name) ? name : null);
+
+/** Made-up settlement records: [BTC price, positions, seconds to the last settlement], latest first. */
+const WEEKS = [
+  [50_123.45, 12_480, 1_375],
+  [51_870.2, 5_316, 742],
+  [48_905.77, 2_204, 388],
+  [49_412.08, 918, 214],
+  [47_266.3, 540, 171],
+  [46_810.94, 312, 133],
+  [45_377.61, 128, 96],
+] as const;
+const BOOKS = new Set(["done", "settling", "waiting", "incomplete"]);
+const BOOK_COOKIE = "earn_preview_settlements";
+function sampleBook(name: string): SettlementBook {
+  const now = Math.floor(Date.now() / 1000);
+  const latest = lastExpiry(now);
+  const records: ExpiryRecord[] = WEEKS.map(([price, total, took], i) => ({
+    expiry: latest - i * WEEK_SEC,
+    price: String(Math.round(price * 1e8)),
+    total,
+    settled: total,
+    lastSettledAt: latest - i * WEEK_SEC + took,
+    firstTx: "0xsample-first",
+    lastTx: "0xsample-last",
+  }));
+  let asOf = now;
+  if (name === "waiting") {
+    Object.assign(records[0], { price: null, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null });
+    asOf = latest + 25;
+  } else if (name === "settling") {
+    Object.assign(records[0], { settled: 7_360, lastSettledAt: latest + 806 });
+    asOf = latest + 812;
+  } else if (name === "incomplete") {
+    Object.assign(records[0], { total: null });
+  }
+  return { asOf, records, sample: true };
+}
 
 const COOKIE = "earn_preview";
 const ENTER = "/preview-enter";
@@ -140,6 +182,11 @@ export async function middleware(req: NextRequest) {
     return Response.json({ ...live, account: SAMPLES[name] }, { headers: QUIET });
   }
 
+  if (pathname === "/api/settlements" && req.method === "GET") {
+    const name = req.cookies.get(BOOK_COOKIE)?.value ?? "";
+    return Response.json(sampleBook(BOOKS.has(name) ? name : "done"), { headers: QUIET });
+  }
+
   if (pathname.startsWith("/api/")) {
     if (req.method !== "GET" || !READS.has(pathname)) {
       return Response.json({ error: "Not part of this preview." }, { status: 404, headers: QUIET });
@@ -159,5 +206,7 @@ export async function middleware(req: NextRequest) {
   res.headers.set("X-Robots-Tag", QUIET["X-Robots-Tag"]);
   const sample = pathname === "/early" ? sampleOf(req.nextUrl.searchParams.get("sample")) : null;
   if (sample) res.headers.append("Set-Cookie", `${SAMPLE_COOKIE}=${sample}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
+  const book = pathname === "/settlements" ? req.nextUrl.searchParams.get("sample") : null;
+  if (book && BOOKS.has(book)) res.headers.append("Set-Cookie", `${BOOK_COOKIE}=${book}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
   return res;
 }
