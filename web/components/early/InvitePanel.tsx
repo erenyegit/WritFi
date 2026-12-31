@@ -1,9 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
+import { Icon } from "@/components/earn/icons";
 import {
-  AUDIENCE_TIERS,
   MAX_SIGNAL_WP,
   MIN_X_ACCOUNT_DAYS,
   REFERRAL_BASE_LIMIT,
@@ -18,21 +18,30 @@ const fmt = (n: number) => n.toLocaleString("en-US");
 
 /** How a friend turns into points, in the order it happens. */
 const HOW = [
-  ["Share your link", "Send it to friends or post it."],
-  ["They connect X", `A wallet, then an X account at least ${MIN_X_ACCOUNT_DAYS} days old.`],
-  ["You earn", `${REFERRAL_BASE_WP} WP each for your first ${REFERRAL_BASE_LIMIT}, plus Signal Bonuses.`],
+  ["Share your link", "Invite a friend to Writ."],
+  ["They join", "Your friend signs in with their own wallet."],
+  ["They qualify", `They link their own X account, at least ${MIN_X_ACCOUNT_DAYS} days old.`],
 ] as const;
-
-/** From this audience tier up, a referral is called out as a strong signal. */
-const STRONG_FROM = AUDIENCE_TIERS.find((t) => t.label === "25K+")!.wp;
 
 /** The link as people will read it: no scheme, no www. */
 export const displayLink = (url: string) => url.replace(/^https?:\/\//, "").replace(/^www\./, "");
 
-/** The referral link to hand out, how it pays, and the latest referrals with what each one paid. */
-export function InvitePanel({ account, inviteUrl }: { account: Account | null; inviteUrl: string | null }) {
+/**
+ * The referral link to hand out, how it pays, and the latest referrals with what
+ * each one paid. `signIn` is the way in, for a visitor with no link yet.
+ */
+export function InvitePanel({
+  account,
+  inviteUrl,
+  signIn,
+}: {
+  account: Account | null;
+  inviteUrl: string | null;
+  signIn?: ReactNode;
+}) {
   const [copied, setCopied] = useState(false);
   const [explained, setExplained] = useState(false);
+  const waiting = account ? account.referrals.joined - account.referrals.counted : 0;
 
   const copy = async () => {
     if (!inviteUrl) return;
@@ -46,47 +55,55 @@ export function InvitePanel({ account, inviteUrl }: { account: Account | null; i
   };
 
   return (
-    <section className="earn-sheet pts-box pts-invite" aria-labelledby="invite">
+    <section className="pts-invite" aria-labelledby="invite">
       <div className="pts-head">
         <h2 id="invite">Invite friends</h2>
         <button type="button" className="pf-link" onClick={() => setExplained(true)}>
           How Signal Bonuses work
+          <Icon name="info" />
         </button>
       </div>
       <p>
-        Invite real people into Writ: your first {REFERRAL_BASE_LIMIT} qualified referrals earn {REFERRAL_BASE_WP} WP each.
-        Established X accounts add up to +{fmt(MAX_SIGNAL_WP)} WP in Signal Bonuses, on every qualified referral.
+        {`Your first ${REFERRAL_BASE_LIMIT} qualified referrals earn ${REFERRAL_BASE_WP} WP each. Signal Bonuses add up to ${fmt(MAX_SIGNAL_WP)} WP per qualified friend, based on their X audience and verification.`}
       </p>
 
       {account && inviteUrl ? (
         <div className="pts-link">
           <span title={inviteUrl}>{displayLink(inviteUrl)}</span>
           <button type="button" className="pf-button pf-solid" onClick={copy}>
+            <Icon name={copied ? "tick" : "copy"} />
             {copied ? "Copied" : "Copy link"}
           </button>
         </div>
       ) : (
         <div className="pts-link pts-nolink">
           <span>Your link is ready as soon as you sign in.</span>
-          <a href="#account" className="pf-button">
-            Sign in for your link
-          </a>
+          {signIn}
         </div>
       )}
-      {account && (
-        <p className="pts-friends">{friendsLine(account)}</p>
+      {account && <p className="pts-joined">{friendsLine(account)}</p>}
+      {/* Why each one has not is not known here, so only what qualifying takes is said. */}
+      {waiting > 0 && (
+        <p className="pts-waiting">
+          <Icon name="clock" />
+          <span>
+            <b>{fmt(waiting)} not qualified yet</b> · A friend qualifies by linking an X account at least{" "}
+            {MIN_X_ACCOUNT_DAYS} days old.
+          </span>
+        </p>
       )}
 
       <ol className="pts-how">
-        {HOW.map(([title, body]) => (
+        {HOW.map(([title, body], i) => (
           <li key={title}>
+            <i>{String(i + 1).padStart(2, "0")}</i>
             <b>{title}</b>
-            {body}
+            <span>{body}</span>
           </li>
         ))}
       </ol>
 
-      {account && account.referrals.recent.length > 0 && <Signals list={account.referrals.recent} />}
+      {account && <Signals list={account.referrals.recent} />}
       {explained && <SignalModal onClose={() => setExplained(false)} />}
     </section>
   );
@@ -97,26 +114,24 @@ function Signals({ list }: { list: Signal[] }) {
   return (
     <div className="pts-signals">
       <h3>Latest referrals</h3>
+      {list.length === 0 && <p>Your qualified referrals will appear here.</p>}
       <ul>
         {list.map((s) => (
           <li key={`${s.at}-${s.username}`}>
-            <div className="earn-row">
-              <span>
-                <b>@{s.username}</b> joined through your link
-                {s.audience >= STRONG_FROM && <span className="pf-tag">Strong signal</span>}
-              </span>
-              <b>+{fmt(s.total)} WP</b>
+            <div className="desk-between">
+              <b>@{s.username}</b>
+              <strong>{fmt(s.total)} WP</strong>
             </div>
-            <small>
+            <span>
               {[
-                s.base > 0 && `Qualified referral +${fmt(s.base)}`,
-                s.audience > 0 && `Audience ${s.tier} +${fmt(s.audience)}`,
-                s.verified > 0 && `Verified X +${fmt(s.verified)}`,
+                s.base > 0 && `Qualified ${fmt(s.base)}`,
+                s.audience > 0 && `Audience ${s.tier} ${fmt(s.audience)}`,
+                s.verified > 0 && `Verified X ${fmt(s.verified)}`,
                 s.total === 0 && `Past your first ${REFERRAL_BASE_LIMIT} referrals, with no Signal Bonus`,
               ]
                 .filter(Boolean)
                 .join(" · ")}
-            </small>
+            </span>
           </li>
         ))}
       </ul>

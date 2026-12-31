@@ -4,8 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { Icon } from "@/components/earn/icons";
-import { XIcon } from "@/components/Icons";
-import { completeQuest, submitContestEntry, type SignIn } from "@/lib/early/client";
+import { completeQuest, submitContestEntry } from "@/lib/early/client";
 import { safeHref } from "@/lib/early/entryLink";
 import type { BetaOnly, QuestState } from "@/lib/early/passView";
 import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type OpenSteps, type Quest } from "@/lib/early/quests";
@@ -19,8 +18,6 @@ import {
 } from "@/lib/early/tradePoints";
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
-
-import { SignInButton } from "./AccountPanel";
 
 /** The outcome of Sign in with X as the page tells it: a problem, or just information. */
 export interface XNotice {
@@ -53,7 +50,6 @@ interface Props {
   firstOptionWaits: boolean;
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
-  auth: SignIn;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -77,17 +73,22 @@ export function QuestRow({ quest, step, state, betaOnly, expanded, onToggle, loa
   const faint = done || state === "pending" || (closed && !loading);
 
   return (
-    <li className={`pts-step pts-is-${state}`}>
+    <li className={`pts-step pts-is-${state}${expanded ? " pts-expanded" : ""}`}>
       <h4>
-        <button type="button" onClick={onToggle} aria-expanded={expanded} aria-controls={panel}>
-          <span className="pts-tile">{done ? <Icon name="tick" small /> : step}</span>
+        <button type="button" id={`step-head-${quest.id}`} onClick={onToggle} aria-expanded={expanded} aria-controls={panel}>
+          <span className="pts-num">{pad(step)}</span>
           <span className="pts-name">
             <b>{quest.title}</b>
-            {done && <Tag tone="good">Done</Tag>}
+            {done && (
+              <span className="pts-done">
+                <Icon name="tick" small />
+                Done
+              </span>
+            )}
             {state === "pending" && <Tag>Pending</Tag>}
             {quest.isNew && !done && <Tag tone="brand">New</Tag>}
-            {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
-            {/* Say "Soon" only once it is known. */}
+            {/* Say "Next" and "Soon" only once they are known. */}
+            {state === "current" && !loading && <Tag tone="brand">Next</Tag>}
             {closed && !loading && <Tag>{betaOnly ? "Beta group" : "Soon"}</Tag>}
             {quest.prize && <small>{quest.prize}</small>}
             {quest.id === "testnet" && tiersAhead && (
@@ -97,47 +98,56 @@ export function QuestRow({ quest, step, state, betaOnly, expanded, onToggle, loa
             )}
           </span>
           {(quest.prize || !hideWp) && (
-            <span className={faint ? "pts-wp pts-faint" : "pts-wp"}>{quest.prize ? "Contest" : `+${quest.points} WP`}</span>
+            <span className={faint ? "pts-wp pts-faint" : "pts-wp"}>{quest.prize ? "Contest" : `${quest.points} WP`}</span>
           )}
-          <Icon name="chevron" small />
+          <span className="pts-sign" aria-hidden="true" />
         </button>
       </h4>
 
       {expanded && (
         <div id={panel} className="pts-do">
           <p>{quest.body}</p>
-          {quest.id === "testnet" && (
-            <>
-              {tiersAhead ? (
-                <p>
-                  First position: {quest.points} WP. Additional positions each day (UTC): {describeTradeTiers(BEFORE_TIERS)},
-                  up to {maxWpPerDay(BEFORE_TIERS)} WP a day. From {tiersStartLabel()} (00:00 UTC): {describeTradeTiers()}, up
-                  to {MAX_EXTRA_WP_PER_DAY} WP a day.
-                </p>
-              ) : (
-                <p>
-                  First position: {quest.points} WP. Additional positions each day (UTC): {describeTradeTiers()}, up to{" "}
-                  {MAX_EXTRA_WP_PER_DAY} WP a day.
-                </p>
-              )}
-              {rest.firstOptionWaits && !done && state !== "pending" && (
-                <p className="pts-hint">
-                  The {quest.points} WP for your first position are pending until its day ends at 00:00 UTC, and are confirmed
-                  after that, usually within a few hours.
-                </p>
-              )}
-              <p className="pts-hint">
-                A position counts on the day it is checked, not the day it was opened: right after you open it on the desk
-                while signed in here, or when you press Check my wallet. Positions checked together all count on that day.
-              </p>
-            </>
+          {quest.id === "testnet" && rest.firstOptionWaits && !done && state !== "pending" && (
+            <p className="pts-hint">
+              The {quest.points} WP for your first position are pending until its day ends at 00:00 UTC, and are confirmed
+              after that, usually within a few hours.
+            </p>
           )}
           <div className="pts-controls">
             <Controls quest={quest} state={state} betaOnly={betaOnly} loading={loading} {...rest} />
           </div>
+          {quest.id === "testnet" && <PositionPoints first={quest.points} ahead={tiersAhead} />}
         </div>
       )}
     </li>
+  );
+}
+
+/** What every position after the first brings, and when it counts. */
+function PositionPoints({ first, ahead }: { first: number; ahead: boolean }) {
+  return (
+    <details className="pts-rule">
+      <summary>
+        How position points work
+        <Icon name="chevron" small />
+      </summary>
+      {ahead ? (
+        <p>
+          First position: {first} WP. Additional positions each day (UTC): {describeTradeTiers(BEFORE_TIERS)}, up to{" "}
+          {maxWpPerDay(BEFORE_TIERS)} WP a day. From {tiersStartLabel()} (00:00 UTC): {describeTradeTiers()}, up to{" "}
+          {MAX_EXTRA_WP_PER_DAY} WP a day.
+        </p>
+      ) : (
+        <p>
+          First position: {first} WP. Additional positions each day (UTC): {describeTradeTiers()}, up to{" "}
+          {MAX_EXTRA_WP_PER_DAY} WP a day.
+        </p>
+      )}
+      <p>
+        A position counts on the day it is checked, not the day it was opened: right after you open it on the desk while
+        signed in here, or when you press Check my wallet. Positions checked together all count on that day.
+      </p>
+    </details>
   );
 }
 
@@ -157,7 +167,6 @@ function Controls({
   settledPost,
   contest,
   onAccount,
-  auth,
 }: ControlsProps) {
   if (loading) return null;
   if (quest.id === "explain_option" && account?.contest) return <ContestEntry entry={account.contest} />;
@@ -206,14 +215,8 @@ function Controls({
       </p>
     );
   }
-  if (!account) {
-    return state === "current" ? (
-      <div>
-        <SignInButton auth={auth} className="pf-button pf-solid" connectLabel="Sign in to start" />
-        <Problem text={auth.error} />
-      </div>
-    ) : null;
-  }
+  // The way in is at the top of the page, beside the empty pass.
+  if (!account) return state === "current" ? <p className="pts-hint">Sign in with your wallet above to start.</p> : null;
   switch (quest.id) {
     case "follow_x":
       return <FollowStep account={account} connect={connect} onAccount={onAccount} />;
@@ -305,8 +308,8 @@ function ContestStep({
     <div>
       <div className="pts-row">
         <a href={contest.post} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-          <XIcon />
-          View challenge on X ↗
+          View challenge on X
+          <Icon name="right" small />
         </a>
         <button type="button" className="pf-button" onClick={copy} disabled={!inviteUrl}>
           {copied ? "Copied" : "Copy my invite link"}
@@ -344,8 +347,8 @@ function ContestStep({
   );
 }
 
-function Tag({ tone, children }: { tone?: "good" | "brand"; children: React.ReactNode }) {
-  return <span className={tone ? `pts-tag pts-${tone}` : "pts-tag"}>{children}</span>;
+function Tag({ tone, children }: { tone?: "brand"; children: React.ReactNode }) {
+  return <span className={tone ? "pts-tag pts-brand" : "pts-tag"}>{children}</span>;
 }
 
 const Problem = ({ text }: { text: string | null }) =>
@@ -385,8 +388,8 @@ function ConnectFirst({ action }: { action: string }) {
   return (
     <div>
       <a href={CONNECT_URL} className="pf-button pf-solid">
-        <XIcon />
         Connect X
+        <Icon name="right" small />
       </a>
       <p className="pts-hint">Connect your X account first, then {action} from it.</p>
     </div>
@@ -396,8 +399,8 @@ function ConnectFirst({ action }: { action: string }) {
 function OpenPost() {
   return (
     <a href={X_POST_URL} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-      <XIcon />
       Open the post
+      <Icon name="right" small />
     </a>
   );
 }
@@ -425,8 +428,8 @@ function FollowStep({
           rel="noopener noreferrer"
           className="pf-button pf-solid"
         >
-          <XIcon />
           Follow @{X_HANDLE}
+          <Icon name="right" small />
         </a>
         {account.x ? (
           <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("follow_x"))}>
@@ -478,8 +481,8 @@ function PostStep({
   return (
     <div>
       <a href={intent} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-        <XIcon />
         Write the post
+        <Icon name="right" small />
       </a>
       <form
         className="pts-paste"
@@ -575,8 +578,8 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
         onClick={() => setOpened(true)}
         className={opened ? "pf-button" : "pf-button pf-solid"}
       >
-        <XIcon />
         {opened ? "Open the article again" : "Read article"}
+        <Icon name="right" small />
       </a>
 
       {!opened ? (
@@ -638,8 +641,8 @@ function AnnouncementStep({ account, step, postUrl }: { account: Account; step: 
     <div>
       <div className="pts-row">
         <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-          <XIcon />
-          View announcement on X ↗
+          View announcement on X
+          <Icon name="right" small />
         </a>
         <a href={`${CONNECT_URL}?check=announce&step=${step}`} className="pf-button">
           Verify
@@ -668,8 +671,8 @@ function FridayStep({ account, postUrl }: { account: Account; postUrl: string })
   return (
     <div>
       <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-        <XIcon />
-        Open post on X ↗
+        Open post on X
+        <Icon name="right" small />
       </a>
       <form action={CONNECT_URL} method="get">
         <input type="hidden" name="check" value="reply" />
@@ -706,8 +709,8 @@ function SettledStep({ account, postUrl }: { account: Account; postUrl: string }
     <div>
       <div className="pts-row">
         <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
-          <XIcon />
-          Open post on X ↗
+          Open post on X
+          <Icon name="right" small />
         </a>
         <a href={`${CONNECT_URL}?check=settled`} className="pf-button">
           Check my like
@@ -721,18 +724,14 @@ function SettledStep({ account, postUrl }: { account: Account; postUrl: string }
   );
 }
 
+/** Earn itself is one button away, at the top of the page, for as long as this is the step to do. */
 function TestnetStep({ onAccount }: { onAccount: (a: Account) => void }) {
   const step = useStep(onAccount);
   return (
     <div>
-      <div className="pts-row">
-        <Link href="/earn" className="pf-button pf-solid">
-          Open Earn
-        </Link>
-        <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
-          {step.busy ? "Checking…" : "Check my wallet"}
-        </button>
-      </div>
+      <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
+        {step.busy ? "Checking…" : "Check my wallet"}
+      </button>
       <Problem text={step.error} />
     </div>
   );

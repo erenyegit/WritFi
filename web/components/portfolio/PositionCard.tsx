@@ -7,17 +7,18 @@ import { useAccount } from "wagmi";
 import { coreAbi } from "@/lib/abi";
 import { CORE_ADDRESS } from "@/lib/addresses";
 import { getSettlementUpdate } from "@/lib/api";
-import { localStamp, utcStamp, weekDay } from "@/lib/earnDates";
+import { daysLeftShort, shortDay } from "@/lib/earnDates";
 import { errorMessage } from "@/lib/errors";
-import { SETTLE_AFTER_SEC } from "@/lib/expiry";
-import { fmtBtc8, fmtPremium, fmtPrice8, fmtRelative, fmtTimeUtc, fmtUsdcExact } from "@/lib/format";
+import { DAY, SETTLE_AFTER_SEC } from "@/lib/expiry";
+import { fmtBtc8, fmtPremium, fmtPrice8, fmtRelative, fmtTimeUtc } from "@/lib/format";
 import { useTx } from "@/lib/hooks";
-import { effectiveTarget, locked, paid, stageOf, targetPlace, wouldTrade } from "@/lib/positionView";
+import { locked, stageOf, targetPlace, tradeUsdc, wouldTrade } from "@/lib/positionView";
 import type { Row } from "@/lib/usePositions";
 import { requestWalletConnect } from "@/lib/walletLinks";
 
-import { Detail, EarnDialog, Note } from "../earn/EarnDialog";
-import { Badge, money, SideTag, Stack } from "./parts";
+import { Icon } from "../earn/icons";
+import { Fact, Kind, money } from "./parts";
+import { PositionDetails } from "./PositionDetails";
 
 /** One open position: what it is, where its target lies, what is locked, and both ways it can end. The rest is in Details. */
 export function PositionCard({
@@ -29,6 +30,7 @@ export function PositionCard({
 }: {
   row: Row;
   now: number;
+  /** Today's price; undefined when there is none fresh enough to speak for now. */
   spot?: number;
   /** The connected wallet's own position, not one looked up. */
   own: boolean;
@@ -39,51 +41,46 @@ export function PositionCard({
   const { busy, error, settle } = useSettle(row, onSettled);
   const expiry = Number(pos.expiry);
   const stage = stageOf(pos, now, SETTLE_AFTER_SEC);
-  const qty = `${fmtBtc8(pos.qty)} BTC`;
-  const strike = fmtPrice8(pos.strike);
   const verb = pos.isPut ? "Buy" : "Sell";
-  const you = own ? "you" : "the writer";
-  const gets = own ? "you get" : "the writer gets";
-  const trade = `${you} ${verb.toLowerCase()}${own ? "" : "s"} ${qty} for ${money({
-    token: "USDC",
-    amount: pos.isPut ? pos.collateral : paid(pos, true).amount,
-  })}`;
-
   const today = stage === "running" && spot !== undefined ? wouldTrade(pos, spot) : null;
+  const left = expiry - now;
+
   return (
-    <article className="earn-sheet pf-card" data-testid="position-card" aria-label={`Position ${id}`}>
+    <article className="pf-card" data-testid="position-card" aria-label={`Position ${id}`}>
       <div className="pf-upper">
-        <div>
-          <div className="pf-meta">
-            <SideTag isPut={pos.isPut} />
-            <span>
-              {weekDay(expiry)} · {stage === "running" ? `ends ${fmtRelative(expiry, now)}` : `expired at ${fmtTimeUtc(expiry)}`}
-            </span>
-          </div>
-          <h3>
-            {verb} {qty}
-          </h3>
+        <div className="pf-intent">
+          <Kind isPut={pos.isPut} id={id} />
+          <h2>
+            {verb} {fmtBtc8(pos.qty)} BTC
+          </h2>
         </div>
-        <Target strike={pos.strike} spot={stage === "running" ? spot : undefined} />
-        <Stack label="Collateral">{money(locked(pos))}</Stack>
-        <Stack label="Premium received" good>
+        <div className="pf-target">
+          <strong>{fmtPrice8(pos.strike)}</strong>
+          <span>{stage === "running" && spot ? away(pos.strike, spot) : "Target price"}</span>
+        </div>
+        <Fact label={`Expiry · ${fmtTimeUtc(expiry)}`} className="pf-when">
+          {shortDay(expiry)}{" "}
+          <small>· {stage === "running" && left >= DAY ? `in ${daysLeftShort(expiry, now)}` : fmtRelative(expiry, now)}</small>
+        </Fact>
+        <Fact label="Collateral">{money(locked(pos))}</Fact>
+        <Fact label="Premium received" className="pf-end">
           +{fmtPremium(pos.premium)} USDC
-        </Stack>
+        </Fact>
       </div>
       <div className="pf-foot">
         {stage === "running" ? (
-          <dl className="pf-ends">
-            <End when={`${pos.isPut ? "Below" : "Above"} ${strike}`} today={today === true}>
-              Receive {money(paid(pos, true))}
+          <>
+            <End when={pos.isPut ? "Below target" : "Above target"} today={today === true}>
+              {verb} for {money(pos.isPut ? locked(pos) : { token: "USDC", amount: tradeUsdc(pos) })}
             </End>
-            <End when={`At or ${pos.isPut ? "above" : "below"} ${strike}`} today={today === false}>
-              {money(locked(pos))} back
+            <End when={pos.isPut ? "At or above target" : "At or below target"} today={today === false}>
+              {pos.isPut ? "USDC" : "BTC"} back
             </End>
-          </dl>
+          </>
         ) : (
           <div className="pf-wait">
-            <Badge waiting>{stage === "fixed" ? "Awaiting price" : "Settling"}</Badge>
             <p>
+              <b>{stage === "fixed" ? "Awaiting price" : "Settling"}</b> ·{" "}
               {stage === "fixed"
                 ? `It settles by itself from ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)}.`
                 : "It settles by itself. Settling it now costs a little gas."}
@@ -96,82 +93,33 @@ export function PositionCard({
           </div>
         )}
         <div className="pf-tools">
-          <button type="button" className="pf-link" aria-label={`Details of position ${id}`} onClick={() => setOpen(true)}>
-            Details
-          </button>
           {stage === "due" && (
             <button type="button" className="pf-button" disabled={busy} onClick={settle}>
               {busy ? "Settling…" : "Settle now"}
             </button>
           )}
+          <button type="button" className="pf-link" aria-label={`Details of position ${id}`} onClick={() => setOpen(true)}>
+            Details <Icon name="right" small />
+          </button>
         </div>
       </div>
-      {open && (
-        <EarnDialog title={`Position #${id}`} onClose={() => setOpen(false)}>
-          <p>
-            {verb} {qty} at {strike} · {pos.isPut ? "Cash-secured put" : "Covered call"}
-          </p>
-          <Detail label="Expiry, UTC">{utcStamp(expiry)}</Detail>
-          <Detail label="Expiry, local">{localStamp(expiry)}</Detail>
-          <Detail label="Collateral locked">{money(locked(pos))}</Detail>
-          <Detail label="Premium received at opening">+{fmtUsdcExact(pos.premium)} USDC</Detail>
-          <Detail label={`Effective ${pos.isPut ? "buy" : "sale"} price if traded`}>
-            {fmtPrice8(effectiveTarget(pos) ?? pos.strike, 2)}
-          </Detail>
-          <p>
-            If BTC finishes {pos.isPut ? "below" : "above"} {strike}, {trade}. Otherwise, {gets} {money(locked(pos))} back.
-          </p>
-          <p>
-            The result uses the first verifiable Pyth BTC/USD price at or after expiry. Exactly at the target, the
-            collateral comes back.
-          </p>
-          <Note>The premium was paid when the position opened. A position cannot be closed before its expiry.</Note>
-          <button type="button" className="earn-primary" onClick={() => setOpen(false)}>
-            Got it
-          </button>
-        </EarnDialog>
-      )}
+      {open && <PositionDetails row={row} spot={spot} own={own} onClose={() => setOpen(false)} />}
     </article>
   );
 }
 
-/** One way it can end, on one line; `today` marks the one BTC's price now would bring. */
-function End({ when, today, children }: { when: string; today: boolean; children: ReactNode }) {
-  return (
-    <div className={today ? "pf-today" : undefined}>
-      <dt>
-        {when}
-        {today && <small>At today&apos;s price</small>}
-      </dt>
-      <dd>{children}</dd>
-    </div>
-  );
-}
+/** One way it can end; `today` marks the one BTC's price now would bring. */
+const End = ({ when, today, children }: { when: string; today: boolean; children: ReactNode }) => (
+  <span className={today ? "pf-branch pf-today" : "pf-branch"}>
+    {when} → <b>{children}</b>
+    {today && <i>If expired now</i>}
+  </span>
+);
 
-/** The target against today's price, which is the mark in the middle. */
-function Target({ strike, spot }: { strike: bigint; spot?: number }) {
-  const place = spot ? targetPlace(strike, spot) : null;
-  const pct = place && Math.abs(place.pct);
-  return (
-    <div>
-      <div className="pf-metertext">
-        <b>{fmtPrice8(strike)}</b>
-        <span>
-          {place && pct !== null
-            ? pct < 0.05
-              ? "at today's price"
-              : `${pct.toFixed(1)}% ${place.pct < 0 ? "below" : "above"} spot`
-            : "Target price"}
-        </span>
-      </div>
-      {place && (
-        <div className="pf-track" aria-hidden="true">
-          <span style={{ left: `${Math.min(50, place.at)}%`, width: `${Math.abs(place.at - 50)}%` }} />
-          <i style={{ left: `${place.at}%` }} />
-        </div>
-      )}
-    </div>
-  );
+/** "4.7% below spot". */
+function away(strike: bigint, spot: number) {
+  const { pct } = targetPlace(strike, spot);
+  return Math.abs(pct) < 0.05 ? "At spot" : `${Math.abs(pct).toFixed(1)}% ${pct < 0 ? "below" : "above"} spot`;
 }
 
 /** Settles one position from the visitor's own wallet, at Pyth's price. */

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useId, useState } from "react";
 
 import { GAS_FAUCET_URL } from "@/lib/addresses";
+import { amountNote } from "@/lib/amountNote";
 import { connectError } from "@/lib/connectError";
 import { adversePrice, budgetText, effectivePrice, lotsToSize, parseBudget, tradesAt, versusHolding } from "@/lib/earnScenario";
 import { earnAmounts } from "@/lib/earnSelection";
@@ -76,15 +77,8 @@ export function Receipt({
   const trades = terms && scenario !== undefined ? tradesAt(terms, scenario) : null;
 
   // ---------------------------------------------------------------- amount
-  const smallest = Number.isFinite(minQty) ? earnAmounts(strike, lotsToSize(BigInt(Math.round(minQty * 1e4)))) : null;
-  const amountError = ((): string | null => {
-    if (problem?.kind !== "amount") return null;
-    if (amount.unit === "USDC") {
-      if (amount.budget === null) return "Enter a positive amount with up to 2 decimals.";
-      return smallest ? `The smallest amount at this price is ${fmtUsdcExact(smallest.notional)} USDC.` : problem.text;
-    }
-    return amount.text.trim() === "" ? "Enter an amount in steps of 0.0001 BTC." : problem.text;
-  })();
+  const wrong = amountNote(amount, strike, minQty);
+  const amountError = wrong?.text ?? null;
   const most =
     wallet.isConnected && !wallet.wrongChain && Number.isFinite(maxQty) && maxQty >= minQty
       ? lotsToSize(BigInt(Math.round(maxQty * 1e4)))
@@ -96,6 +90,11 @@ export function Receipt({
     : "";
   const locks = tx.busy || !!unconfirmed;
   const { room, walletCap, capHeldFor } = ticket;
+  /**
+   * With no room for any size, these only set what the simulation shows: the
+   * ticket's own limit is all that holds one back.
+   */
+  const noRoom = problem?.kind === "market" || problem?.kind === "full" || problem?.kind === "wallet";
   /** The same four sizes in either unit; a budget reads as what each one locks at this target. */
   const presets = PRESETS.map((size) => {
     const notional = earnAmounts(strike, size)?.notional ?? 0n;
@@ -105,13 +104,13 @@ export function Receipt({
       text: usdc ? budgetText(notional) : size,
       label: usdc ? (Number(notional) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 2 }) : size,
       chosen: usdc ? amount.budget !== null && amount.budget === parseBudget(budgetText(notional)) : Number(amount.size) === Number(size),
-      over: Number(size) > room.qty + 1e-12,
+      over: Number(size) > (noRoom ? ticket.maxSize : room.qty) + 1e-12,
     };
   });
   /** Why some of them cannot be picked. The tightest limit is the one they are all over. */
   const presetNote = ((): string | null => {
-    // With the whole market full, the button's own line says so.
-    if (problem?.kind === "market" || !presets.some((p) => p.over)) return null;
+    if (!presets.some((p) => p.over)) return null;
+    if (noRoom) return `This ticket takes up to ${lotsToSize(BigInt(Math.round(ticket.maxSize * 1e4)))} BTC.`;
     const fits = room.qty >= minQty ? lotsToSize(BigInt(Math.round(room.qty * 1e4))) : null;
     const most = fits && (amount.unit === "USDC" ? `${fmtUsdcExact(earnAmounts(strike, fits)?.notional ?? 0n)} USDC` : `${fits} BTC`);
     if (room.by === "ticket") return `This ticket takes up to ${most ?? "less than the smallest amount"}.`;
@@ -134,8 +133,9 @@ export function Receipt({
       };
     }
     if (ticket.paused) return { label: "New positions paused", note: "Open positions still settle. Try again later." };
-    if (problem?.kind === "market") return { label: "Earn is full right now", note: problem.text };
-    if (problem?.kind === "amount") return { label: "Enter an amount" };
+    // The notice at the top of the page says why, and when it is expected to change.
+    if (problem?.kind === "market") return { label: "Earn is full" };
+    if (problem?.kind === "amount") return { label: wrong?.kind === "small" ? "Below the minimum" : "Enter an amount" };
     // The beta allows no more open positions for this wallet: nothing here can be
     // signed, so there is nothing to claim or approve either.
     if (ticket.atLimit) return { label: "View open positions", href: "/positions", note: ticket.quoteError };

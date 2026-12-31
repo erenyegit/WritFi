@@ -111,7 +111,7 @@ export function SettleQueue({ now }: { now: number }) {
 
   const error = dataError ?? (tx.state.status === "error" ? tx.state.error : null);
   return (
-    <section className="earn-sheet pf-queue" aria-label="Positions waiting to settle">
+    <section className="pf-queue" aria-label="Positions waiting to settle">
       <div>
         <h2>Everyone&apos;s settlements</h2>
         <p>

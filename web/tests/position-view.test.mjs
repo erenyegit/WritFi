@@ -14,7 +14,7 @@ import {
   inForce,
   narrow,
   openOrder,
-  outcomeTitle,
+  outcomeVerb,
   paid,
   paidTitle,
   placeHref,
@@ -26,6 +26,7 @@ import {
   targetPlace,
   totals,
   tradeUsdc,
+  versusHeld,
   wouldTrade,
 } from "../lib/positionView.ts";
 
@@ -64,15 +65,30 @@ test("a position runs, is fixed, falls due and settles", () => {
 });
 
 test("the outcome in words matches what the contract recorded", () => {
-  assert.equal(outcomeTitle(settled(put, 45_000)), "Bought BTC");
-  assert.equal(outcomeTitle(settled(put, 48_000)), "Collateral returned");
-  assert.equal(outcomeTitle(settled(call, 53_000)), "Sold BTC");
+  assert.equal(outcomeVerb(settled(put, 45_000)), "Bought");
+  assert.equal(outcomeVerb(settled(put, 48_000)), null);
+  assert.equal(outcomeVerb(settled(call, 53_000)), "Sold");
   assert.equal(paidTitle(settled(put, 45_000)), "Received at settlement");
   assert.equal(paidTitle(settled(call, 53_000)), "Received at settlement");
   assert.equal(paidTitle(settled(put, 47_500)), "Collateral returned");
   assert.equal(finished(settled(put, 45_000)), "below");
   assert.equal(finished(settled(put, 47_500)), "exactly at");
   assert.equal(finished(settled(call, 53_000)), "above");
+});
+
+test("against holding: the premium counts once, and the trade costs the distance to the target", () => {
+  const p = { ...put, strike: usd(48_500), collateral: 485_000_000n, premium: 6_590_000n };
+  assert.deepEqual(versusHeld(p, usd(46_000)), { trades: true, inBtc: true, ends: 460_000_000n, held: 485_000_000n, difference: -18_410_000n });
+  assert.deepEqual(versusHeld(p, usd(50_000)), { trades: false, inBtc: false, ends: 485_000_000n, held: 485_000_000n, difference: 6_590_000n });
+  assert.deepEqual(versusHeld(call, usd(55_000)), { trades: true, inBtc: false, ends: 520_000_000n, held: 550_000_000n, difference: -20_320_000n });
+  assert.deepEqual(versusHeld(call, usd(51_000)), { trades: false, inBtc: true, ends: 510_000_000n, held: 510_000_000n, difference: 9_680_000n });
+  // Exactly at the target nothing trades, and the premium is the whole difference.
+  for (const q of [p, call]) assert.equal(versusHeld(q, q.strike).trades, false);
+  for (const q of [p, call]) assert.equal(versusHeld(q, q.strike).difference, q.premium);
+  // It agrees with what the contract records, cents and all.
+  for (const price of [47_499.99999999, 49_809.6282242, 52_000.00000001]) {
+    for (const q of [put, call]) assert.equal(versusHeld(q, usd(price)).trades, wouldTrade(q, price));
+  }
 });
 
 test("the target sits on the side of today's price it is really on", () => {

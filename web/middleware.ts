@@ -77,6 +77,15 @@ const WEEKS = [
   [46_810.94, 312, 133],
   [45_377.61, 128, 96],
 ] as const;
+/** Made-up steps to `settled` at `took` seconds: uneven, as batches are, and the same every time. */
+function sampleSteps(expiry: number, first: number, took: number, settled: number): [number, number][] {
+  const n = Math.min(30, Math.max(4, Math.round(settled / 60)));
+  const wave = (i: number) => (i + 0.38 * Math.sin(i * 2.3)) / n;
+  return Array.from({ length: n + 1 }, (_, i): [number, number] => [
+    expiry + (i === n ? took : Math.round(first + (took - first) * (i / n))),
+    i === n ? settled : Math.max(i + 1, Math.round(settled * wave(i + 0.2))),
+  ]);
+}
 const BOOKS = new Set(["done", "settling", "waiting", "incomplete", "unread", "none"]);
 const BOOK_COOKIE = "earn_preview_settlements";
 function sampleBook(name: string): SettlementBook {
@@ -90,20 +99,21 @@ function sampleBook(name: string): SettlementBook {
     lastSettledAt: latest - i * WEEK_SEC + took,
     firstTx: "0xsample-first",
     lastTx: "0xsample-last",
+    steps: sampleSteps(latest - i * WEEK_SEC, 61, took, total),
   }));
   let asOf = now;
   if (name === "waiting") {
-    Object.assign(records[0], { price: null, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null });
+    Object.assign(records[0], { price: null, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null, steps: [] });
     asOf = latest + 25;
   } else if (name === "settling") {
-    Object.assign(records[0], { settled: 7_360, lastSettledAt: latest + 806 });
+    Object.assign(records[0], { settled: 7_360, lastSettledAt: latest + 806, steps: sampleSteps(latest, 61, 806, 7_360) });
     asOf = latest + 812;
   } else if (name === "incomplete") {
     Object.assign(records[0], { total: null });
   } else if (name === "unread") {
     records.shift();
   } else if (name === "none") {
-    Object.assign(records[0], { price: null, total: 0, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null });
+    Object.assign(records[0], { price: null, total: 0, settled: 0, lastSettledAt: null, firstTx: null, lastTx: null, steps: [] });
   }
   return { asOf, records, sample: true };
 }

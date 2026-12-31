@@ -72,7 +72,7 @@ export function SimulationDialog({
         </div>
         <h3>{title}</h3>
         <p>{utcStamp(expiry)}</p>
-        <Payoff terms={drawn(terms)} price={price} range={range} width={408} height={146} figure />
+        <Payoff terms={drawn(terms)} price={price} range={range} width={408} height={146} dashed still named />
       </div>
       <Detail label="Target">{fmtUsd0(terms.strike)}</Detail>
       <Detail label="Simulated BTC price">{fmtUsd0(price)}</Detail>

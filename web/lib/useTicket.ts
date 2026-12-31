@@ -593,6 +593,8 @@ export function useTicket({
     minQty,
     maxQty,
     room,
+    /** The most this ticket ever takes, whatever room there is. */
+    maxSize,
     walletCap: cap,
     /** The most a smaller size could be right now, when that is what is in the way. */
     suggested: suggestSize ? availableRoom : null,

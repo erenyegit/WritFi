@@ -2,7 +2,7 @@
 
 import { MARK_PATH } from "@/components/Logo";
 
-import { tradesAt, versusHolding, type Terms } from "./earnScenario";
+import { tradesAt, type Terms } from "./earnScenario";
 import { fmtBtc8, fmtUsd } from "./format";
 import { payoffAt, payoffPlot } from "./payoff";
 
@@ -211,9 +211,8 @@ async function draw(r: EarnPicture): Promise<HTMLCanvasElement | null> {
     432,
   );
   line(80, 754, 1520, 754, RULE, 1.5);
-  const diff = versusHolding(t, Math.round(r.price));
   const wide = text(`${simulated ? "≈ " : ""}${r.difference}`, 80, 844, 44, {
-    color: diff < 0n ? "#b7331f" : diff > 0n ? "#087058" : INK,
+    color: r.difference.startsWith("−") ? "#b7331f" : r.difference.startsWith("+") ? "#087058" : INK,
     face: display,
     weight: 600,
     room: 500,
@@ -230,7 +229,7 @@ export async function savePicture(r: EarnPicture): Promise<boolean> {
   return !!canvas && offerPng(canvas, `writ-earn-${r.simulated ? "simulation" : "receipt"}-${day}.png`);
 }
 
-export async function offerPng(canvas: HTMLCanvasElement, name: string): Promise<boolean> {
+async function offerPng(canvas: HTMLCanvasElement, name: string): Promise<boolean> {
   const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png"));
   if (!blob) return false;
   if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare) {

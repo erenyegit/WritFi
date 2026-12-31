@@ -163,6 +163,8 @@
 .desk-amount:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
 .desk-invalid { border-color: var(--neg); }
 .desk-amount input { font: 560 22px/1.5 var(--display); letter-spacing: -.035em; }
+.desk-amount input:focus-visible,
+.desk-price input:focus-visible { outline: 0; }
 .desk-amount > div { display: flex; }
 .desk-amount > div button { padding: 6px 9px; border-radius: 4px; font-size: 13px; font-weight: 500; color: var(--sub); }
 .desk-amount > div button[aria-pressed="true"] { background: var(--low); color: var(--accent); font-weight: 600; }
@@ -185,6 +187,7 @@
 .desk-life dd { font-weight: 500; }
 .desk-legs { display: grid; gap: 6px; margin: 12px 0 0; padding: 10px 0; border-block: 1px solid var(--line); font-size: 13.5px; line-height: 1.35; }
 .desk-legs > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.desk-legs + .desk-go { margin-top: 14px; }
 .desk-legs dt,
 .desk-ways dt { color: var(--sub); }
 .desk-legs dd { margin: 0; font-weight: 560; text-align: right; }

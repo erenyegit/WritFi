@@ -16,7 +16,8 @@ const usd = (v: number) =>
 /**
  * The result against the BTC price at expiry: lime where it beats holding the
  * collateral, coral and hatched where it does not, so the colour is never the
- * only sign. `figure` is the still one, in a dialog: dashed, its target named.
+ * only sign. The page's own chart can be dragged and names its target outside
+ * the drawing; the other places say what they need of it.
  */
 export function Payoff({
   terms,
@@ -24,14 +25,21 @@ export function Payoff({
   range,
   width,
   height,
-  figure = false,
+  dashed = false,
+  still = false,
+  named = false,
 }: {
   terms: PayoffTerms;
   price: number;
   range: { low: number; high: number };
   width: number;
   height: number;
-  figure?: boolean;
+  /** Not a settlement: nothing of it has happened. */
+  dashed?: boolean;
+  /** A dot instead of the handle to drag. */
+  still?: boolean;
+  /** Writes the target over its line. */
+  named?: boolean;
 }) {
   const id = useId();
   const right = width - PAD;
@@ -43,12 +51,12 @@ export function Payoff({
   const cy = p.y(payoffAt(terms, price));
   const compact = width < 470;
   const text = compact ? 11.5 : 12;
-  const dash = figure ? "9 7" : undefined;
+  const dash = dashed ? "9 7" : undefined;
   const ticks = Array.from({ length: (compact ? 6 : 12) + 1 }, (_, i) => PAD + (i * (right - PAD)) / (compact ? 6 : 12));
   const tag = usd(price);
   const tagWide = tag.length * 7.2 + 16;
   const tagX = Math.max(tagWide / 2, Math.min(width - tagWide / 2, cx));
-  const dot = figure ? 6 : compact ? 9 : 10;
+  const dot = still ? 6 : compact ? 9 : 10;
 
   return (
     <svg className="desk-payoff" viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
@@ -89,7 +97,7 @@ export function Payoff({
       <path d={`M${p.target} ${TOP + 8}V${floor}`} stroke="var(--lime)" strokeDasharray="3 4" />
       <circle cx={p.target} cy={TOP} r="5.3" fill="var(--lime)" />
       <circle cx={p.target} cy={TOP} r="2.2" fill="var(--sky)" />
-      {figure && (
+      {named && (
         <text x={Math.min(width - 62, Math.max(62, p.target))} y="16" textAnchor="middle" fontSize={text} fill="var(--lime)">
           Target {usd(terms.strike)}
         </text>
@@ -110,7 +118,7 @@ export function Payoff({
       <circle cx={cx} cy={cy} r={dot + 5} fill="#fff" fillOpacity=".2" />
       <circle cx={cx} cy={cy} r={dot + 1} fill="var(--sky)" />
       <circle cx={cx} cy={cy} r={dot} fill="#fff" />
-      {figure ? (
+      {still ? (
         <circle cx={cx} cy={cy} r="2.6" fill="var(--sky)" />
       ) : (
         <path

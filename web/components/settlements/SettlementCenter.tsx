@@ -1,10 +1,10 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { addressUrl, CORE_ADDRESS, txUrl } from "@/lib/addresses";
-import { localShort, longDay, weekDay } from "@/lib/earnDates";
+import { localDay, localTime, longDay, weekDay } from "@/lib/earnDates";
 import { fmtPrice8, fmtTimeUtc } from "@/lib/format";
 import {
   pastExpiries,
@@ -12,6 +12,7 @@ import {
   settledShare,
   settlementPath,
   settlementStage,
+  stepsOf,
   took,
   type ExpiryRecord,
   type SettlementBook,
@@ -19,7 +20,8 @@ import {
 } from "@/lib/settlements";
 
 import { Icon } from "../earn/icons";
-import { Stack } from "../portfolio/parts";
+import { MyReceipts } from "./MyReceipts";
+import { StepChart } from "./StepChart";
 
 const REFRESH_MS = 30_000;
 
@@ -32,14 +34,19 @@ const STAGE: Record<SettlementStage, string> = {
   none: "No positions",
 };
 
+/** What there is to say while no settlement is under way. */
+const SAY: Partial<Record<SettlementStage, string>> = {
+  waiting: "The expiry price is pending. Settlement will start when the BTC price is fixed.",
+  incomplete: "Some records are missing or inconsistent. Completion can’t be confirmed.",
+  unread: "This expiry hasn’t been read from the chain yet. The position count is unknown.",
+  none: "The scan covers this expiry. No positions were opened, so there was nothing to settle.",
+};
+
 const count = (n: number | null) => (n === null ? "—" : n.toLocaleString("en-US"));
-const settledOf = (r: ExpiryRecord) => (r.total || r.settled ? `${count(r.settled)} / ${count(r.total)}` : count(r.total));
 const priceOf = (r: ExpiryRecord) => (r.price === null ? null : fmtPrice8(BigInt(r.price), 2));
+const clockUtc = (ts: number) => `${new Date(ts * 1000).toISOString().slice(11, 19)} UTC`;
 /** "08:22:55 UTC", with the day in front when it is not the expiry's own. */
-function clock(ts: number, expiry: number) {
-  const time = `${new Date(ts * 1000).toISOString().slice(11, 19)} UTC`;
-  return longDay(ts) === longDay(expiry) ? time : `${weekDay(ts)}, ${time}`;
-}
+const clock = (ts: number, expiry: number) => (longDay(ts) === longDay(expiry) ? clockUtc(ts) : `${weekDay(ts)}, ${clockUtc(ts)}`);
 
 /** The settlement records, kept fresh. A failed read keeps the last good one on screen. */
 function useSettlements() {
@@ -71,144 +78,226 @@ function useSettlements() {
 /** Every past weekly Earn expiry, the latest on top; or one of them (`expiry`) at its own address. No wallet needed. */
 export function SettlementCenter({ expiry }: { expiry?: number }) {
   const { book, failed } = useSettlements();
-  return (
-    <div className="earn-wrap pf st">
+  const past = book ? pastExpiries(book, Math.floor(Date.now() / 1000)) : [];
+  const ahead = expiry !== undefined && expiry * 1000 > Date.now();
+  const shown = !book || ahead ? null : expiry === undefined ? past[0] : recordOf(book, expiry);
+  const others = past.filter((r) => (expiry === undefined ? r !== past[0] : r.expiry !== expiry));
+  const title = (
+    <div>
+      <h1>Settlement Center</h1>
       {expiry === undefined ? (
-        <div className="pf-title">
-          <div>
-            <h1>Settlement Center</h1>
-            <p>Every weekly Earn expiry, from its BTC price to the last position settled on the chain.</p>
+        <p>Every weekly Earn expiry on GIWA Sepolia.</p>
+      ) : (
+        <Link href="/settlements" className="st-all">
+          <Icon name="back" small />
+          All settlements
+        </Link>
+      )}
+    </div>
+  );
+  return (
+    <>
+      <section className="desk-sky">
+        {book && shown ? (
+          <Expiry record={shown} asOf={book.asOf} title={title} />
+        ) : (
+          <div className="earn-wrap st-hero">
+            <div className="st-lead">{title}</div>
+            {ahead ? (
+              <Quiet title={`${longDay(expiry)} has not expired yet`}>
+                Its settlement will show here once BTC&apos;s price is fixed at 08:00 UTC that day.
+              </Quiet>
+            ) : failed ? (
+              <Quiet title="Records unavailable">The settlement records cannot be read right now. Positions are not affected.</Quiet>
+            ) : (
+              <Quiet>Loading settlements…</Quiet>
+            )}
           </div>
+        )}
+      </section>
+      <div className="earn-wrap st">
+        {book && shown && <Tools record={shown} book={book} />}
+        {book?.sample && (
+          <p className="st-note">
+            <Icon name="info" small />
+            Sample data. The figures are made up to show the design, and every link opens the contract.
+          </p>
+        )}
+        {book && failed && (
+          <p className="st-note st-stale" role="status">
+            <Icon name="info" small />
+            The records could not be refreshed. Shown as of {longDay(book.asOf)}, {fmtTimeUtc(book.asOf)}.
+          </p>
+        )}
+        {book && others.length > 0 && (
+          <section aria-labelledby="past">
+            <div className="desk-between st-past">
+              <h2 id="past">{expiry === undefined ? "Past expiries" : "Other expiries"}</h2>
+              {expiry === undefined ? (
+                <span>Fridays · 08:00 UTC</span>
+              ) : (
+                <Link href="/settlements" className="pf-link">
+                  Latest expiry <Icon name="arrow" small />
+                </Link>
+              )}
+            </div>
+            <History list={others} asOf={book.asOf} />
+          </section>
+        )}
+      </div>
+    </>
+  );
+}
+
+const Quiet = ({ title, children }: { title?: string; children: ReactNode }) => (
+  <div className="st-quiet">
+    {title && <h2>{title}</h2>}
+    <p>{children}</p>
+  </div>
+);
+
+const Status = ({ stage }: { stage: SettlementStage }) => (
+  <span className={`st-tag st-${stage}`}>
+    <Icon name={stage === "completed" ? "done" : stage === "settling" || stage === "waiting" ? "clock" : "info"} small />
+    {STAGE[stage]}
+  </span>
+);
+
+const Figure = ({ label, small, children }: { label: string; small?: string; children: ReactNode }) => (
+  <div>
+    <dt>{label}</dt>
+    <dd>
+      {children}
+      {small && <small>{small}</small>}
+    </dd>
+  </div>
+);
+
+/** One expiry: its price and times, and how its settlement went. */
+function Expiry({ record: r, asOf, title }: { record: ExpiryRecord; asOf: number; title: ReactNode }) {
+  const stage = settlementStage(r, asOf);
+  const done = stage === "completed";
+  const under = done || stage === "settling";
+  const at = done ? r.lastSettledAt! : asOf;
+  const steps = under ? stepsOf(r) : null;
+  const share = under ? settledShare(r.settled!, r.total!) : "";
+  // The visitor's own calendar may be on another day than the expiry's.
+  const [startsOn, endsOn] = [localDay(r.expiry), localDay(at)];
+  return (
+    <div className="earn-wrap st-hero" data-testid="expiry" data-stage={stage}>
+      <div className="st-lead">
+        {title}
+        <div className="st-stamp">
+          <p className="desk-row">
+            <Icon name="calendar" />
+            {weekDay(r.expiry)}, {new Date(r.expiry * 1000).getUTCFullYear()}
+          </p>
+          {under ? (
+            <Status stage={stage} />
+          ) : (
+            <small>
+              Expiry {localTime(r.expiry)} local · {fmtTimeUtc(r.expiry)}
+            </small>
+          )}
+        </div>
+        {stage !== "unread" && stage !== "none" && (
+          <div>
+            <dl className="st-figures">
+              <Figure label="BTC settlement price">{priceOf(r) ?? (stage === "waiting" ? "Pending" : "—")}</Figure>
+              {under ? (
+                <>
+                  <Figure label="Expiry · local" small={fmtTimeUtc(r.expiry)}>
+                    {localTime(r.expiry)}
+                  </Figure>
+                  <Figure label={`${done ? "Completed" : "Updated"} · local`} small={clock(at, r.expiry)}>
+                    {localTime(at, true)}
+                  </Figure>
+                </>
+              ) : (
+                <Figure label="Completion">{stage === "waiting" ? "Not yet" : "Unconfirmed"}</Figure>
+              )}
+            </dl>
+            {under && (startsOn !== weekDay(r.expiry) || endsOn !== startsOn) && (
+              <p className="st-days">
+                Local expiry {startsOn}
+                {endsOn !== startsOn && ` · ${done ? "completed" : "updated"} ${endsOn}`}
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+      {under ? (
+        <div className="st-trace">
+          <dl className="desk-between st-count">
+            <div>
+              <dt>Positions settled</dt>
+              <dd>
+                {count(r.settled)} <span>/ {count(r.total)}</span>
+              </dd>
+            </div>
+            <div>
+              <dt>{done ? "Time after expiry" : "Remaining"}</dt>
+              <dd>{done ? took(at - r.expiry) : count(r.total! - r.settled!)}</dd>
+            </div>
+          </dl>
+          {steps && <StepChart steps={steps} total={r.total!} expiry={r.expiry} until={done ? null : asOf} />}
+          {(!done || !steps) && (
+            <div className="st-progress">
+              <div
+                role="progressbar"
+                aria-label="Positions settled"
+                aria-valuenow={r.settled!}
+                aria-valuemin={0}
+                aria-valuemax={r.total!}
+                aria-valuetext={share}
+              >
+                <span style={{ width: `${(100 * r.settled!) / r.total!}%` }} />
+              </div>
+              <b aria-hidden="true">{share}</b>
+            </div>
+          )}
         </div>
       ) : (
-        <p className="pf-back">
-          <Link href="/settlements" className="pf-link">
-            ← All settlements
-          </Link>
-        </p>
-      )}
-      {book?.sample && <p className="pf-line pf-old">Sample data. The figures are made up to show the design, and every link opens the contract.</p>}
-      {failed && (
-        <p className="pf-line pf-old" role="status">
-          {book
-            ? `The records could not be refreshed. Shown as of ${longDay(book.asOf)}, ${fmtTimeUtc(book.asOf)}.`
-            : "The settlement records cannot be read right now. Positions are not affected."}
-        </p>
-      )}
-      {book ? (
-        <Expiries book={book} list={pastExpiries(book, Math.floor(Date.now() / 1000))} only={expiry} />
-      ) : (
-        !failed && <p className="earn-sheet pf-empty">Loading settlements…</p>
+        <div className="st-quiet">
+          <h2>{STAGE[stage]}</h2>
+          <p>{SAY[stage]}</p>
+          {(stage === "incomplete" || stage === "waiting") && (
+            <p>
+              Positions settled{" "}
+              <strong>
+                {count(r.settled)} / {count(r.total)}
+              </strong>
+            </p>
+          )}
+        </div>
       )}
     </div>
   );
 }
 
-function Expiries({ book, list, only }: { book: SettlementBook; list: ExpiryRecord[]; only?: number }) {
-  if (only !== undefined && only * 1000 > Date.now()) {
-    return (
-      <div className="earn-sheet pf-empty">
-        <h2>{longDay(only)} has not expired yet</h2>
-        <p>Its settlement will show here once BTC&apos;s price is fixed at 08:00 UTC that day.</p>
-      </div>
-    );
-  }
-  const past = only === undefined ? list.slice(1) : [];
-  return (
-    <>
-      <Expiry record={only === undefined ? list[0] : recordOf(book, only)} book={book} alone={only !== undefined} />
-      {past.length > 0 && (
-        <section aria-labelledby="past">
-          <h2 id="past" className="st-past">
-            Past expiries
-          </h2>
-          <History list={past} asOf={book.asOf} />
-        </section>
-      )}
-    </>
-  );
-}
-
-/** When the last position settled, and how long after the expiry that was. */
-const Done = ({ r }: { r: ExpiryRecord }) => (
-  <>
-    {clock(r.lastSettledAt!, r.expiry)} <small className="st-took">{took(r.lastSettledAt! - r.expiry)} after expiry</small>
-  </>
-);
-
-const Status = ({ stage }: { stage: SettlementStage }) => <span className={`pf-badge st-${stage}`}>{STAGE[stage]}</span>;
-
-function Expiry({ record: r, book, alone }: { record: ExpiryRecord; book: SettlementBook; alone: boolean }) {
-  const stage = settlementStage(r, book.asOf);
-  const share = stage === "waiting" || stage === "settling" || stage === "completed" ? settledShare(r.settled!, r.total!) : null;
-  const Title = alone ? "h1" : "h2";
-  const left = (r.total ?? 0) - (r.settled ?? 0);
+/** Where to check it on the chain, the visitor's own part in it, and its address to share. */
+function Tools({ record: r, book }: { record: ExpiryRecord; book: SettlementBook }) {
   // Made-up transactions are nowhere on the explorer; the contract is.
   const proof = (hash: string) => (book.sample ? addressUrl(CORE_ADDRESS) : txUrl(hash));
   return (
-    <article className="earn-sheet st-card" data-testid="expiry" data-stage={stage}>
-      <header className="st-head">
-        <div>
-          <Title>{`${new Date(r.expiry * 1000).toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })}, ${longDay(r.expiry)}`}</Title>
-          <small>
-            Earn · {fmtTimeUtc(r.expiry)} · {localShort(r.expiry)}
-          </small>
-        </div>
-        <Status stage={stage} />
-      </header>
-      {stage !== "unread" && stage !== "none" && (
-        <div className="st-stats">
-          <Stack label="BTC settlement price">{priceOf(r) ?? (stage === "waiting" ? "Pending" : "—")}</Stack>
-          <Stack label="Positions settled">{settledOf(r)}</Stack>
-          <Stack label="Completed">
-            {stage === "completed" ? <Done r={r} /> : stage === "incomplete" ? "Not confirmed" : "Not yet"}
-          </Stack>
-        </div>
-      )}
-      {share && (
-        <div className="st-progress">
-          <div
-            className="st-bar"
-            role="progressbar"
-            aria-label="Positions settled"
-            aria-valuenow={r.settled!}
-            aria-valuemin={0}
-            aria-valuemax={r.total!}
-            aria-valuetext={share}
-          >
-            <span style={{ width: `${(100 * r.settled!) / r.total!}%` }} />
-          </div>
-          {stage === "settling" && <b aria-hidden="true">{share}</b>}
-        </div>
-      )}
-      <p className="st-say">
-        {stage === "waiting" && "Waiting for BTC's price at 08:00 UTC. No position has been settled yet."}
-        {stage === "settling" &&
-          `The price is fixed. ${count(left)} position${left === 1 ? " is" : "s are"} still to be settled.`}
-        {stage === "completed" && "Every position for this expiry has been settled on the chain."}
-        {stage === "incomplete" &&
-          "Some of this expiry's records are missing or do not match each other. It will not show as completed until they are all in and add up."}
-        {stage === "unread" &&
-          "This expiry's records have not been read from the chain yet, so it is not known how many positions it had."}
-        {stage === "none" && "No position was opened for this expiry, so there was nothing to settle."}
-        {stage !== "completed" && stage !== "none" && ` As of ${clock(book.asOf, r.expiry)}.`}
-      </p>
-      <footer className="st-foot">
-        <nav aria-label="Verify on the chain">
-          <span>Verify on the chain</span>
-          {r.firstTx && <Proof href={proof(r.firstTx)}>First settlement</Proof>}
-          {r.lastTx && r.lastTx !== r.firstTx && <Proof href={proof(r.lastTx)}>Latest settlement</Proof>}
-          <Proof href={addressUrl(CORE_ADDRESS)}>Contract</Proof>
-        </nav>
-        <CopyLink path={settlementPath(r.expiry)} />
-      </footer>
-    </article>
+    <div className="desk-between st-tools">
+      <nav aria-label="Verify on the chain">
+        {r.firstTx && <Proof href={proof(r.firstTx)}>First settlement</Proof>}
+        {r.lastTx && r.lastTx !== r.firstTx && <Proof href={proof(r.lastTx)}>Latest settlement</Proof>}
+        <Proof href={addressUrl(CORE_ADDRESS)}>Contract</Proof>
+      </nav>
+      <div>
+        {!book.sample && r.settled ? <MyReceipts key={r.expiry} expiry={r.expiry} /> : null}
+        <CopyLink key={r.expiry} path={settlementPath(r.expiry)} />
+      </div>
+    </div>
   );
 }
 
 const Proof = ({ href, children }: { href: string; children: string }) => (
   <a className="pf-link" href={href} target="_blank" rel="noreferrer">
-    {children} ↗
+    <Icon name="box" />
+    {children}
   </a>
 );
 
@@ -227,45 +316,53 @@ function CopyLink({ path }: { path: string }) {
     <span className="st-link">{window.location.origin + path}</span>
   ) : (
     <button type="button" className="pf-button" onClick={copy}>
+      <Icon name={state === "copied" ? "tick" : "copy"} />
       {state === "copied" ? "Link copied" : "Copy link"}
     </button>
   );
 }
 
-/** Earlier expiries, each opening its own page. */
+/** The other expiries, each opening its own page. */
 function History({ list, asOf }: { list: ExpiryRecord[]; asOf: number }) {
   return (
-    <div className="earn-sheet pf-list st-list" data-testid="past-expiries">
-      <div className="pf-lhead" aria-hidden="true">
+    <div className="st-list" data-testid="past-expiries">
+      <div className="st-labels" aria-hidden="true">
         <span>Expiry</span>
         <span>BTC settlement price</span>
         <span>Positions settled</span>
         <span>Completed</span>
         <span>Status</span>
-        <span />
       </div>
       {list.map((r) => {
         const stage = settlementStage(r, asOf);
         return (
-          <Link key={r.expiry} href={settlementPath(r.expiry)} className="pf-lrow">
+          <Link key={r.expiry} href={settlementPath(r.expiry)} className="st-row">
             <span className="st-day">
-              <b>{longDay(r.expiry)}</b>
+              {longDay(r.expiry)}
               <small>{fmtTimeUtc(r.expiry)}</small>
             </span>
-            <span>
-              <i>BTC settlement price</i>
+            <span className="st-cell">
+              <i>BTC price</i>
               {priceOf(r) ?? "—"}
             </span>
-            <span>
+            <span className="st-cell">
               <i>Positions settled</i>
-              {settledOf(r)}
+              <span>
+                {count(r.settled)} {(r.total || r.settled) && <em>/ {count(r.total)}</em>}
+              </span>
             </span>
-            <span>
+            <span className="st-cell">
               <i>Completed</i>
-              <span>{stage === "completed" ? <Done r={r} /> : "—"}</span>
+              {stage === "completed" ? (
+                <span>
+                  {clock(r.lastSettledAt!, r.expiry)} <small>{took(r.lastSettledAt! - r.expiry)} after expiry</small>
+                </span>
+              ) : (
+                "—"
+              )}
             </span>
             <Status stage={stage} />
-            <Icon name="chevron" small />
+            <Icon name="right" small />
           </Link>
         );
       })}

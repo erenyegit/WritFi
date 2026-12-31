@@ -2,9 +2,9 @@
 
 import { useEffect, useState, type MouseEvent } from "react";
 
-import type { SignIn } from "@/lib/early/client";
+import { Icon } from "@/components/earn/icons";
 import type { Step } from "@/lib/early/passView";
-import { QUEST_GROUPS, questById, type OpenSteps, type QuestId } from "@/lib/early/quests";
+import { QUEST_GROUPS, questById, type OpenSteps, type QuestGroup, type QuestId } from "@/lib/early/quests";
 import type { Account } from "@/lib/early/types";
 
 import { QuestRow, type XNotice } from "./QuestRow";
@@ -19,7 +19,8 @@ interface Props {
   /** What came back from Sign in with X, worth saying. */
   xNotice: XNotice | null;
   onAccount: (a: Account) => void;
-  auth: SignIn;
+  /** Counts up each time the page's own button asks for the next step. */
+  jump?: number;
 }
 
 const fmt = (n: number) => n.toLocaleString("en-US");
@@ -52,10 +53,11 @@ function keepOpen(id: QuestId | null) {
 
 /**
  * The steps in their groups (on Writ, on-chain, on X), one line each. One step
- * is open at a time: the next one to do, unless another is picked. A step that
- * is not open yet still shows, so the pass shows what is coming.
+ * is open at a time: the next one to do, unless another is picked. A group with
+ * every step done is folded. A step that is not open yet still shows, so the
+ * pass shows what is coming.
  */
-export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, onAccount, auth }: Props) {
+export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, onAccount, jump = 0 }: Props) {
   // The step picked ("none" once the open one is closed), else the one open before
   // Sign in with X while it is still to do, else the next step to do.
   const [picked, setPicked] = useState<QuestId | "none" | null>(null);
@@ -73,14 +75,28 @@ export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, 
     if (openId && e.target instanceof Element && e.target.closest("a")) keepOpen(openId);
   };
 
-  const tally = (list: Step[]) => `${list.filter((s) => s.state === "done").length} / ${list.length}`;
+  const [folded, setFolded] = useState<Partial<Record<QuestGroup, boolean>>>({});
+  useEffect(() => {
+    const step = steps.find((s) => s.state === "current")?.quest;
+    if (!jump || !step) return;
+    setPicked(step.id);
+    setFolded((was) => ({ ...was, [step.group]: false }));
+    const frame = requestAnimationFrame(() => {
+      const head = document.getElementById(`step-head-${step.id}`);
+      head?.focus({ preventScroll: true });
+      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      head?.scrollIntoView({ block: "center", behavior: still ? "auto" : "smooth" });
+    });
+    return () => cancelAnimationFrame(frame);
+    // Only the button asks for it; the steps changing on their own do not.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jump]);
 
   return (
-    <section id="steps" className="earn-sheet pts-box pts-tasks" aria-labelledby="tasks">
-      <div className="pts-head">
-        <h2 id="tasks">Tasks</h2>
-        <span>{tally(steps)} done</span>
-      </div>
+    <section id="steps" className="pts-tasks" aria-labelledby="tasks">
+      <h2 id="tasks" className="sr-only">
+        Tasks
+      </h2>
       {/* What Sign in with X came back with: here, inside #steps where X sends people back, signed in or not. */}
       {xNotice && (
         <p className={`pts-notice${xNotice.tone === "error" ? " earn-neg" : ""}`} role="status">
@@ -91,17 +107,30 @@ export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, 
         {QUEST_GROUPS.map((g) => {
           const group = steps.filter((s) => s.quest.group === g.id);
           if (group.length === 0) return null;
+          const done = group.filter((s) => s.state === "done");
+          const all = done.length === group.length;
+          const shut = folded[g.id] ?? (all && !group.some((s) => s.quest.id === openId));
+          const [has, most] = [done, group].map((list) => list.reduce((n, s) => n + s.quest.points, 0));
           return (
             <section key={g.id} className="pts-group" aria-labelledby={`steps-${g.id}`}>
-              <div className="pts-grouphead">
-                <h3 id={`steps-${g.id}`}>
-                  {g.title} <span>· {g.where}</span>
-                </h3>
-                <span>
-                  {tally(group)} · {fmt(group.reduce((n, s) => n + s.quest.points, 0))} WP
-                </span>
-              </div>
-              <ol>
+              <h3 id={`steps-${g.id}`}>
+                <button
+                  type="button"
+                  aria-expanded={!shut}
+                  aria-controls={`list-${g.id}`}
+                  onClick={() => setFolded({ ...folded, [g.id]: !shut })}
+                >
+                  {all && <Icon name="done" />}
+                  <b>{g.title}</b> <i>· {g.where}</i>
+                  <span className="pts-count">
+                    {done.length}/{group.length}
+                    {/* A pass shown by its total alone (Account.breakdown) names no WP on what is done. */}
+                    {account?.breakdown !== false && <> · {has === most ? fmt(most) : `${fmt(has)} / ${fmt(most)}`} WP</>}
+                  </span>
+                  <Icon name="chevron" small />
+                </button>
+              </h3>
+              <ol id={`list-${g.id}`} hidden={shut}>
                 {group.map((s) => (
                   <QuestRow
                     key={s.quest.id}
@@ -121,7 +150,6 @@ export function QuestBoard({ loading, account, open, steps, inviteUrl, xNotice, 
                     contest={open.contest}
                     firstOptionWaits={open.firstOptionWaits}
                     onAccount={onAccount}
-                    auth={auth}
                   />
                 ))}
               </ol>

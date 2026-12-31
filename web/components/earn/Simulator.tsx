@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { shortDay } from "@/lib/earnDates";
 import { parseScenario, versusHolding, type Terms } from "@/lib/earnScenario";
 import { fmtUsd0, fmtVersus } from "@/lib/format";
+import { useSize } from "@/lib/useSize";
 
 import { Icon } from "./icons";
 import { Payoff } from "./Payoff";
@@ -27,11 +28,14 @@ export function Simulator({
   spot,
   price,
   range,
+  missing,
   onPrice,
   onPreview,
 }: {
   /** Null while there is no amount to compute with. */
   terms: Terms | null;
+  /** Why there is none, in place of the chart. */
+  missing: string | null;
   firm: boolean;
   isPut: boolean;
   strike: number;
@@ -56,18 +60,7 @@ export function Simulator({
     if (document.activeElement !== field.current) setTyped(null);
   }, [price]);
 
-  const box = useRef<HTMLDivElement>(null);
-  const [size, setSize] = useState({ width: 0, height: 0 });
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    const measure = () => setSize({ width: el.clientWidth, height: el.clientHeight });
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const ro = new ResizeObserver(measure);
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
+  const [box, size] = useSize<HTMLDivElement>();
 
   const shown = invalid ? null : terms;
   const diff = shown ? versusHolding(shown, price) : null;
@@ -149,7 +142,7 @@ export function Simulator({
         {shown && size.width > 0 ? (
           <Payoff terms={drawn(shown)} price={price} range={range} width={size.width} height={size.height} />
         ) : (
-          !shown && <p>{invalid ? "Adjust the price or reset it." : "Enter a position size to see the outcome."}</p>
+          !shown && <p>{invalid ? "Adjust the price or reset it." : (missing ?? "Enter a position size to see the outcome.")}</p>
         )}
         <input
           type="range"

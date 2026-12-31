@@ -4,109 +4,183 @@ import Link from "next/link";
 import { useState } from "react";
 
 import { addressUrl } from "@/lib/addresses";
-import { localStamp, longDay, utcStamp } from "@/lib/earnDates";
-import { fmtBtc8, fmtPrice8, fmtUsdcExact, shortAddr } from "@/lib/format";
-import { effectiveTarget, finished, locked, outcomeTitle, paid, paidTitle, sameTermsHref } from "@/lib/positionView";
-import { saveReceipt } from "@/lib/receiptImage";
+import { localStamp, shortDay, utcStamp } from "@/lib/earnDates";
+import { savePicture } from "@/lib/earnPicture";
+import { isGridExpiry } from "@/lib/expiry";
+import { fmtBtc8, fmtPrice8, fmtTimeUtc, fmtUsdcExact, shortAddr } from "@/lib/format";
+import { effectiveTarget, finished, locked, outcomeVerb, paid, paidTitle, sameTermsHref, tradeUsdc, versusHeld } from "@/lib/positionView";
+import { settlementPath } from "@/lib/settlements";
 import type { Row } from "@/lib/usePositions";
+import { useSize } from "@/lib/useSize";
 
 import { Icon } from "../earn/icons";
-import { Badge, LineArt, money, Rule, SideTag, Stack } from "./parts";
+import { Payoff } from "../earn/Payoff";
+import { drawnOf, Line, money, sideName, signed, toneOf } from "./parts";
 
-/** How one position ended: the price against the target, and what reached the wallet for it. */
-export function SettledReceipt({ row, own, onBack }: { row: Row; own: boolean; onBack: () => void }) {
-  const { id, pos } = row;
-  const [note, setNote] = useState<string | null>(null);
-  const title = outcomeTitle(pos);
-  const back = money(paid(pos, pos.assigned));
+const NO_NAMES = "No wallet address or position number in the image.";
+
+/** How one position ended: the price against the target, what reached the wallet for it, and next to holding. */
+export function SettledReceipt({ row: { id, pos }, own, onBack }: { row: Row; own: boolean; onBack: () => void }) {
+  const [note, setNote] = useState(NO_NAMES);
+  const [saving, setSaving] = useState(false);
+  const { isPut } = pos;
+  const base = isPut ? "USDC" : "BTC";
+  const verb = outcomeVerb(pos);
+  const expiry = Number(pos.expiry);
   const qty = `${fmtBtc8(pos.qty)} BTC`;
   const strike = fmtPrice8(pos.strike);
-  const term = `${pos.isPut ? "Buy" : "Sell"} ${qty} at ${strike}`;
-  const price = fmtPrice8(pos.settlementPrice, 2);
-  const premium = `+${fmtUsdcExact(pos.premium)} USDC`;
-  const you = own ? "You" : "The writer";
-  const what = !pos.assigned
-    ? `${own ? "Your" : "The writer's"} ${money(locked(pos))} came back without a trade.`
-    : pos.isPut
-      ? `${you} bought ${qty} for ${money(locked(pos))}.`
-      : `${you} sold ${qty} for ${back}.`;
+  const price = fmtPrice8(pos.settlementPrice);
+  const premium = `${fmtUsdcExact(pos.premium)} USDC`;
+  const got = money(paid(pos, pos.assigned));
+  const end = versusHeld(pos, pos.settlementPrice);
+  const drawn = drawnOf(pos);
+  const at = Number(pos.settlementPrice) / 1e8;
+  const half = Math.max(drawn.strike * 0.1, Math.abs(at - drawn.strike) * 1.4);
+  const range = { low: Math.max(0, Math.round((drawn.strike - half) / 100) * 100), high: Math.round((drawn.strike + half) / 100) * 100 };
+
   const save = async () => {
-    setNote(null);
-    const ok = await saveReceipt({
-      title,
-      term: pos.assigned ? `${qty} at ${strike}` : term,
-      date: longDay(Number(pos.expiry)),
-      day: new Date(Number(pos.expiry) * 1000).toISOString().slice(0, 10),
-      rows: [
-        ["Target", strike],
-        ["BTC at expiry", price],
-        [paidTitle(pos), back],
-        ["Premium at opening", premium],
-      ],
+    setSaving(true);
+    const ok = await savePicture({
+      simulated: false,
+      terms: { isPut, strike: drawn.strike, sats: pos.qty, notional: tradeUsdc(pos), premium: pos.premium },
+      price: at,
+      expiry,
+      locked: money(locked(pos)),
+      received: got,
+      premium,
+      difference: signed(end.difference),
     }).catch(() => false);
-    if (!ok) setNote("This browser could not save the image. A screenshot works too.");
+    setSaving(false);
+    setNote(ok ? `PNG ready. ${NO_NAMES}` : "Could not save the receipt. Please try again.");
   };
 
   return (
-    <div className="pf-proof" data-testid="receipt">
-      <div className="pf-back">
-        <button type="button" className="pf-link" onClick={onBack}>
-          ← Position history
-        </button>
-        <span>
-          Wallet{" "}
-          <a className="pf-link" href={addressUrl(pos.writer)} target="_blank" rel="noreferrer">
-            {shortAddr(pos.writer)} ↗
-          </a>
-        </span>
-      </div>
-      <article className="earn-sheet pf-ticket">
-        <div className="pf-hero">
-          <LineArt />
-          <div className="pf-caption">
-            <Icon name="paper" /> Writ Earn / #{String(id)}
-          </div>
-          <h1>{title}</h1>
-          <p>
-            BTC finished {finished(pos)} {own ? "your" : "the"} {strike} target. {what}
-          </p>
-        </div>
-        <div className="pf-data">
-          <div className="pf-idrow">
-            <SideTag isPut={pos.isPut} />
-            <b>{term}</b>
-          </div>
-          <Rule label="BTC at expiry">{price}</Rule>
-          <Rule label={own ? "Your target" : "Target"}>{strike}</Rule>
-          <Rule label="Collateral locked">{money(locked(pos))}</Rule>
-          <Rule label="Premium received at opening">{premium}</Rule>
-          {pos.assigned && <Rule label="Effective price per BTC">{fmtPrice8(effectiveTarget(pos) ?? pos.strike, 2)}</Rule>}
-          <div className="pf-transfer">
-            <Stack label={paidTitle(pos)}>{back}</Stack>
-            <Badge>Settled</Badge>
-          </div>
-          <p className="pf-explain">
-            {own ? "You already received the premium at opening." : "The premium was paid at opening."} It is not in the
-            amount above.
-          </p>
-          <div className="pf-dash" />
-          <Rule label="Expiry">
-            {utcStamp(Number(pos.expiry))}
-            <small>{localStamp(Number(pos.expiry))}</small>
-          </Rule>
-          <div className="pf-actions">
-            <button type="button" className="pf-button" onClick={save}>
-              Save receipt <Icon name="save" small />
+    <div data-testid="receipt">
+      <section className="desk-sky">
+        <div className="earn-wrap pf-slip">
+          <div>
+            <button type="button" className="pf-back" onClick={onBack}>
+              <Icon name="back" small />
+              Position history
             </button>
-            <Link href={sameTermsHref(pos)} className="pf-button pf-solid">
-              Reuse amount &amp; target
-            </Link>
+            <p className="pf-kicker">
+              <Icon name="paper" />
+              Earn receipt <span>#{String(id)}</span> <span>·</span> {sideName(isPut)}
+              {!own && (
+                <>
+                  {" "}
+                  <span>·</span> Read-only
+                </>
+              )}
+            </p>
+            <h1>
+              {verb ? (
+                <>
+                  {verb} <em>{qty}</em>
+                </>
+              ) : (
+                <>
+                  Collateral <em>returned</em>
+                </>
+              )}
+            </h1>
+            <p className="pf-say">
+              BTC finished {finished(pos)} the {strike} target.{" "}
+              {verb
+                ? `The ${isPut ? "purchase" : "sale"} settled at the target price.`
+                : `The ${sideName(isPut).toLowerCase()} expired without a trade.`}
+            </p>
+            <p className="pf-date">{utcStamp(expiry)}</p>
           </div>
-          <p className="pf-explain pf-under" role="status">
-            {note ?? "Opens Earn on the next listed Friday. If this target is no longer listed, you choose a new one there."}
-          </p>
+          <div className="pf-slipchart">
+            <div className="desk-between pf-compare">
+              <span>
+                BTC at expiry<strong>{price}</strong>
+              </span>
+              <span>
+                vs holding {base} · incl. premium<strong className={toneOf(end.difference)}>{signed(end.difference)}</strong>
+              </span>
+            </div>
+            <Chart terms={drawn} price={at} range={range} />
+          </div>
         </div>
-      </article>
+      </section>
+      <div className="earn-wrap pf-body">
+        <section>
+          <h2>Settlement breakdown</h2>
+          <dl className="pf-lines">
+            <Line label="Position">
+              {isPut ? "Buy" : "Sell"} {qty} at {strike}
+            </Line>
+            <Line label="Collateral locked">{money(locked(pos))}</Line>
+            {verb && (
+              <Line label={`Effective ${isPut ? "buy" : "sell"} price per BTC`}>
+                {fmtPrice8(effectiveTarget(pos) ?? pos.strike, 2)}
+              </Line>
+            )}
+            <Line label="Expiry">
+              {isGridExpiry(expiry) ? (
+                <Link href={settlementPath(expiry)} className="pf-link">
+                  {shortDay(expiry)} · {fmtTimeUtc(expiry)} <Icon name="right" small />
+                </Link>
+              ) : (
+                `${shortDay(expiry)} · ${fmtTimeUtc(expiry)}`
+              )}
+              <small>{localStamp(expiry)}</small>
+            </Line>
+            {!own && (
+              <Line label="Wallet">
+                <a className="pf-link" href={addressUrl(pos.writer)} target="_blank" rel="noreferrer">
+                  {shortAddr(pos.writer)} ↗
+                </a>
+              </Line>
+            )}
+          </dl>
+          <h3>Difference vs holding {base}</h3>
+          <dl className="pf-calc">
+            <Line label={end.inBtc ? `${qty} at ${price}` : "USDC at settlement"}>{fmtUsdcExact(end.ends)} USDC</Line>
+            <Line label="Premium received at opening">+{premium}</Line>
+            <Line label={isPut ? "Less original USDC" : `Less ${qty} at ${price}`}>−{fmtUsdcExact(end.held)} USDC</Line>
+            <Line label="Difference at expiry">
+              <span className={toneOf(end.difference)}>{signed(end.difference)}</span>
+            </Line>
+          </dl>
+          <p className="pf-small">
+            {isPut
+              ? "Only the settlement amount is transferred at expiry. This difference is for comparison."
+              : "Both amounts use the BTC price at expiry. The difference excludes BTC’s own price change."}
+          </p>
+        </section>
+        <section className="pf-side">
+          <p className="pf-payout">
+            {paidTitle(pos)}
+            <strong>{got}</strong>
+          </p>
+          <p className="pf-small">
+            {own ? "You" : "The writer"} received the {premium} premium separately at opening.
+          </p>
+          <Link href={sameTermsHref(pos)} className="earn-primary desk-go">
+            Reuse amount &amp; target <Icon name="arrow" />
+          </Link>
+          <button type="button" className="pf-button" disabled={saving} onClick={() => void save()}>
+            <Icon name="save" />
+            {saving ? "Saving…" : "Save receipt as PNG"}
+          </button>
+          <p className="pf-small pf-names" role="status">
+            {note}
+          </p>
+        </section>
+      </div>
+    </div>
+  );
+}
+
+/** The payoff drawn to the width it gets, so its text keeps its size. */
+function Chart(props: { terms: ReturnType<typeof drawnOf>; price: number; range: { low: number; high: number } }) {
+  const [box, size] = useSize<HTMLDivElement>();
+  return (
+    <div ref={box} className="pf-final">
+      {size.width > 0 && <Payoff {...props} {...size} still named />}
     </div>
   );
 }

@@ -1,4 +1,4 @@
-/** The Earn page's line icons, drawn on a 24px grid in currentColor. */
+/** The desk's line icons, drawn on a 24px grid in currentColor. */
 const PATHS = {
   moon: <path d="M20.9 14A9 9 0 0 1 10 3.1 9 9 0 1 0 20.9 14Z" />,
   sun: (
@@ -27,6 +27,19 @@ const PATHS = {
   wallet: <path d="M18 8V4H5a2 2 0 0 0 0 4h15v12H5a2 2 0 0 1-2-2V6m18 6h-5a2 2 0 0 0 0 4h5z" />,
   menu: <path d="M3 6h18M3 12h18M3 18h18" />,
   arrow: <path d="M4 12h15m-6-6 6 6-6 6" />,
+  back: <path d="M20 12H5m6-6-6 6 6 6" />,
+  right: <path d="m9 6 6 6-6 6" />,
+  plus: <path d="M12 5v14M5 12h14" />,
+  order: <path d="M7 4v16m-4-4 4 4 4-4M17 20V4m-4 4 4-4 4 4" />,
+  done: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="m8 12.2 2.8 2.8L16 9.6" />
+    </>
+  ),
+  calendar: <path d="M4 5.5h16V20H4zM4 10h16M8 3v4m8-4v4" />,
+  box: <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9" />,
+  copy: <path d="M8 8h12v12H8zM16 8V4H4v12h4" />,
   slide: <path d="m6 8-4 4 4 4m12-8 4 4-4 4M2 12h20" />,
   paper: <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 8h6M9 12h4" />,
   save: <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />,

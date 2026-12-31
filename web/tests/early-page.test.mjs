@@ -14,7 +14,8 @@ globalThis.window = Object.assign(new EventTarget(), { location: new URL("http:/
 const { useEarly } = await import("../lib/early/client.ts");
 const { EARLY_SIGNED_OUT } = await import("../lib/early/signOutOnDisconnect.ts");
 const { sourcesOf, stepsView, waitingWp } = await import("../lib/early/passView.ts");
-const { AccountPanel } = await import("../components/early/AccountPanel.tsx");
+const { PassStats } = await import("../components/early/AccountPanel.tsx");
+const { InvitePanel } = await import("../components/early/InvitePanel.tsx");
 const { Leaderboard } = await import("../components/early/Leaderboard.tsx");
 const { PointsCard } = await import("../components/early/PointsCard.tsx");
 const { QuestBoard } = await import("../components/early/QuestBoard.tsx");
@@ -110,7 +111,8 @@ test("useEarly: a signed-out visitor whose load worked is not asked about again"
 const contest = (isOpen) => ({ post: "p", closesAt: "2026-11-29T21:00:00.000Z", open: isOpen });
 const open = (c) => ({ testnet: true, follow: true, post: true, connect: true, finalWavePost: "p1", fridayPost: "p2", settledPost: "p3", contest: c });
 const steps = QUESTS.map((x) => x.id);
-const panel = (done, c) => mount(h(AccountPanel, { loading: false, account: pass({ done }), invited: false, open: open(c), auth: {} })).text();
+const stats = (account, c) => mount(h(PassStats, { account, steps: stepsView(account, open(c), null), onTasks() {}, onFriends() {} }));
+const panel = (done, c) => stats(pass({ done }), c).text();
 
 test("a contest is listed only while it takes entries: once closed it is gone for everyone, and in no count", () => {
   const rest = steps.filter((id) => id !== "explain_option");
@@ -118,9 +120,10 @@ test("a contest is listed only while it takes entries: once closed it is gone fo
   assert.deepEqual(listed(contest(true)), steps);
   assert.deepEqual([listed(contest(false)), listed(null)], [rest, rest]);
   assert.deepEqual(listed(contest(false), steps), rest, "also for a wallet that entered");
-  assert.match(panel(rest, contest(true)), new RegExp(`${rest.length} / ${steps.length}Keep going`), "while it is open it is a step to do");
-  for (const done of [rest, steps]) assert.match(panel(done, contest(false)), new RegExp(`${rest.length} / ${rest.length}All done`));
-  assert.match(panel(rest.slice(1), contest(false)), /Keep going/);
+  assert.match(panel(rest, contest(true)), new RegExp(`Tasks done${rest.length} / ${steps.length}`), "while it is open it is a step to do");
+  for (const done of [rest, steps]) assert.match(panel(done, contest(false)), new RegExp(`Tasks done${rest.length} / ${rest.length}`));
+  const stripes = stats(pass({ done: rest.slice(1) }), contest(false)).find("i").filter((p) => p.children === undefined);
+  assert.deepEqual([stripes.length, stripes.filter((p) => p.className === "pts-on").length], [rest.length, rest.length - 1], "a stripe for each");
 });
 
 const board = (c, account = pass({ done: [] })) =>
@@ -129,16 +132,28 @@ const board = (c, account = pass({ done: [] })) =>
 test("steps board: Start, On-chain, Social, numbered 1 to the last with no gap", () => {
   const ui = board(contest(false));
   assert.deepEqual(ui.find("section").map((p) => p["aria-labelledby"]), ["tasks", "steps-start", "steps-onchain", "steps-social"]);
-  const numbers = ui.find("span").filter((p) => p.className === "pts-tile").map((p) => p.children);
-  assert.deepEqual(numbers, Array.from({ length: steps.length - 1 }, (_, i) => i + 1));
-  assert.ok(ui.text().includes(`0 / ${steps.length - 1}`) && !ui.text().includes("New"));
+  const numbers = ui.find("span").filter((p) => p.className === "pts-num").map((p) => p.children);
+  assert.deepEqual(numbers, Array.from({ length: steps.length - 1 }, (_, i) => String(i + 1).padStart(2, "0")));
+  assert.ok(/Start · Writ0\/1 · 0 \/ 100 WP/.test(ui.text()) && !ui.text().includes("New"));
   assert.ok(!ui.text().includes(QUESTS.find((x) => x.id === "explain_option").title));
 });
 
 test("friends: how many joined and how many of them qualified, the same words on the pass", () => {
   const account = pass({ referrals: { counted: 2, joined: 5, points: 240, recent: [] } });
-  const text = mount(h(AccountPanel, { loading: false, account, invited: false, open: open(null), auth: {} })).text();
-  assert.match(text, /Friends5 joined · 2 qualified/);
+  assert.match(stats(account, null).text(), /Friends5 joined · 2 qualified/);
+  const invite = mount(h(InvitePanel, { account, inviteUrl: "https://writ.fi/r/ABCDEF" })).text();
+  assert.match(invite, /5 joined · 2 qualified3 not qualified yet/);
+  assert.doesNotMatch(invite, /waiting|refused|rejected/i, "why they have not is not known, so not said");
+});
+
+test("steps board: a group with every step done is folded, and a pass shown by its total alone names no WP on it", () => {
+  const lists = (ui) => Object.fromEntries(ui.find("ol").map((p) => [p.id, !!p.hidden]));
+  const ui = board(contest(false), pass({ done: ["waitlist"] }));
+  assert.deepEqual(lists(ui), { "list-start": true, "list-onchain": false, "list-social": false });
+  assert.match(ui.text(), /Start · Writ1\/1 · 100 WP/);
+  ui.find("button").find((p) => p["aria-controls"] === "list-start").onClick();
+  const held = board(contest(false), pass({ done: ["waitlist"], breakdown: false })).text();
+  assert.match(held, /Start · Writ1\/1(?! ·)/);
 });
 
 // ---------------------------------------------------------------- the steps, and what a pass is made of
@@ -194,13 +209,13 @@ test("leaderboard: rank, wallet and points only, with the visitor's own line onc
   const row = (rank, wallet, points) => ({ rank, wallet, points, referrals: 7 });
   const board = { total: 40, top: [row(1, "0x1111…1111", 900), row(2, "0x7099…79C8", 800)] };
   const text = (over) => mount(h(Leaderboard, { board, account: over && pass(over) })).text();
-  const top = "RankWalletWP10x1111…111190020x7099…79C8";
-  assert.ok(text(null).endsWith(`${top}800`));
-  assert.ok(text({ rank: 2, points: 800 }).endsWith(`${top}You800`), "on the board: marked, not repeated");
+  const top = "10x1111…111190020x7099…79C8";
+  assert.ok(text(null).endsWith(`RankWalletWP${top}800`));
+  assert.ok(text({ rank: 2, points: 800 }).endsWith(`RankWalletWP${top}You800`), "on the board: marked, not repeated");
   const below = pass({ address: "0x2222000000000000000000000000000000002222", rank: 31, points: 40 });
-  assert.ok(mount(h(Leaderboard, { board, account: below })).text().endsWith(`${top}800310x2222…2222You40`));
+  assert.ok(mount(h(Leaderboard, { board, account: below })).text().endsWith(`RankWalletWP310x2222…2222You40Top 2${top}800`));
   const unranked = mount(h(Leaderboard, { board, account: { ...below, rank: null } })).text();
-  assert.ok(unranked.endsWith(`${top}800`), "no rank, no line");
+  assert.ok(unranked.endsWith(`RankWalletWP${top}800`), "no rank, no line");
 });
 
 // ---------------------------------------------------------------- the team's page

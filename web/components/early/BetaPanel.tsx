@@ -104,19 +104,20 @@ export function BetaNotes({ beta }: { beta: BetaView }) {
   );
 }
 
-/** What to have ready before a first position, and how one works. Folded away once the wallet has had its first. */
-export function FirstPosition({ beta, had }: { beta: BetaView; had: boolean }) {
+/** What to have ready before a first position, and how one works. */
+export function FirstPosition({ beta }: { beta: BetaView }) {
   const { status } = beta;
   if (status?.state !== "eligible" && status?.state !== "public") return null;
   const limits = status.state === "eligible" ? status.limits : null;
   return (
-    <details className="earn-sheet pts-box pts-first" open={!had}>
+    <details className="pts-first">
       <summary>
-        <h2>Before your first position</h2>
-        <Icon name="chevron" />
+        Before your first position
+        <Icon name="chevron" small />
       </summary>
       <div className="pts-guide">
         <ul>
+          <li>On desktop, use MetaMask.</li>
           <li>
             First, gas: a little GIWA Sepolia ETH from the{" "}
             <a href={GAS_FAUCET_URL} target="_blank" rel="noreferrer">

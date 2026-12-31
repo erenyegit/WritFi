@@ -8,7 +8,7 @@ import { afterEach, test } from "node:test";
 
 import { h, mount, settle } from "./early-harness.mjs";
 
-const { dayOf, expiryOfDay, pastExpiries, recordOf, settledShare, settlementPath, settlementStage, took } = await import("../lib/settlements.ts");
+const { dayOf, expiryOfDay, pastExpiries, recordOf, settledShare, settlementPath, settlementStage, stepsOf, tickEvery, took } = await import("../lib/settlements.ts");
 const { SettlementCenter } = await import("../components/settlements/SettlementCenter.tsx");
 
 const at = (iso) => Date.parse(iso) / 1000;
@@ -17,7 +17,8 @@ const WEEK = 7 * 86_400;
 const tx = (c) => `0x${c.repeat(64)}`;
 const record = (over = {}) => ({
   expiry: DEC25, price: "5012345000000", total: 1200, settled: 1200,
-  lastSettledAt: DEC25 + 1375, firstTx: tx("a"), lastTx: tx("b"), ...over,
+  lastSettledAt: DEC25 + 1375, firstTx: tx("a"), lastTx: tx("b"),
+  steps: [[DEC25 + 61, 40], [DEC25 + 700, 610], [DEC25 + 1375, 1200]], ...over,
 });
 
 // ---------------------------------------------------------------- the rules
@@ -84,6 +85,22 @@ test("the share settled is never rounded up, and the time taken reads in hours, 
   assert.deepEqual([1375, 45, 600, 3849, 90_000].map(took), ["22m 55s", "45s", "10m 00s", "1h 04m 09s", "25h 00m 00s"]);
 });
 
+test("a chart is drawn only from steps that lead to the very figures of the record", () => {
+  assert.equal(stepsOf(record()).length, 3);
+  assert.equal(stepsOf(record({ steps: undefined })), null);
+  assert.equal(stepsOf(record({ steps: [] })), null);
+  for (const steps of [
+    [[DEC25 + 61, 40]], // stops short
+    [[DEC25 + 61, 40], [DEC25 + 1374, 1200]], // another time than the record's
+    [[DEC25 + 61, 40], [DEC25 + 1375, 1199]], // another count
+    [[DEC25 + 61, 700], [DEC25 + 700, 610], [DEC25 + 1375, 1200]], // goes back
+    [[DEC25 + 700, 40], [DEC25 + 700, 610], [DEC25 + 1375, 1200]], // two counts at once
+    [[DEC25 - 1, 40], [DEC25 + 1375, 1200]], // before the expiry
+    [[DEC25 + 61, 0], [DEC25 + 1375, 1200]], // nothing settled is not a step
+  ]) assert.equal(stepsOf(record({ steps })), null, JSON.stringify(steps));
+  assert.deepEqual([96, 214, 742, 1_375, 5_000, 90_000, 9 * 86_400].map(tickEvery), [30, 60, 300, 300, 1_800, 28_800, 2 * 86_400]);
+});
+
 test("an expiry's address is its day, and only a Friday has one", () => {
   assert.equal(settlementPath(DEC25), "/settlements/2026-12-25");
   assert.equal(expiryOfDay("2026-12-25"), DEC25);
@@ -119,47 +136,65 @@ const links = (ui) => ui.find("a").map((p) => p.href).filter(Boolean);
 test("page: the latest expiry on top with its figures and proof, the earlier ones below with addresses of their own", async (t) => {
   const { ui } = await open(t, { current: book(older, record()) });
   const text = ui.text();
-  assert.match(text, /Friday, Dec 25, 2026/);
-  assert.match(text, /Completed.*\$50,123\.45.*1,200 \/ 1,200.*08:22:55 UTC.*22m 55s after expiry/);
-  assert.match(text, /Every weekly Earn expiry/);
+  assert.match(text, /Every weekly Earn expiry on GIWA Sepolia/);
+  assert.match(text, /Fri, Dec 25, 2026.*Completed.*\$50,123\.45.*08:00 UTC.*Completed · local.*08:22:55 UTC.*1,200 \/ 1,200.*Time after expiry.*22m 55s/);
   assert.match(text, /Past expiries.*Dec 18, 2026.*640 \/ 640.*08:10:00 UTC.*10m 00s after expiry/);
   assert.ok(links(ui).some((l) => l.endsWith(`/tx/${tx("a")}`)) && links(ui).some((l) => l.endsWith(`/tx/${tx("b")}`)));
   assert.ok(links(ui).includes("/settlements/2026-12-18"));
   assert.ok(!text.includes("Sample data"));
 });
 
+const bars = (ui) => ui.find("div").filter((p) => p.role === "progressbar");
+const charts = (ui) => ui.find("div").filter((p) => p.className === "st-plot");
+
 test("page: a half-settled expiry says how many are left, and only what is settled moves the bar", async (t) => {
-  const { ui } = await open(t, { current: book(record({ settled: 300, lastSettledAt: DEC25 + 500 })) });
-  assert.match(ui.text(), /Settling.*300 \/ 1,200.*Not yet.*25%.*900 positions are still to be settled\. As of 08:50:00 UTC/);
-  assert.equal(ui.find("div").find((p) => p.role === "progressbar")["aria-valuenow"], 300);
-  assert.ok(!ui.text().includes("Every position") && !ui.text().includes("after expiry"));
+  const steps = [[DEC25 + 61, 40], [DEC25 + 500, 300]];
+  const { ui } = await open(t, { current: book(record({ settled: 300, lastSettledAt: DEC25 + 500, steps })) });
+  assert.match(ui.text(), /Settling.*Updated · local.*08:50:00 UTC.*300 \/ 1,200.*Remaining.*900.*25%/);
+  assert.equal(bars(ui)[0]["aria-valuenow"], 300);
+  assert.equal(charts(ui).length, 1);
+  assert.ok(!/Completed|after expiry/.test(ui.text()));
 });
 
-test("page: missing records are said to be missing, with no bar and no completion time", async (t) => {
+test("page: with no steps to draw, or ones that do not add up, the count and the bar stand alone", async (t) => {
+  const wrong = [[DEC25 + 61, 40], [DEC25 + 1375, 1100]];
+  for (const steps of [undefined, [], wrong]) {
+    const { ui } = await open(t, { current: book(record({ steps })) });
+    assert.match(ui.text(), /1,200 \/ 1,200/);
+    assert.deepEqual([charts(ui).length, bars(ui).length], [0, 1]);
+    t.mock.timers.reset();
+  }
+  const { ui } = await open(t, { current: book(record()) });
+  assert.deepEqual([charts(ui).length, bars(ui).length], [1, 0]);
+});
+
+test("page: missing records are said to be missing, with no bar, chart or completion time", async (t) => {
   const { ui } = await open(t, { current: book(record({ total: null })) });
-  assert.match(ui.text(), /Data incomplete.*1,200 \/ —.*Not confirmed.*are missing or do not match each other/);
-  assert.equal(ui.find("div").filter((p) => p.role === "progressbar").length, 0);
+  assert.match(ui.text(), /Unconfirmed.*Data incomplete.*missing or inconsistent.*can’t be confirmed.*1,200 \/ —/);
+  assert.deepEqual([charts(ui).length, bars(ui).length], [0, 0]);
+  assert.ok(!ui.text().includes("08:22:55"));
 });
 
 test("page: one expiry at its own address, and what a day without one says", async (t) => {
   const { ui } = await open(t, { current: book(older, record()) }, { expiry: DEC25 - WEEK });
-  assert.match(ui.text(), /All settlements.*Friday, Dec 18, 2026/);
-  assert.ok(!ui.text().includes("Past expiries") && !ui.text().includes("Dec 25"));
+  assert.match(ui.text(), /All settlements.*Fri, Dec 18, 2026.*Other expiries.*Latest expiry.*Dec 25, 2026/);
+  assert.ok(!ui.text().includes("Past expiries") && !links(ui).includes("/settlements/2026-12-18"));
   const say = (expiry) => mount(h(SettlementCenter, { expiry }));
   const [unread, ahead] = [say(DEC25 - 9 * WEEK), say(DEC25 + WEEK)];
   await settle();
-  assert.match(unread.text(), /Oct 23, 2026.*Not read yet.*have not been read from the chain yet/);
-  assert.ok(!unread.text().includes("No positions") && !unread.text().includes("Completed"));
+  assert.match(unread.text(), /Oct 23, 2026.*Not read yet.*hasn’t been read from the chain yet.*Other expiries/);
+  assert.ok(!/No positions|Completion|Positions settled \d/.test(unread.text().split("Other expiries")[0]));
   assert.match(ahead.text(), /Jan 1, 2027 has not expired yet/);
   unread.unmount();
   ahead.unmount();
 });
 
 test("page: a Friday without positions says that, with no figures, price or bar", async (t) => {
-  const { ui } = await open(t, { current: book(older, record({ ...NOTHING, total: 0, settled: 0 })) });
-  assert.match(ui.text(), /Dec 25, 2026.*No positions.*No position was opened for this expiry.*Past expiries/);
-  assert.ok(!/Not read yet|BTC settlement price.*Past expiries/.test(ui.text()));
-  assert.equal(ui.find("div").filter((p) => p.role === "progressbar").length, 0);
+  const { ui } = await open(t, { current: book(older, record({ ...NOTHING, total: 0, settled: 0, steps: [] })) });
+  const top = ui.text().split("Past expiries")[0];
+  assert.match(top, /Dec 25, 2026.*No positions.*No positions were opened, so there was nothing to settle/);
+  assert.ok(!/Not read yet|BTC settlement price|Completed/.test(top));
+  assert.deepEqual([charts(ui).length, bars(ui).length], [0, 0]);
 });
 
 test("page: a failed read says so, keeps the last good records, and recovers", async (t) => {
@@ -172,5 +207,5 @@ test("page: a failed read says so, keeps the last good records, and recovers", a
   assert.ok(!ui.text().includes("cannot be read"));
   answer.current = null;
   await refresh();
-  assert.match(ui.text(), /could not be refreshed\. Shown as of Dec 25, 2026.*1,200 \/ 1,200/);
+  assert.match(ui.text(), /1,200 \/ 1,200.*could not be refreshed\. Shown as of Dec 25, 2026/);
 });

@@ -2,17 +2,19 @@
 
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { isAddress, isAddressEqual } from "viem";
 import { useAccount } from "wagmi";
 
 import { PositionState } from "@/lib/abi";
 import { txUrl } from "@/lib/addresses";
-import { fmtAge, fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
+import { shortDay } from "@/lib/earnDates";
+import { fmtAge, fmtBtc8, fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { missingText, PORTFOLIO_TEXT, portfolioView } from "@/lib/portfolioView";
 import {
   canFilter,
+  daysOf,
   EVERYTHING,
   historyOrder,
   inForce,
@@ -23,15 +25,16 @@ import {
   readPlace,
   sortRows,
   totals,
+  type Choice,
   type PortfolioPlace,
 } from "@/lib/positionView";
-import { usePositionIds, usePositions } from "@/lib/usePositions";
+import { usePositionIds, usePositions, type Row } from "@/lib/usePositions";
 import { requestWalletConnect, WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 import { EarnDialog, Note } from "../earn/EarnDialog";
+import { BtcCoin, Icon } from "../earn/icons";
 import { Filters } from "./Filters";
 import { History } from "./History";
-import { LineArt, money, Stack } from "./parts";
 import { PositionCard } from "./PositionCard";
 import { SettledReceipt } from "./SettledReceipt";
 import { SettleQueue } from "./SettleQueue";
@@ -81,47 +84,36 @@ export function Portfolio() {
     window.dispatchEvent(new Event(WALLET_PAGE_CHANGED));
   };
 
+  const hero = { other: other ? asked : null, onMine: () => go({ addr: null }) };
   return (
-    <div className="earn-wrap pf">
-      {place.receipt === null && (
-        <div className="pf-title">
-          <div>
-            <h1>Portfolio</h1>
-            <p>{other ? `Earn positions of ${shortAddr(asked)}, read-only.` : "Your Earn positions and what came of them."}</p>
-          </div>
-          <div className="pf-tools">
-            <button type="button" className="pf-link" onClick={() => setLooking(true)}>
-              View another wallet
-            </button>
-            <Link href="/earn" className="pf-button pf-solid">
-              New position
-            </Link>
-          </div>
-        </div>
-      )}
-      {other && place.receipt === null && (
-        <p className="pf-line">
-          <button type="button" className="pf-link" onClick={() => go({ addr: null })}>
-            ← Back to your own positions
-          </button>
-        </p>
-      )}
-
+    <>
       {shown ? (
         // Keyed by address: a failed read keeps the last good one on screen,
         // and that must never be another wallet's positions.
-        <Book key={shown} addr={shown} now={now} spot={spot} noSpot={failed} own={!other} place={place} go={go} />
+        <Book key={shown} addr={shown} now={now} spot={spot} noSpot={failed} own={!other} place={place} go={go} hero={hero} />
       ) : (
-        <div className="earn-sheet pf-empty">
-          <h2>Connect a wallet to see your positions</h2>
-          <p>They are read straight from the contract. Nothing is stored anywhere else.</p>
-          <button type="button" className="pf-button pf-solid" onClick={requestWalletConnect}>
-            Connect wallet
-          </button>
-        </div>
+        <>
+          <Hero {...hero} />
+          <div className="earn-wrap pf-empty">
+            <h2>Connect a wallet to see your positions</h2>
+            <p>They are read straight from the contract. Nothing is stored anywhere else.</p>
+            <button type="button" className="pf-button pf-solid" onClick={requestWalletConnect}>
+              Connect wallet
+            </button>
+          </div>
+        </>
       )}
 
-      {place.receipt === null && <SettleQueue now={now} />}
+      {place.receipt === null && (
+        <div className="earn-wrap">
+          <SettleQueue now={now} />
+          <p className="pf-lookup">
+            <button type="button" className="pf-link" onClick={() => setLooking(true)}>
+              View another wallet <Icon name="arrow" small />
+            </button>
+          </p>
+        </div>
+      )}
       {looking && (
         <Lookup
           onClose={() => setLooking(false)}
@@ -131,6 +123,97 @@ export function Portfolio() {
           }}
         />
       )}
+    </>
+  );
+}
+
+interface HeroProps {
+  /** The wallet looked up, when it is not the visitor's own. */
+  other: `0x${string}` | null;
+  onMine: () => void;
+}
+
+/** The page's head: whose positions these are, what they lock and what they paid. */
+function Hero({ other, onMine, sum, chart }: HeroProps & { sum?: ReturnType<typeof totals>; chart?: ReactNode }) {
+  return (
+    <section className="desk-sky">
+      <div className="earn-wrap pf-hero">
+        <div className="pf-lead">
+          <div className="pf-title">
+            <h1>Portfolio</h1>
+            {other ? (
+              <button type="button" className="pf-mine" onClick={onMine}>
+                <Icon name="back" />
+                My positions
+              </button>
+            ) : (
+              <Link href="/earn" className="pf-new">
+                <Icon name="plus" />
+                New position
+              </Link>
+            )}
+          </div>
+          {other && <p className="pf-whose">{shortAddr(other)} · Read-only</p>}
+          <dl className="pf-sums">
+            <div>
+              <dt>USDC locked</dt>
+              <dd>
+                {sum ? fmtUsdcExact(sum.usdc) : "—"} <span>USDC</span>
+              </dd>
+            </div>
+            <div>
+              <dt>BTC locked</dt>
+              <dd>
+                {sum ? fmtBtc8(sum.btc) : "—"} <span>BTC</span>
+              </dd>
+            </div>
+            <div>
+              <dt>Premiums on open positions</dt>
+              <dd>
+                {sum ? `${sum.openPremium > 0n ? "+" : ""}${fmtUsdcExact(sum.openPremium)}` : "—"} <span>USDC</span>
+              </dd>
+            </div>
+          </dl>
+        </div>
+        {chart}
+      </div>
+    </section>
+  );
+}
+
+/** More expiry days than this do not fit as columns; the list's own filter still has them all. */
+const MOST_BARS = 6;
+
+/** How many open positions end on each day. Selecting one filters the list, selecting it again undoes that. */
+function ByExpiry({ rows, day, onDay }: { rows: Row[]; day: number | null; onDay: (day: number | null) => void }) {
+  const days = daysOf(rows);
+  if (!canFilter(rows) || days.length < 2 || days.length > MOST_BARS) return null;
+  const counts = days.map((d) => narrow(rows, "all", d).length);
+  const most = Math.max(...counts);
+  return (
+    <div className="pf-map" role="group" aria-label="Open positions by expiry">
+      <div className="desk-between">
+        <span>Open by expiry</span>
+        <small>Select to filter</small>
+      </div>
+      <div className="pf-bars">
+        {days.map((d, i) => (
+          <button
+            key={d}
+            type="button"
+            aria-pressed={day === d}
+            aria-label={`${shortDay(d)}: ${counts[i]} open position${counts[i] === 1 ? "" : "s"}`}
+            onClick={() => onDay(day === d ? null : d)}
+          >
+            <span className="pf-bar">
+              <i style={{ height: `${(100 * counts[i]) / most}%` }}>
+                <b>{counts[i].toLocaleString("en-US")}</b>
+              </i>
+            </span>
+            <span>{shortDay(d)}</span>
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -180,6 +263,7 @@ function Book({
   own,
   place,
   go,
+  hero,
 }: {
   addr: `0x${string}`;
   now: number;
@@ -188,6 +272,7 @@ function Book({
   own: boolean;
   place: PortfolioPlace;
   go: (to: Partial<PortfolioPlace>, step?: boolean) => void;
+  hero: HeroProps;
 }) {
   const { ids, failed: idsFailed } = usePositionIds(addr);
   const { rows, missing, failed: rowsFailed, reload } = usePositions(ids);
@@ -204,9 +289,12 @@ function Book({
   const view = portfolioView({ ids, idsFailed, rows, rowsFailed });
   if (view.kind === "reading" || view.kind === "ids_failed" || view.kind === "details_failed") {
     return (
-      <div className="earn-sheet pf-empty" role="status">
-        <p>{PORTFOLIO_TEXT[view.kind]}</p>
-      </div>
+      <>
+        <Hero {...hero} />
+        <div className="earn-wrap pf-empty" role="status">
+          <p>{PORTFOLIO_TEXT[view.kind]}</p>
+        </div>
+      </>
     );
   }
 
@@ -215,137 +303,137 @@ function Book({
     const back = () => go({ receipt: null, history: row?.pos.state !== PositionState.Open });
     if (row?.pos.state === PositionState.Settled) return <SettledReceipt row={row} own={own} onBack={back} />;
     return (
-      <div className="earn-sheet pf-empty">
-        <h2>{row ? "This position has not settled yet" : `Position #${place.receipt} is not here`}</h2>
-        <p>
-          {row
-            ? "Its receipt is ready once it settles."
-            : missing > 0
-              ? missingText(missing)
-              : `It does not belong to ${own ? "the connected wallet" : shortAddr(addr)}.`}
-        </p>
-        <button type="button" className="pf-button" onClick={back}>
-          Back to Portfolio
-        </button>
-      </div>
+      <>
+        <Hero {...hero} sum={sum} />
+        <div className="earn-wrap pf-empty">
+          <h2>{row ? "This position has not settled yet" : `Position #${place.receipt} is not here`}</h2>
+          <p>
+            {row
+              ? "Its receipt is ready once it settles."
+              : missing > 0
+                ? missingText(missing)
+                : `It does not belong to ${own ? "the connected wallet" : shortAddr(addr)}.`}
+          </p>
+          <button type="button" className="pf-button" onClick={back}>
+            Back to Portfolio
+          </button>
+        </div>
+      </>
     );
   }
 
   if (view.kind === "empty" || !rows) {
     return (
-      <div className="earn-sheet pf-empty">
-        <h2>No positions yet</h2>
-        <p>
-          {own
-            ? "Choose a price and a date in Earn. The premium reaches your wallet when you sign."
-            : "This wallet has not opened a position here."}
-        </p>
-        {own && (
-          <Link href="/earn" className="pf-button pf-solid">
-            Open Earn
-          </Link>
-        )}
-      </div>
+      <>
+        <Hero {...hero} sum={sum} />
+        <div className="earn-wrap pf-empty">
+          <h2>No positions yet</h2>
+          <p>
+            {own
+              ? "Choose a price and a date in Earn. The premium reaches your wallet when you sign."
+              : "This wallet has not opened a position here."}
+          </p>
+          {own && (
+            <Link href="/earn" className="pf-button pf-solid">
+              Open Earn
+            </Link>
+          )}
+        </div>
+      </>
     );
   }
 
+  const key = place.history ? "history" : "open";
   const all = place.history ? history : open;
-  const pick = inForce(all, picks[place.history ? "history" : "open"]);
+  const pick = inForce(all, picks[key]);
   // The last price still orders the list; only a fresh one says how a position would end.
   const list = sortRows(narrow(all, pick.side, pick.day), pick.by, spot?.usd);
   const today = spot && !spot.old ? spot.usd : undefined;
   const most = place.history ? limit.history : limit.open;
+  const paused = open.length > 0 && !place.history ? " Current outcomes are paused." : "";
+  const choose = (which: "open" | "history", to: Partial<Choice>) => {
+    setPicks((p) => ({ ...p, [which]: { ...inForce(which === "open" ? open : history, p[which]), ...to } }));
+    setLimit({ open: CARDS, history: ROWS });
+  };
   return (
     <>
-      {(missing > 0 || view.stale) && (
-        <p className="pf-line" role="status">
-          {missing > 0 ? missingText(missing) : PORTFOLIO_TEXT.stale}
-        </p>
-      )}
-      <div className="earn-sheet pf-summary">
-        <Stack label="USDC locked">{money({ token: "USDC", amount: sum.usdc })}</Stack>
-        <Stack label="BTC locked">{money({ token: "BTC", amount: sum.btc })}</Stack>
-        <div className="pf-up">
-          <LineArt />
-          <Stack label="Premium on open positions">{fmtUsdcExact(sum.openPremium)} USDC</Stack>
+      <Hero
+        {...hero}
+        sum={sum}
+        chart={
+          <ByExpiry
+            rows={open}
+            day={place.history ? null : pick.day}
+            onDay={(day) => {
+              choose("open", { day });
+              if (place.history) go({ history: false });
+            }}
+          />
+        }
+      />
+      <div className="earn-wrap pf">
+        <div className="pf-tabs">
+          {([false, true] as const).map((past) => (
+            <button key={String(past)} type="button" aria-pressed={place.history === past} onClick={() => go({ history: past })}>
+              {past ? "History" : "Open"} <span>{(past ? history : open).length.toLocaleString("en-US")}</span>
+            </button>
+          ))}
+          {spot && (
+            <p className="desk-spot" data-testid={spot.old ? undefined : "portfolio-spot"}>
+              <BtcCoin />
+              <span>{spot.old ? "Last BTC" : "BTC/USD"}</span>
+              <strong>{fmtUsd(spot.usd)}</strong>
+            </p>
+          )}
         </div>
-      </div>
-
-      <div className="pf-tabs">
-        {([false, true] as const).map((past) => (
-          <button key={String(past)} type="button" aria-pressed={place.history === past} onClick={() => go({ history: past })}>
-            {past ? `History (${history.length.toLocaleString("en-US")})` : `Open (${open.length.toLocaleString("en-US")})`}
-          </button>
-        ))}
-        {place.history && <span className="pf-hint">Select a row to view the receipt</span>}
-        {today !== undefined && (
-          <span className={place.history ? "pf-spot pf-past" : "pf-spot"} data-testid="portfolio-spot">
-            BTC<i> / USD</i> <b>{fmtUsd(today)}</b>
-          </span>
+        {(missing > 0 || view.stale) && (
+          <p className="pf-line" role="status">
+            {missing > 0 ? missingText(missing) : PORTFOLIO_TEXT.stale}
+          </p>
         )}
-      </div>
-      {(spot?.old || noSpot) && (
-        <p className="pf-line pf-old" role="status" data-testid="portfolio-spot-old">
-          {spot ? (
-            <>
-              <b>BTC price is not updating.</b> Last price: {fmtUsd(spot.usd)}, {fmtAge(spot.seen, now)}.
-            </>
-          ) : (
-            <b>BTC price is unavailable right now.</b>
-          )}{" "}
-          {!place.history && open.length > 0 && "Results at today's price will show again once it updates."}
-        </p>
-      )}
-      {canFilter(all) && (
-        <Filters
-          key={String(place.history)}
-          rows={all}
-          pick={pick}
-          past={place.history}
-          onPick={(to) => {
-            setPicks((p) => ({ ...p, [place.history ? "history" : "open"]: { ...pick, ...to } }));
-            setLimit({ open: CARDS, history: ROWS });
-          }}
-        />
-      )}
+        {(spot?.old || noSpot) && (
+          <p className="pf-line pf-old" role="status" data-testid="portfolio-spot-old">
+            {spot ? `Price delayed · Last updated ${fmtAge(spot.seen, now)}.` : "The BTC price is unavailable right now."}
+            {paused}
+          </p>
+        )}
+        {settled && (
+          <p className="pf-line pf-good" role="status">
+            Position #{String(settled.id)} settled.{" "}
+            <button type="button" className="pf-link" onClick={() => go({ receipt: settled.id }, true)}>
+              View the receipt
+            </button>{" "}
+            ·{" "}
+            <a className="pf-link" href={txUrl(settled.hash)} target="_blank" rel="noreferrer">
+              Transaction ↗
+            </a>
+          </p>
+        )}
+        {canFilter(all) ? (
+          <Filters key={key} rows={all} pick={pick} past={place.history} onPick={(to) => choose(key, to)} />
+        ) : (
+          <div className="pf-gap" />
+        )}
 
-      {settled && (
-        <p className="pf-line" role="status">
-          Position #{String(settled.id)} settled.{" "}
-          <button type="button" className="pf-link" onClick={() => go({ receipt: settled.id }, true)}>
-            View the receipt
-          </button>{" "}
-          ·{" "}
-          <a className="pf-link" href={txUrl(settled.hash)} target="_blank" rel="noreferrer">
-            Transaction ↗
-          </a>
-        </p>
-      )}
-
-      {all.length > 0 && list.length === 0 ? (
-        <div className="earn-sheet pf-empty">
-          <h2>No positions match</h2>
-          <button
-            type="button"
-            className="pf-button"
-            onClick={() => setPicks((p) => ({ ...p, [place.history ? "history" : "open"]: EVERYTHING }))}
-          >
-            Show all
-          </button>
-        </div>
-      ) : list.length === 0 ? (
-        <div className="earn-sheet pf-empty">
-          <h2>{place.history ? "Nothing has settled yet" : "No open positions"}</h2>
-          <p>{place.history ? "Positions move here once their expiry has settled." : "Settled positions are in History."}</p>
-          <button type="button" className="pf-button" onClick={() => go({ history: !place.history })}>
-            {place.history ? "View open positions" : "View history"}
-          </button>
-        </div>
-      ) : place.history ? (
-        <History rows={list.slice(0, most)} onReceipt={(id) => go({ receipt: id }, true)} />
-      ) : (
-        <div className="pf-cards">
-          {list.slice(0, most).map((r) => (
+        {all.length > 0 && list.length === 0 ? (
+          <div className="pf-empty">
+            <h2>No matches</h2>
+            <button type="button" className="pf-link" onClick={() => choose(key, EVERYTHING)}>
+              Clear filters <Icon name="arrow" small />
+            </button>
+          </div>
+        ) : list.length === 0 ? (
+          <div className="pf-empty">
+            <h2>{place.history ? "No settled positions" : "No open positions"}</h2>
+            <p>{place.history ? "Receipts appear here after settlement." : "Settled positions are in History."}</p>
+            <button type="button" className="pf-link" onClick={() => go({ history: !place.history })}>
+              {place.history ? "View open positions" : "View history"} <Icon name="arrow" small />
+            </button>
+          </div>
+        ) : place.history ? (
+          <History rows={list.slice(0, most)} onReceipt={(id) => go({ receipt: id }, true)} />
+        ) : (
+          list.slice(0, most).map((r) => (
             <PositionCard
               key={String(r.id)}
               row={r}
@@ -357,13 +445,11 @@ function Book({
                 reload();
               }}
             />
-          ))}
-        </div>
-      )}
+          ))
+        )}
 
-      <div className="pf-after">
-        {list.length > most ? (
-          <div className="pf-tools">
+        {list.length > most && (
+          <div className="pf-more">
             <button
               type="button"
               className="pf-button"
@@ -375,10 +461,11 @@ function Book({
               {most} of {list.length.toLocaleString("en-US")}
             </span>
           </div>
-        ) : (
-          <span>Premiums received on all positions: {fmtUsdcExact(sum.premium)} USDC</span>
         )}
-        <span>Premium is paid at opening. It is not your total return.</span>
+        <p className="pf-after">
+          Premiums received on all positions: {fmtUsdcExact(sum.premium)} USDC. Premium is paid at opening. It is not your
+          total return.
+        </p>
       </div>
     </>
   );

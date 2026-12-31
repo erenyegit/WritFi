@@ -15,8 +15,17 @@ export const longDay = (ts: number) => day(ts, { month: "short", day: "numeric",
 export const utcStamp = (ts: number) =>
   `${day(ts, { weekday: "short", month: "short", day: "numeric", year: "numeric" }, "UTC")} · ${fmtTimeUtc(ts)}`;
 
-const localTime = (ts: number) =>
-  new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ts * 1000));
+/** "17:00", or "17:22:55" with seconds, on the visitor's clock. */
+export const localTime = (ts: number, seconds = false) =>
+  new Intl.DateTimeFormat("en-GB", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: seconds ? "2-digit" : undefined,
+    hourCycle: "h23",
+  }).format(new Date(ts * 1000));
+
+/** "Fri, Jan 1", on the visitor's calendar. */
+export const localDay = (ts: number) => day(ts, { weekday: "short", month: "short", day: "numeric" });
 
 /** "Fri, Jan 1, 2027 · 17:00 local". */
 export const localStamp = (ts: number) =>
@@ -24,7 +33,7 @@ export const localStamp = (ts: number) =>
 
 /** "17:00 local", with the day in front when it is not the UTC one. */
 export function localShort(ts: number) {
-  const here = day(ts, { weekday: "short", month: "short", day: "numeric" });
+  const here = localDay(ts);
   return `${here === weekDay(ts) ? "" : `${here} · `}${localTime(ts)} local`;
 }
 

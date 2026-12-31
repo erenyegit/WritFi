@@ -31,6 +31,8 @@ export interface ExpiryRecord {
   /** The transactions of the first and the latest settlement. */
   firstTx: string | null;
   lastTx: string | null;
+  /** How many were settled by then, at moments positions did settle: [unix seconds, count]. */
+  steps?: [number, number][];
 }
 
 export interface SettlementBook {
@@ -85,6 +87,22 @@ export function settledShare(settled: number, total: number): string {
   const percent = Math.floor((100 * settled) / total);
   return settled > 0 && percent === 0 ? "<1%" : `${percent}%`;
 }
+
+/**
+ * The steps a chart may draw: only while they lead, without going back, to the
+ * very count and time the record states. Otherwise null, and there is no chart.
+ */
+export function stepsOf(r: ExpiryRecord): [number, number][] | null {
+  const steps = r.steps ?? [];
+  const last = steps[steps.length - 1];
+  if (!last || last[0] !== r.lastSettledAt || last[1] !== r.settled) return null;
+  const rises = steps.every(([at, n], i) => (i ? at > steps[i - 1][0] && n > steps[i - 1][1] : at >= r.expiry && n > 0));
+  return rises ? steps : null;
+}
+
+const TICKS = [30, 60, 120, 300, 600, 900, 1_800, 3_600, 7_200, 14_400, 28_800, 86_400];
+/** Seconds between a chart's time marks, for about four of them. */
+export const tickEvery = (seconds: number) => TICKS.find((t) => seconds / t < 5.5) ?? Math.ceil(seconds / 5 / DAY) * DAY;
 
 /** "22m 55s", "1h 04m 09s". */
 export function took(seconds: number): string {

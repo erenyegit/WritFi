@@ -3,14 +3,16 @@
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
-import { AccountPanel } from "@/components/early/AccountPanel";
+import { Identity, PassStats, SignedOut, SignInButton } from "@/components/early/AccountPanel";
 import { betaLive, BetaNotes, betaOnlyFor, FirstPosition, useBetaStatus } from "@/components/early/BetaPanel";
 import { InvitePanel } from "@/components/early/InvitePanel";
 import { Leaderboard } from "@/components/early/Leaderboard";
 import { PassCard } from "@/components/early/PassCard";
-import { PointsCard } from "@/components/early/PointsCard";
+import { PointsCard, PointsDialog } from "@/components/early/PointsCard";
 import { QuestBoard } from "@/components/early/QuestBoard";
 import type { XNotice } from "@/components/early/QuestRow";
+import { EarnDialog } from "@/components/earn/EarnDialog";
+import { Icon } from "@/components/earn/icons";
 import { syncTrades, useEarly, useInviteRef, useSignIn } from "@/lib/early/client";
 import { stepsView } from "@/lib/early/passView";
 import { questById } from "@/lib/early/quests";
@@ -139,6 +141,34 @@ const RULES = [
   "A friend counts once they join with your link and connect an X account at least 30 days old. Base referral WP applies to your first 10 qualified referrals; Signal Bonuses have no limit.",
 ];
 
+
+/** The page's three parts, each with an address of its own. X sends people back to #steps. */
+const TABS = [
+  ["steps", "Tasks"],
+  ["invite", "Invite friends"],
+  ["leaderboard", "Leaderboard"],
+] as const;
+type Tab = (typeof TABS)[number][0];
+
+function useTab() {
+  const [tab, setTab] = useState<Tab>("steps");
+  useEffect(() => {
+    const look = () => {
+      const asked = TABS.find(([id]) => `#${id}` === window.location.hash);
+      if (asked) setTab(asked[0]);
+    };
+    look();
+    window.addEventListener("hashchange", look);
+    return () => window.removeEventListener("hashchange", look);
+  }, []);
+  const show = (to: Tab) => {
+    setTab(to);
+    const { pathname, search } = window.location;
+    window.history.replaceState(null, "", pathname + search + (to === "steps" ? "" : `#${to}`));
+  };
+  return [tab, show] as const;
+}
+
 export default function EarlyAccessPage() {
   const early = useEarly();
   const ref = useInviteRef();
@@ -186,76 +216,151 @@ export default function EarlyAccessPage() {
     };
   }, [signedIn, canTrade, onAccount]);
 
-  const steps = stepsView(early.account, early.open, betaOnlyFor(beta));
+  const [tab, show] = useTab();
+  const [jump, setJump] = useState(0);
+  const [shown, setShown] = useState<"points" | "rules" | null>(null);
+  const { account, open } = early;
+
+  const steps = stepsView(account, open, betaOnlyFor(beta));
   const live = betaLive(beta);
+  const next = steps.findIndex((s) => s.state === "current");
+  // The first option is written on Earn, and so is everything after the last step.
+  const toEarn = (live || PUBLIC_SITE) && (next < 0 || steps[next].quest.id === "testnet");
 
   return (
-    <div className="earn-wrap pf pts">
-      <div className="pf-title">
-        <div>
-          <h1>Writ Points</h1>
-          <p>
-            {live
-              ? "Your Writ beta access is live. Write your first BTC option on GIWA Sepolia using test tokens. Use MetaMask on desktop for this beta."
-              : PUBLIC_SITE
-                ? "Write BTC options on GIWA Sepolia with test tokens, and earn Writ Points as you go: tasks, friends and your positions. Use MetaMask on desktop."
-                : "Complete tasks, invite friends and earn Writ Points. Early access will be prioritized from this board."}
-          </p>
+    <>
+      <section className="desk-sky">
+        <div className="earn-wrap desk-alerts pts-alerts">
+          {early.error && <p role="alert">{early.error}</p>}
+          {!early.loading && <BetaNotes beta={beta} />}
         </div>
-        {(live || PUBLIC_SITE) && (
-          <div className="pf-tools">
-            <Link href="/earn#test-positions" className="pf-button">
-              Open Earn
-            </Link>
+        <div className="earn-wrap pts-hero">
+          <div className="pts-lead">
+            <div className="pf-title">
+              <h1>Writ Points</h1>
+              {account &&
+                (toEarn ? (
+                  <Link href="/earn#test-positions" className="pf-new">
+                    Open Earn
+                    <Icon name="arrow" />
+                  </Link>
+                ) : (
+                  next >= 0 && (
+                    <button
+                      type="button"
+                      className="pf-new"
+                      onClick={() => {
+                        show("steps");
+                        setJump(jump + 1);
+                      }}
+                    >
+                      Next task {String(next + 1).padStart(2, "0")}
+                      <Icon name="chevron" />
+                    </button>
+                  )
+                ))}
+            </div>
+            <p className="pts-about-page">
+              {live
+                ? "Your Writ beta access is live. Write your first BTC option on GIWA Sepolia using test tokens. Use MetaMask on desktop for this beta."
+                : PUBLIC_SITE
+                  ? "Write BTC options on GIWA Sepolia, complete tasks and invite friends."
+                  : "Complete tasks, invite friends and earn Writ Points. Early access will be prioritized from this board."}
+            </p>
+            {early.loading ? (
+              <p className="pts-loading">Loading your account…</p>
+            ) : account ? (
+              <PassStats
+                account={account}
+                steps={steps}
+                onTasks={() => show("steps")}
+                onFriends={() => show("invite")}
+              />
+            ) : (
+              <SignedOut invited={!!ref} auth={auth} />
+            )}
           </div>
-        )}
-      </div>
-
-      <div className="earn-alerts pts-alerts">
-        {early.error && <p role="alert">{early.error}</p>}
-        {!early.loading && <BetaNotes beta={beta} />}
-      </div>
-
-      {/* Two columns of cards. On a phone they are one, in the order points.css gives each. */}
-      <div className="pts-layout">
-        <div className="pts-main">
-          <QuestBoard
-            loading={early.loading}
-            account={early.account}
-            open={early.open}
-            steps={steps}
-            inviteUrl={inviteUrl}
-            xNotice={xNotice}
-            onAccount={onAccount}
-            auth={auth}
+          <PassCard
+            account={account}
+            // A pass shown by its total alone (Account.breakdown) has nothing to open.
+            onPoints={account && account.breakdown !== false ? () => setShown("points") : undefined}
+            onRank={() => show("leaderboard")}
           />
-          {!early.loading && <FirstPosition beta={beta} had={!!early.account && early.account.trades.counted > 0} />}
-          <InvitePanel account={early.account} inviteUrl={inviteUrl} />
         </div>
-        <div className="pts-aside">
-          <section id="account" className="earn-sheet pts-pass" aria-label="Your pass">
-            <PassCard account={early.account} />
-            <AccountPanel
-              loading={early.loading}
-              account={early.account}
-              invited={!!ref && !early.account}
-              open={early.open}
-              auth={auth}
-            />
-          </section>
-          {early.account && <PointsCard account={early.account} steps={steps} />}
-          <Leaderboard board={early.board} account={early.account} />
+      </section>
+
+      <div className="earn-wrap pts-body">
+        <div className="pf-tabs pts-tabs" role="group" aria-label="Writ Points sections">
+          {TABS.map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={tab === id} onClick={() => show(id)}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="pts-layout">
+          {/* All three stay in place, so a link half typed into a step is still there on the way back to it. */}
+          <div className="pts-main">
+            <div hidden={tab !== "steps"}>
+              <QuestBoard
+                loading={early.loading}
+                account={account}
+                open={open}
+                steps={steps}
+                inviteUrl={inviteUrl}
+                xNotice={xNotice}
+                onAccount={onAccount}
+                jump={jump}
+              />
+              {!early.loading && <FirstPosition beta={beta} />}
+            </div>
+            <div hidden={tab !== "invite"}>
+              <InvitePanel
+                account={account}
+                inviteUrl={inviteUrl}
+                signIn={!early.loading && !account && <SignInButton auth={auth} className="pf-button pf-solid" />}
+              />
+            </div>
+            <div hidden={tab !== "leaderboard"}>
+              <Leaderboard board={early.board} account={account} />
+            </div>
+          </div>
+          <aside className="pts-aside">
+            {account ? (
+              <>
+                <PointsCard account={account} steps={steps} />
+                <Identity account={account} connect={open.connect} auth={auth} />
+              </>
+            ) : (
+              <section aria-labelledby="your-points">
+                <h2 id="your-points">Your points</h2>
+                <p>{early.loading ? "Loading your account…" : "Sign in to see your points and rank."}</p>
+              </section>
+            )}
+            <p className="pts-fineprint">
+              <Icon name="info" />
+              <span>
+                Points measure early participation and have no cash value.{" "}
+                <button type="button" className="pf-link" onClick={() => setShown("rules")}>
+                  How points work
+                </button>
+              </span>
+            </p>
+          </aside>
         </div>
       </div>
 
-      <section className="earn-sheet pts-box pts-rules" aria-labelledby="rules">
-        <h2 id="rules">How points work</h2>
-        <ol>
-          {RULES.map((rule) => (
-            <li key={rule}>{rule}</li>
-          ))}
-        </ol>
-      </section>
-    </div>
+      {shown === "points" && account && (
+        <PointsDialog account={account} steps={steps} onClose={() => setShown(null)} />
+      )}
+      {shown === "rules" && (
+        <EarnDialog title="How points work" onClose={() => setShown(null)}>
+          <ol className="pts-rules">
+            {RULES.map((rule) => (
+              <li key={rule}>{rule}</li>
+            ))}
+          </ol>
+        </EarnDialog>
+      )}
+    </>
   );
 }

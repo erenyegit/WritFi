@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { useAccount } from "wagmi";
 
+import { amountNote } from "@/lib/amountNote";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { useInviteRef } from "@/lib/early/client";
 import { shortDay } from "@/lib/earnDates";
@@ -238,6 +239,7 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
               spot={market.spot.usd}
               price={price}
               range={range}
+              missing={amountNote(amount, strike, ticket.minQty)?.text ?? null}
               onPrice={(p) => setScenario((all) => ({ ...all, [side]: p }))}
               onPreview={simulate}
             />

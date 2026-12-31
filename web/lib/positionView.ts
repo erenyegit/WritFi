@@ -83,8 +83,23 @@ export function effectiveTarget(p: Pick<PositionTerms, "isPut" | "strike" | "qty
   return (p.isPut ? ceilDiv(all, p.qty * cent) : all / (p.qty * cent)) * cent;
 }
 
-/** How a settled position ended, in two words. */
-export const outcomeTitle = (p: PositionTerms) => (!p.assigned ? "Collateral returned" : p.isPut ? "Bought BTC" : "Sold BTC");
+/**
+ * The position with BTC at `price` (USD 1e8) at expiry, next to holding what it
+ * locked: what it ends with and what holding would have, both in USDC at that
+ * price, and the difference with the premium counted once.
+ */
+export function versusHeld(p: Pick<PositionTerms, "isPut" | "strike" | "qty" | "collateral" | "premium">, price: bigint) {
+  const trades = p.isPut ? price < p.strike : price > p.strike;
+  const coins = (price * p.qty) / 10n ** 10n;
+  /** Whether it ends as BTC, whose worth is then a matter of the price. */
+  const inBtc = trades === p.isPut;
+  const ends = inBtc ? coins : p.isPut ? p.collateral : tradeUsdc(p);
+  const held = p.isPut ? p.collateral : coins;
+  return { trades, inBtc, ends, held, difference: ends + p.premium - held };
+}
+
+/** How a settled position ended: the verb of its trade, or that there was none. */
+export const outcomeVerb = (p: Pick<PositionTerms, "isPut" | "assigned">) => (!p.assigned ? null : p.isPut ? "Bought" : "Sold");
 
 /** What the amount in the wallet is: the trade's proceeds, or the collateral itself. */
 export const paidTitle = (p: Pick<PositionTerms, "assigned">) => (p.assigned ? "Received at settlement" : "Collateral returned");
