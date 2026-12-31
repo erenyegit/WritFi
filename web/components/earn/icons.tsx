@@ -27,6 +27,7 @@ const PATHS = {
   wallet: <path d="M18 8V4H5a2 2 0 0 0 0 4h15v12H5a2 2 0 0 1-2-2V6m18 6h-5a2 2 0 0 0 0 4h5z" />,
   menu: <path d="M3 6h18M3 12h18M3 18h18" />,
   arrow: <path d="M4 12h15m-6-6 6 6-6 6" />,
+  slide: <path d="m6 8-4 4 4 4m12-8 4 4-4 4M2 12h20" />,
   paper: <path d="M5 3h14v18l-3.5-2-3.5 2-3.5-2L5 21zM9 8h6M9 12h4" />,
   save: <path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4" />,
   search: (
@@ -61,37 +62,12 @@ export function BtcCoin() {
 
 /** The shape of each side's result against the final BTC price. */
 export function PlotMark({ isPut }: { isPut: boolean }) {
+  const bend = isPut ? 19 : 23;
   return (
-    <svg viewBox="0 0 58 42" className="earn-i earn-plotmark" aria-hidden="true">
-      {isPut ? (
-        <>
-          <path d="M3 6 25 28 54 28V39H3Z" fill="currentColor" opacity=".075" stroke="none" />
-          <path d="M3 28H55" strokeDasharray="2 4" opacity=".6" />
-          <path d="M3 6 25 28H54" strokeWidth="2.6" />
-          <circle cx="25" cy="28" r="3.6" fill="var(--surface)" strokeWidth="2.3" />
-        </>
-      ) : (
-        <>
-          <path d="M3 32 30 6 54 6V39H3Z" fill="currentColor" opacity=".075" stroke="none" />
-          <path d="M3 6H54" strokeDasharray="2 4" opacity=".6" />
-          <path d="M3 32 30 6H54" strokeWidth="2.6" />
-          <circle cx="30" cy="6" r="3.6" fill="var(--surface)" strokeWidth="2.3" />
-        </>
-      )}
-    </svg>
-  );
-}
-
-const WAVES = Array.from({ length: 31 }, (_, i) => {
-  const t = i / 30;
-  return `M-6 ${119 + 42 * t} C83 ${87 - 26 * t} 130 ${225 - 92 * t} 177 ${124 - 90 * t} S238 ${18 + 102 * t} 267 ${27 + 108 * t}`;
-}).join("");
-
-/** The engraved lines behind the premium. */
-export function Engraving() {
-  return (
-    <svg preserveAspectRatio="none" viewBox="0 0 242 152" className="earn-i earn-wave" aria-hidden="true">
-      <path d={WAVES} />
+    <svg viewBox="0 0 42 24" className="desk-shape" aria-hidden="true">
+      <path d="M1 21H41" stroke="currentColor" opacity=".25" strokeDasharray="2 2" />
+      <path d={isPut ? "M1 21 19 4H41" : "M1 4H23L41 21"} stroke="currentColor" strokeWidth="2.4" fill="none" />
+      <circle cx={bend} cy="4" r="3.4" fill="currentColor" />
     </svg>
   );
 }

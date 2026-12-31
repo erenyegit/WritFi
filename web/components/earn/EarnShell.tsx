@@ -92,6 +92,7 @@ export function EarnShell({
             </a>
           </nav>
           <div className="earn-tools">
+            <span className="earn-network">GIWA Sepolia</span>
             {!soon && (
               <TestFunds
                 className="earn-tools-link"
@@ -135,10 +136,16 @@ export function EarnShell({
       <footer className="earn-wrap">
         <div className="earn-foot">
           <span>GIWA Sepolia testnet · Unaudited · Not investment advice</span>
-          <button type="button" className="earn-help" onClick={() => setOpen("how")}>
-            <Icon name="book" />
-            How it works
-          </button>
+          <nav aria-label="Footer">
+            <button type="button" onClick={() => setOpen("how")}>
+              How it works
+            </button>
+            {SECTIONS.map((s) => (
+              <Link key={s.href} href={s.href}>
+                {s.label}
+              </Link>
+            ))}
+          </nav>
         </div>
         <div className="earn-foot earn-foot-more">
           <a href={addressUrl(deployment.core)} target="_blank" rel="noreferrer">

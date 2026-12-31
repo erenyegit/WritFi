@@ -75,7 +75,7 @@ export function InfoDialog({
   }[topic];
   const perBtc = terms && terms.sats > 0n ? Number(terms.premium) / 1e6 / (Number(terms.sats) / 1e8) : null;
   const effective = terms ? effectivePrice(terms, firm ? 2 : 0) : null;
-  const approx = firm ? "" : "≈";
+  const approx = firm ? "" : "≈ ";
 
   return (
     <EarnDialog title={title} onClose={close}>
@@ -107,8 +107,8 @@ export function InfoDialog({
           </Detail>
           <Detail label="Target per BTC">{fmtUsd0(strike)}</Detail>
           <Detail label="Premium per BTC">
-            {isPut ? "−" : "+"}
             {approx}
+            {isPut ? "−" : "+"}
             {fmtUsd(perBtc)}
           </Detail>
           <Detail label="Effective price">

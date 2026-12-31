@@ -5,20 +5,19 @@ import { useEffect, useId, useState } from "react";
 
 import { GAS_FAUCET_URL } from "@/lib/addresses";
 import { connectError } from "@/lib/connectError";
-import { localShort, shortDay, weekDay } from "@/lib/earnDates";
-import { adversePrice, budgetToSize, effectivePrice, lotsToSize, versusHolding } from "@/lib/earnScenario";
+import { adversePrice, budgetText, effectivePrice, lotsToSize, parseBudget, tradesAt, versusHolding } from "@/lib/earnScenario";
 import { earnAmounts } from "@/lib/earnSelection";
-import { fmtBtc8, fmtLoss, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsd0, fmtUsdcExact } from "@/lib/format";
+import { fmtBtc8, fmtPremium, fmtUsd, fmtUsd0, fmtUsdcExact, fmtVersus } from "@/lib/format";
 import { txLine } from "@/lib/hooks";
 import type { AmountControl } from "@/lib/useAmount";
 import type { EarnTicket } from "@/lib/useTicket";
 import { requestWalletConnect } from "@/lib/walletLinks";
 
-import { Engraving, Icon } from "./icons";
+import { Icon } from "./icons";
 import type { InfoTopic } from "./InfoDialog";
 import { TicketDialogs, WRITE } from "./TicketDialogs";
 
-const PRESETS = { BTC: ["0.001", "0.005", "0.01", "0.03"], USDC: ["100", "250", "500", "1000"] } as const;
+const PRESETS = ["0.001", "0.005", "0.01", "0.03"];
 
 /** What the button does next, and the line above it that says why. */
 interface Step {
@@ -30,32 +29,35 @@ interface Step {
 }
 
 /**
- * One position, as a receipt: the premium, the amount, what gets locked, both
- * outcomes, an example of a bad one, and the next step. Everything past this
- * point (approval, review, signature, result) happens in dialogs over it.
+ * One position: its size, what gets locked, the premium, both outcomes, the
+ * simulated one next to holding, and the next step. Everything past this point
+ * (approval, review, signature, result) happens in dialogs over it.
  */
 export function Receipt({
   ticket,
   amount,
   spot,
+  scenario,
   marketError = null,
   onInfo,
-  onExample,
+  onSimulate,
   onOtherSide,
 }: {
   ticket: EarnTicket;
   amount: AmountControl;
-  /** The BTC price the example is set from. */
+  /** The BTC price the risk example is set from. */
   spot: number;
+  /** The BTC price the simulator stands at. Without one, an example of a bad outcome takes its place. */
+  scenario?: number;
   marketError?: string | null;
   onInfo: (topic: InfoTopic) => void;
-  /** Opens the example in the simulator, where there is one. */
-  onExample?: (price: number) => void;
+  /** Opens the simulation, where there is a simulator. */
+  onSimulate?: () => void;
   /** Offered when this side is full and the other one is not. */
   onOtherSide?: () => void;
 }) {
   const id = useId();
-  const { isPut, token, strike, expiry, wallet, tx, terms, firm, problem, minQty, maxQty, quote } = ticket;
+  const { isPut, token, strike, wallet, tx, terms, firm, problem, minQty, maxQty, quote } = ticket;
   const [approving, setApproving] = useState(false);
   /** The dialog on a sent transaction can be put away while it goes on. */
   const [hidden, setHidden] = useState(false);
@@ -64,13 +66,14 @@ export function Receipt({
   // The approval was for the question on screen when it was asked.
   useEffect(() => setApproving(false), [ticket.key]);
 
-  const approx = firm ? "" : "≈";
+  const approx = firm ? "" : "≈ ";
   const cash = terms ? `${fmtUsdcExact(terms.notional)} USDC` : "—";
   const coins = terms ? `${fmtBtc8(terms.sats)} BTC` : "—";
   const locked = isPut ? cash : coins;
   const effective = terms ? effectivePrice(terms, firm ? 2 : 0) : null;
-  const example = terms ? adversePrice(terms, spot) : null;
-  const exampleDiff = terms && example !== null ? versusHolding(terms, example) : null;
+  const end = terms ? (scenario ?? adversePrice(terms, spot)) : null;
+  const diff = terms && end !== null ? versusHolding(terms, end) : null;
+  const trades = terms && scenario !== undefined ? tradesAt(terms, scenario) : null;
 
   // ---------------------------------------------------------------- amount
   const smallest = Number.isFinite(minQty) ? earnAmounts(strike, lotsToSize(BigInt(Math.round(minQty * 1e4)))) : null;
@@ -92,11 +95,18 @@ export function Receipt({
       : `Max ${most} BTC`
     : "";
   const locks = tx.busy || !!unconfirmed;
-  const typed = Number(amount.unit === "USDC" ? (amount.budget ?? 0n) : 0n) / 1e6;
   const { room, walletCap, capHeldFor } = ticket;
-  const presets = PRESETS[amount.unit].map((text) => {
-    const size = Number(amount.unit === "USDC" ? budgetToSize(BigInt(text) * 1_000_000n, strike) : text);
-    return { text, over: size > room.qty + 1e-12 };
+  /** The same four sizes in either unit; a budget reads as what each one locks at this target. */
+  const presets = PRESETS.map((size) => {
+    const notional = earnAmounts(strike, size)?.notional ?? 0n;
+    const usdc = amount.unit === "USDC";
+    return {
+      size,
+      text: usdc ? budgetText(notional) : size,
+      label: usdc ? (Number(notional) / 1e6).toLocaleString("en-US", { maximumFractionDigits: 2 }) : size,
+      chosen: usdc ? amount.budget !== null && amount.budget === parseBudget(budgetText(notional)) : Number(amount.size) === Number(size),
+      over: Number(size) > room.qty + 1e-12,
+    };
   });
   /** Why some of them cannot be picked. The tightest limit is the one they are all over. */
   const presetNote = ((): string | null => {
@@ -208,70 +218,37 @@ export function Receipt({
   ].filter(Boolean);
 
   const left = Math.max(0, ticket.left);
-  const life = quote ? Math.max(1, quote.until - quote.arrivedAt) : 1;
-  const premiumText = terms ? `${approx}${fmtPremium(terms.premium)}` : "—";
-
-  const button = { className: "earn-primary", "aria-describedby": `${id}risk ${id}note ${id}foot` };
+  const button = { className: "earn-primary desk-go", "aria-describedby": `${id}risk ${id}note` };
+  const legs = [
+    { when: `${isPut ? "Below" : "Above"} ${fmtUsd0(strike)}`, then: `${isPut ? "Buy" : "Sell"} ${coins}`, hit: trades === true },
+    { when: `${isPut ? "At or above" : "At or below"} ${fmtUsd0(strike)}`, then: `Get ${locked} back`, hit: trades === false },
+  ];
   return (
     <>
-      <aside
-        className={`earn-sheet earn-receipt${isPut ? "" : " earn-iscall"}`}
-        aria-label="Your position"
-        data-testid="earn-ticket"
-      >
-        <div className="earn-payout">
-          <Engraving />
-          <div>
-            <button type="button" className="earn-help" onClick={() => onInfo("premium")}>
-              <span>{firm ? "Signed maker premium" : "Est. premium today"}</span> <Icon name="info" small />
-            </button>
-            <div className="earn-premium">
-              <b className={`earn-premium-value${premiumText.length > 8 ? " earn-long" : ""}`} data-testid="earn-premium">
-                {premiumText}
-              </b>
-              <span>USDC</span>
-            </div>
-            <span className="earn-mobile-summary">
-              {isPut ? "Buy" : "Sell"} at {fmtUsd0(strike)} · {shortDay(expiry)}
-            </span>
-            <p>
-              {firm
-                ? "Paid at opening · Quote refreshes automatically"
-                : "Paid at opening. Your final result depends on BTC."}
-            </p>
-            {firm && (
-              <>
-                <button type="button" className="earn-timer" title="Quote validity and refresh" onClick={() => onInfo("quote")}>
-                  {left}s
+      <aside className="desk-ticket" aria-label="Your position" data-testid="earn-ticket">
+        <div className="desk-size">
+          <div className="desk-between desk-size-head">
+            <h2>
+              <label htmlFor={`${id}amount`}>{amount.unit === "BTC" ? "Position size" : "USDC budget"}</label>
+            </h2>
+            <span>
+              {amount.unit === "USDC" && terms && <span>{coins}</span>}
+              {most && (
+                <button
+                  type="button"
+                  disabled={locks}
+                  aria-label={`Use the most available, ${mostText}`}
+                  onClick={() => amount.setMost(most)}
+                >
+                  {mostText}
                 </button>
-                <div className="earn-line-meter">
-                  <i style={{ width: `${Math.min(100, (left / life) * 100)}%` }} />
-                </div>
-              </>
-            )}
+              )}
+            </span>
           </div>
-        </div>
-
-        <div className="earn-entry">
-          <div className="earn-row earn-amounthead">
-            <label htmlFor={`${id}amount`}>{amount.unit === "BTC" ? "BTC amount" : "USDC budget"}</label>
-            {most && (
-              <button
-                type="button"
-                className="earn-help earn-max"
-                disabled={locks}
-                aria-label={`Use the most available, ${mostText}`}
-                onClick={() => amount.setMost(most)}
-              >
-                {mostText}
-              </button>
-            )}
-          </div>
-          <div className={`earn-amount-box${amountError ? " earn-invalid" : ""}`}>
+          <div className={`desk-amount${amountError ? " desk-invalid" : ""}`}>
             <input
               type="text"
               id={`${id}amount`}
-              className="earn-amount"
               inputMode="decimal"
               autoComplete="off"
               spellCheck={false}
@@ -283,108 +260,119 @@ export function Receipt({
               onChange={(e) => amount.setText(e.target.value.replace(/[^0-9., ]/g, ""))}
               onBlur={() => {
                 if (amount.unit !== "USDC" || amount.budget === null || !amount.size) return;
+                const typed = Number(amount.budget) / 1e6;
                 amount.setText(typed.toLocaleString("en-US", { minimumFractionDigits: typed >= 1000 ? 2 : 0, maximumFractionDigits: 2 }));
               }}
               onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()}
             />
-            <div className="earn-units" role="group" aria-label="Enter the amount in">
-              {(["BTC", "USDC"] as const).map((u) => (
-                <button key={u} type="button" aria-pressed={amount.unit === u} disabled={locks} onClick={() => amount.switchUnit(u)}>
-                  {u}
-                </button>
-              ))}
-            </div>
-            <span className="earn-unit-btc">BTC</span>
+            {isPut ? (
+              <div role="group" aria-label="Enter the amount in">
+                {(["BTC", "USDC"] as const).map((u) => (
+                  <button key={u} type="button" aria-pressed={amount.unit === u} disabled={locks} onClick={() => amount.switchUnit(u)}>
+                    {u}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span>BTC</span>
+            )}
           </div>
-          <div className="earn-presets">
-            {presets.map(({ text, over }) => (
+          <div className="desk-presets">
+            {presets.map((p) => (
               <button
-                key={text}
+                key={p.size}
                 type="button"
-                className="earn-preset"
-                disabled={locks || over}
-                title={over && presetNote ? presetNote : undefined}
-                aria-describedby={over ? `${id}presets` : undefined}
-                aria-pressed={amount.unit === "USDC" ? typed === Number(text) : Number(amount.size) === Number(text)}
-                onClick={() => amount.setText(text)}
+                disabled={locks || p.over}
+                title={p.over && presetNote ? presetNote : undefined}
+                aria-describedby={p.over ? `${id}presets` : undefined}
+                aria-pressed={p.chosen}
+                onClick={() => amount.setText(p.text)}
               >
-                {amount.unit === "USDC" ? "$" : ""}
-                {text}
+                {p.label}
               </button>
             ))}
           </div>
           {presetNote && (
-            <p id={`${id}presets`} className="earn-preset-note">
+            <p id={`${id}presets`} className="desk-note">
               {presetNote}
             </p>
           )}
           {amountError && (
-            <div id={`${id}error`} className="earn-error" role="alert">
+            <p id={`${id}error`} className="desk-error" role="alert">
               {amountError}
-            </div>
+            </p>
           )}
         </div>
 
-        <div className="earn-terms">
-          <div className="earn-row">
-            <span>You lock</span>
-            <strong data-testid="earn-collateral">{locked}</strong>
-          </div>
-          {amount.unit === "USDC" && amount.unused !== null && (
-            <div className="earn-row earn-budget-hint" id={`${id}budget`}>
-              <span>{coins}</span>
-              <strong>{fmtUsdcExact(amount.unused)} USDC unused</strong>
-            </div>
-          )}
-          <div className="earn-row">
-            <button type="button" className="earn-help" onClick={() => onInfo("effective")}>
-              <span>Effective {isPut ? "buy" : "sale"} price</span>
-              <Icon name="info" small />
-            </button>
-            <strong>{effective === null ? "—" : firm ? fmtUsd(effective) : `≈${fmtUsd0(effective)}`}</strong>
-          </div>
-        </div>
-
-        <div className="earn-expiry" data-testid="earn-outcomes">
-          <div className="earn-row">
-            <h3>{weekDay(expiry)}</h3>
-            <button type="button" className="earn-help earn-expiry-time" onClick={() => onInfo("expiry")}>
-              {fmtTimeUtc(expiry)} / {localShort(expiry)}
-            </button>
-          </div>
-          <div className="earn-fork">
+        <div className="desk-act">
+          <dl className="desk-terms">
             <div>
-              <span>
-                BTC {isPut ? "below" : "above"} {fmtUsd0(strike)}
-              </span>
-              <b>{terms ? (isPut ? `You buy ${coins} for ${cash}` : `You sell ${coins} for ${cash}`) : "—"}</b>
+              <dt>You lock</dt>
+              <dd data-testid="earn-collateral">{locked}</dd>
+            </div>
+            {amount.unit === "USDC" && amount.unused !== null && amount.unused > 0n && (
+              <div id={`${id}budget`}>
+                <dt>Unused budget</dt>
+                <dd>{fmtUsdcExact(amount.unused)} USDC</dd>
+              </div>
+            )}
+            <div>
+              <dt>
+                <button type="button" onClick={() => onInfo("premium")}>
+                  {firm ? "Signed maker premium" : "Est. upfront premium"} <Icon name="info" small />
+                </button>
+              </dt>
+              <dd data-testid="earn-premium" className={terms ? "desk-up" : undefined}>{terms ? `${approx}${fmtPremium(terms.premium)} USDC` : "—"}</dd>
             </div>
             <div>
-              <span>
-                BTC {isPut ? "at or above" : "at or below"} {fmtUsd0(strike)}
-              </span>
-              <b>{terms ? `You get ${locked} back` : "—"}</b>
+              <dt>
+                <button type="button" onClick={() => onInfo("effective")}>
+                  Effective {isPut ? "buy" : "sell"} price <Icon name="info" small />
+                </button>
+              </dt>
+              <dd>{effective === null ? "—" : `${approx}${firm ? fmtUsd(effective) : fmtUsd0(effective)}`}</dd>
             </div>
-          </div>
-        </div>
+            {firm && (
+              <div className="desk-life">
+                <dt>
+                  <button type="button" onClick={() => onInfo("quote")}>
+                    Quote refreshes by itself <Icon name="info" small />
+                  </button>
+                </dt>
+                <dd>{left}s left</dd>
+              </div>
+            )}
+          </dl>
 
-        <div className="earn-submit">
-          {example !== null && exampleDiff !== null && (
-            <Example
-              id={`${id}risk`}
-              price={example}
-              loss={`${firm ? "" : "≈ "}−${fmtLoss(-exampleDiff)} USDC`}
-              token={token}
-              onOpen={onExample && (() => onExample(example))}
-            />
+          <dl className="desk-legs" data-testid="earn-outcomes">
+            {legs.map((l) => (
+              <div key={l.when} className={l.hit ? "desk-hit" : undefined}>
+                <dt>
+                  {l.when}
+                  {l.hit && scenario !== undefined && <small>Simulated at {fmtUsd0(scenario)}</small>}
+                </dt>
+                <dd>{terms ? l.then : "—"}</dd>
+              </div>
+            ))}
+          </dl>
+
+          {end !== null && diff !== null && (
+            <div id={`${id}risk`} className="desk-versus">
+              <span>If BTC ends at {fmtUsd0(end)}</span>
+              <b className={diff < 0n ? "desk-down" : diff > 0n ? "desk-up" : undefined}>
+                {approx}
+                {fmtVersus(diff)} USDC
+              </b>
+              <small>vs holding {token} · incl. premium</small>
+            </div>
           )}
           <div id={`${id}note`} role="status">
             {notes.map((n, i) => (
-              <div key={i} className="earn-notice">
+              <p key={i} className="desk-error">
                 {n}
-              </div>
+              </p>
             ))}
-            {claimed && <div className="earn-notice earn-pos">{claimed}</div>}
+            {claimed && <p className="desk-done">{claimed}</p>}
           </div>
           {step.href?.startsWith("http") ? (
             <a {...button} href={step.href} target="_blank" rel="noreferrer">
@@ -393,15 +381,14 @@ export function Receipt({
           ) : step.href ? (
             <Link {...button} href={step.href}>
               {step.label}
+              <Icon name="arrow" />
             </Link>
           ) : (
             <button {...button} type="button" disabled={!step.onClick} onClick={step.onClick}>
               {step.label}
+              {step.onClick && <Icon name="arrow" />}
             </button>
           )}
-          <span className="earn-footnote" id={`${id}foot`}>
-            GIWA Sepolia · Test tokens only
-          </span>
         </div>
       </aside>
 
@@ -410,53 +397,13 @@ export function Receipt({
         unused={amount.unit === "USDC" ? amount.unused : null}
         budget={amount.unit === "USDC"}
         spot={spot}
+        scenario={scenario}
+        onSimulate={onSimulate}
         approving={approving}
         onApproving={setApproving}
         hidden={hidden}
         onHidden={setHidden}
       />
     </>
-  );
-}
-
-function Example({
-  id,
-  price,
-  loss,
-  token,
-  onOpen,
-}: {
-  id: string;
-  price: number;
-  loss: string;
-  token: string;
-  onOpen?: () => void;
-}) {
-  const body = (
-    <div>
-      <b>If BTC ends at {fmtUsd0(price)}</b>
-      <div className="earn-risk-value">
-        <strong>{loss}</strong> vs holding {token}
-      </div>
-    </div>
-  );
-  if (!onOpen) {
-    return (
-      <div id={id} className="earn-risk">
-        {body}
-      </div>
-    );
-  }
-  return (
-    <button
-      id={id}
-      type="button"
-      className="earn-risk"
-      title="An example, not the worst case. Open it in the chart."
-      onClick={onOpen}
-    >
-      {body}
-      <Icon name="arrow" />
-    </button>
   );
 }

@@ -2,165 +2,44 @@
    inside .earn-shell, so the other pages keep the site's theme.
    Sizes follow the shell's own width (container queries), not the window's. */
 
-.earn-shell { --bg: #f5f7fa; --surface: #fff; --surface2: #f8f9fc; --text: #101933; --body: #3c4862; --sub: #5c6881; --line: #dce2eb; --line2: #e8ecf2; --accent: #2248d4; --action: #2147d4; --ahover: #1436b7; --low: #edf2ff; --faint: #f3f6ff; --wave: #6c91eb; --quiet: #c8d1e1; --neg: #a3422e; --pos: #107357; --tick: #8390a9; --stroke: #96aaf5; --shadow: 0 2px 5px #10193404; font-family: var(--font-manrope),system-ui,sans-serif; color: var(--text); font-size: 16px; font-weight: 500; font-synthesis: none; line-height: 1.4; letter-spacing: -.012em; font-variant-numeric: tabular-nums lining-nums; -webkit-font-smoothing: antialiased; container: earn / inline-size; background: var(--bg); min-height: 100vh; --radius: 15px; }
-[data-theme="night"] .earn-shell { --bg: #0c111d; --surface: #141d2c; --surface2: #182233; --text: #f1f5ff; --body: #c6d2e6; --sub: #a1afc7; --line: #2e3b51; --line2: #243246; --accent: #94b2ff; --action: #315bda; --ahover: #426eed; --low: #1b3158; --faint: #1a2942; --wave: #4b72c4; --quiet: #41516b; --neg: #ffa98e; --pos: #73dcbc; --tick: #97a5bc; --stroke: #6582cf; --shadow: none; color-scheme: dark; }
+.earn-shell, .earn-modal { --bg: #fcfcfa; --surface: #fff; --surface2: #f3f5f8; --text: #151b2b; --body: #3c4658; --sub: #576172; --line: #d5dbe0; --line2: #e5e9ed; --accent: #193ecc; --action: #193dcc; --ahover: #1532ae; --low: #e9efff; --faint: #f1f4ff; --wave: #6c91eb; --quiet: #c8d1e1; --neg: #b7331f; --pos: #087058; --tick: #8390a9; --stroke: #96aaf5; --shadow: 0 2px 5px #10193404; --radius: 15px; }
+
+.earn-shell { font-family: var(--font-desk-text),system-ui,sans-serif; color: var(--text); font-size: 15px; font-weight: 400; font-synthesis: none; line-height: 1.4; letter-spacing: 0; font-variant-numeric: tabular-nums lining-nums; -webkit-font-smoothing: antialiased; container: earn / inline-size; background: var(--bg); min-height: 100vh; }
+[data-theme="night"] .earn-shell, [data-theme="night"] .earn-modal { --bg: #0a1022; --surface: #121b32; --surface2: #19243d; --text: #f9fbff; --body: #cfd9ee; --sub: #afbdd9; --line: #2d3953; --line2: #243049; --accent: #97b7ff; --action: #3658d9; --ahover: #2947c2; --low: #182d62; --faint: #152040; --wave: #4b72c4; --quiet: #41516b; --neg: #ff9b8c; --pos: #6ddabb; --tick: #97a5bc; --stroke: #6582cf; --shadow: none; color-scheme: dark; }
 :where(.earn-ui) * { box-sizing: border-box; }
 /* Tailwind sizes these by their border; the drawn dots and lines are measured without it. */
 :where(.earn-ui) *::before,
 :where(.earn-ui) *::after { box-sizing: content-box; }
-:where(.earn-ui) h1 { margin: 0; letter-spacing: -.045em; font-size: clamp(2rem,3.05vw,2.6rem); line-height: 1.12; font-weight: 730; }
-:where(.earn-ui) h2 { margin: 0; font-size: 1.16rem; letter-spacing: -.032em; line-height: 1.3; font-weight: 730; }
-:where(.earn-ui) h3 { margin: 0; font-size: 1rem; font-weight: 650; letter-spacing: -.018em; }
+:where(.earn-ui) h1 { font-family: var(--font-desk-display),system-ui,sans-serif; margin: 0; letter-spacing: -.045em; font-size: clamp(2rem,3.05vw,2.6rem); line-height: 1.12; font-weight: 730; }
+:where(.earn-ui) h2 { font-family: var(--font-desk-display),system-ui,sans-serif; margin: 0; font-size: 1.16rem; letter-spacing: -.032em; line-height: 1.3; font-weight: 730; }
+:where(.earn-ui) h3 { font-family: var(--font-desk-display),system-ui,sans-serif; margin: 0; font-size: 1rem; font-weight: 650; letter-spacing: -.018em; }
 :where(.earn-ui) p { margin: 0; }
 :where(.earn-ui) button { font: inherit; letter-spacing: inherit; font-variant-numeric: inherit; color: inherit; background: none; border: 0; min-width: 0; padding: 0; cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; transition: background-color .16s,color .16s,border-color .16s,box-shadow .16s; }
 :where(.earn-ui) input { font: inherit; letter-spacing: inherit; font-variant-numeric: inherit; color: inherit; background: none; border: 0; min-width: 0; padding: 0; width: 100%; border-radius: 0; outline: 0; }
 :where(.earn-ui) button:disabled { cursor: not-allowed; opacity: .52; }
 :where(.earn-ui) button:focus-visible,
-:where(.earn-ui) summary:focus-visible,
-.earn-amount-box:focus-within,
-.earn-end-field:focus-within { outline: 3px solid var(--stroke); outline-offset: 3px; }
+:where(.earn-ui) summary:focus-visible { outline: 3px solid var(--stroke); outline-offset: 3px; }
 /* The box around it shows the focus. */
-.earn-amount:focus-visible,
-.earn-at-price:focus-visible { outline: 0; }
 :where(.earn-ui) button:active:not(:disabled) { transform: translateY(1px); }
 :where(.earn-ui) b,
 :where(.earn-ui) strong { font-weight: 650; }
 :where(.earn-ui) small { font-size: .875rem; color: var(--sub); display: block; }
-.earn-help { font-size: .875rem; color: var(--sub); display: flex; align-items: center; gap: 6px; text-align: left; font-weight: 500; }
-.earn-sub { font-size: .875rem; color: var(--sub); }
 .earn-i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.75; flex-shrink: 0; display: block; }
-.earn-i-s,
-.earn-tools-link .earn-i { width: 16px; height: 16px; }
+.earn-i-s { width: 16px; height: 16px; }
 .earn-shell [hidden] { display: none !important; }
-.earn-wrap { width: min(1220px,92%); margin-inline: auto; }
-.earn-head { border-bottom: 1px solid var(--line); background: var(--surface); }
-.earn-bar { display: flex; align-items: center; height: 62px; gap: clamp(20px,3.3cqw,44px); }
-.earn-brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-family: var(--font-geo),system-ui; letter-spacing: -.04em; font-size: 1.48rem; }
-.earn-nav { display: flex; align-items: center; align-self: stretch; font-weight: 560; color: var(--sub); font-size: .9rem; gap: clamp(20px,2cqw,31px); }
-.earn-tools { display: flex; align-items: center; margin-left: auto; gap: 6px; }
-.earn-account { display: flex; align-items: center; border: 1px solid var(--line); background: var(--surface); border-radius: 10px; font-size: .9rem; padding: 0 14px; gap: 9px; height: 40px; font-weight: 600; margin-left: 12px; }
-.earn-spot { display: flex; align-items: center; text-align: left; gap: 12px; }
 .earn-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .earn-icon { display: flex; align-items: center; justify-content: center; width: 38px; height: 38px; color: var(--sub); border-radius: 10px; flex-shrink: 0; }
 .earn-primary { display: flex; align-items: center; background: var(--action); color: white; justify-content: center; padding: 14px 16px; width: 100%; min-height: 50px; font-weight: 640; line-height: 1.2; border-radius: 10px; letter-spacing: -.015em; box-shadow: 0 1px 2px #0c23931a; }
-.earn-side { display: flex; align-items: center; padding: 17px 21px; gap: 17px; text-align: left; border: 1px solid var(--line); background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow); }
-.earn-timebar { display: flex; align-items: center; color: var(--sub); gap: 7px; font-size: .83rem; padding: 13px 22px 15px; border-top: 1px solid var(--line2); flex-wrap: wrap; padding-block: 9px; }
-.earn-units { display: flex; align-items: center; flex: none; border-radius: 7px; background: var(--surface2); padding: 3px; border: 1px solid var(--line2); }
-.earn-amount-box { display: flex; align-items: center; border: 1px solid var(--quiet); border-radius: 10px; gap: 6px; padding: 6px 7px 6px 14px; height: 56px; }
 .earn-premium { display: flex; line-height: 1.12; align-items: baseline; gap: 9px; color: var(--accent); flex-wrap: wrap; row-gap: 0; margin: 6px 0; }
-.earn-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: .8rem; color: var(--sub); padding: 22px 0 28px; }
-.earn-mark { width: 34px; height: 24px; stroke: none; color: var(--accent); }
-.earn-nav .earn-current { color: var(--accent); height: 100%; display: flex; align-items: center; position: relative; font-weight: 660; }
-.earn-nav .earn-current:after { content: ""; background: currentColor; height: 2px; position: absolute; inset: auto -3px -1px; }
-.earn-nav a { white-space: nowrap; }
-.earn-account .earn-i:first-child { width: 18px; color: var(--accent); }
-.earn-account .earn-i:last-child,
-.earn-help .earn-i,
 .earn-detail span { color: var(--sub); }
-.earn-intro { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin: 24px 0 22px; }
-.earn-intro p { color: var(--sub); font-size: 1rem; margin-top: 7px; }
 .earn-coin { width: 34px; height: 34px; }
-.earn-spot small { font-size: .8rem; letter-spacing: .035em; font-weight: 580; }
-.earn-spot b { font-size: 1.28rem; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
-.earn-spot .earn-i-s { color: var(--sub); align-self: flex-start; margin-top: 1px; }
-.earn-layout { display: grid; grid-template-columns: minmax(0,1fr) minmax(355px,32.2%); gap: 24px; align-items: start; }
-.earn-market { display: grid; gap: 16px; min-width: 0; }
-.earn-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-.earn-side b { font-size: 1.08rem; letter-spacing: -.03em; font-weight: 730; }
-.earn-side small { margin-top: 3px; }
-.earn-side[aria-pressed=true] { background: var(--faint); border-color: var(--accent); box-shadow: inset 0 0 0 .5px var(--accent); }
-.earn-side[aria-pressed=true] b,
-.earn-side[aria-pressed=true] .earn-plotmark,
-:where(.earn-table) th.earn-hi,
-:where(.earn-table) th.earn-hi small { color: var(--accent); }
-.earn-plotmark { width: 50px; height: 38px; color: var(--sub); }
-.earn-check { margin-left: auto; border: 1.5px solid var(--quiet); width: 20px; height: 20px; display: grid; place-items: center; flex: none; border-radius: 50%; color: transparent; }
-.earn-check .earn-i { width: 15px; height: 15px; }
-.earn-side[aria-pressed=true] .earn-check { color: #fff; background: var(--action); border-color: var(--action); }
 .earn-sheet { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); min-width: 0; }
-.earn-heading { padding: 18px 22px 15px; }
 .earn-link { color: var(--accent); font-weight: 590; font-size: .875rem; }
-.earn-mobile-board,
-.earn-mobile-caption,
-.earn-iscall .earn-units,
-.earn-mobile-summary,
-.earn-menu-button,
-.earn-account:not(.earn-linked) .earn-i-s { display: none; }
-.earn-board { padding: 0 15px; }
-.earn-table { border-collapse: separate; border-spacing: 0; width: 100%; table-layout: fixed; }
-:where(.earn-table) th,
-:where(.earn-table) td { font-size: .94rem; text-align: center; padding: 0; font-weight: 580; }
-:where(.earn-table) thead th { padding: 10px 0 11px; background: var(--surface2); border-block: 1px solid var(--line2); font-weight: 650; letter-spacing: -.022em; }
-:where(.earn-table) thead th:first-child { border-radius: 8px 0 0 8px; width: 16.2%; padding-left: 9px; text-align: left; font-size: .875rem; color: var(--body); font-weight: 590; }
-:where(.earn-table) thead th:last-child { border-radius: 0 8px 8px 0; }
-:where(.earn-table) th small { color: var(--sub); font-size: .78rem; margin-top: 3px; font-weight: 480; letter-spacing: 0; }
-:where(.earn-table) tbody th { text-align: left; padding: 8px 0 8px 9px; font-size: .93rem; line-height: 1.2; letter-spacing: -.022em; }
-:where(.earn-table) tbody tr+tr>* { border-top: 1px solid var(--line2); }
-:where(.earn-table) tbody tr:nth-child(n) td { height: 50px; padding: 4px 3px; }
-.earn-rate { display: flex; align-items: center; justify-content: center; width: 100%; height: 100%; min-height: 39px; border-radius: 8px; color: var(--body); font-weight: 565; letter-spacing: -.02em; position: relative; font-variant-numeric: tabular-nums; font-size: .945rem; }
-.earn-rate[aria-pressed=true] { background: var(--action); color: white; font-weight: 680; box-shadow: 0 2px 5px #213aad22; }
-:where(.earn-table) thead th.earn-hi { background: var(--low); border-bottom-color: var(--stroke); }
-:where(.earn-table) tbody th.earn-hi { box-shadow: inset 2px 0 0 var(--accent); }
-:where(.earn-table) td.earn-hi:not(.earn-sel) { background: color-mix(in srgb,var(--faint) 68%,transparent); }
-.earn-timebar button { font-size: inherit; margin-left: auto; }
-.earn-receipt { overflow: hidden; display: flex; flex-direction: column; box-shadow: 0 5px 14px #17294805; }
-.earn-payout { background: linear-gradient(115deg,var(--faint),var(--low)); position: relative; overflow: hidden; isolation: isolate; border-bottom: 1px solid var(--line); padding: 19px 23px; }
-.earn-wave { width: 64%; height: 109%; position: absolute; top: 0; stroke: var(--wave); stroke-width: .78; z-index: -1; mask-image: linear-gradient(90deg,transparent 6%,#0003 33%,#000 84%); right: -7%; opacity: .5; }
-.earn-payout .earn-help { color: var(--body); font-weight: 580; font-size: .91rem; min-height: 22px; }
 .earn-premium b { font-weight: 690; letter-spacing: -.045em; font-variant-numeric: tabular-nums; font-size: 2.72rem; }
 .earn-premium span { font-weight: 580; letter-spacing: -.032em; font-size: 1.15rem; }
-.earn-payout p { color: var(--body); font-size: .815rem; }
-.earn-entry { padding: 21px 24px 0; padding-top: 17px; }
-.earn-amounthead { margin-bottom: 9px; font-size: .92rem; font-weight: 610; }
-.earn-max { font-size: .81rem; }
-.earn-amount { font-size: 1.24rem; letter-spacing: -.03em; font-weight: 590; flex: 1; }
-.earn-units button { font-size: .82rem; font-weight: 630; color: var(--sub); padding: 7px 10px; line-height: 1.2; border-radius: 5px; }
-.earn-units button[aria-pressed=true] { background: var(--surface); box-shadow: 0 1px 4px #00153d1c; color: var(--accent); outline: 1px solid var(--line); }
-.earn-unit-btc { display: none; font-size: .9rem; font-weight: 600; padding-right: 8px; }
-.earn-iscall .earn-unit-btc { display: block; }
-.earn-presets { display: flex; align-items: center; gap: 7px; margin-top: 9px; color: var(--sub); font-size: .8rem; min-height: 32px; }
-.earn-preset { border: 1px solid var(--line); border-radius: 7px; padding: 5px 5px; line-height: 1.25; min-height: 30px; flex: 1; white-space: nowrap; font-weight: 560; }
-.earn-preset[aria-pressed=true] { border-color: var(--stroke); background: var(--faint); color: var(--accent); }
-.earn-preset-note { color: var(--sub); font-size: .8rem; line-height: 1.45; margin-top: 7px; }
 .earn-error { color: var(--neg); font-size: .835rem; margin-top: 8px; }
-.earn-amount-box.earn-invalid { border-color: var(--neg); }
-.earn-terms { margin: 0 24px; padding: 20px 0 18px; display: grid; font-size: .92rem; color: var(--sub); padding-block: 15px; gap: 10px; }
-.earn-expiry { margin: 0 24px; border-top: 1px solid var(--line); padding: 18px 0 0; padding-top: 14px; }
-.earn-terms .earn-help { font-size: inherit; font-weight: 450; }
-.earn-terms strong { color: var(--text); font-weight: 624; letter-spacing: -.018em; text-align: right; }
-.earn-fork { position: relative; display: grid; margin-top: 12px; gap: 10px; }
-.earn-fork>div { position: relative; padding-left: 22px; line-height: 1.38; }
-.earn-fork>div:before { content: ""; width: 7px; height: 7px; border-radius: 50%; top: 5px; left: 0; position: absolute; border: 1.5px solid var(--accent); background: var(--surface); z-index: 1; }
-.earn-fork>div:first-child:before { background: var(--accent); }
-.earn-fork:before { content: ""; position: absolute; left: 4.5px; top: 10px; bottom: calc(50% - 16px); border-left: 1px dashed var(--stroke); }
-.earn-fork span { display: block; color: var(--sub); font-size: .88rem; }
-.earn-fork b { display: block; font-weight: 600; margin-top: 2px; letter-spacing: -.02em; font-variant-numeric: tabular-nums; font-size: .92rem; }
-.earn-submit { padding: 23px 24px 18px; padding-top: 15px; padding-bottom: 15px; }
-.earn-submit span { display: block; text-align: center; color: var(--sub); margin-top: 10px; font-size: .8rem; }
-.earn-simulator { padding: 18px 22px 16px; min-width: 0; padding-block: 13px; }
-.earn-simulator>.earn-row { justify-content: flex-start; gap: 7px; }
-.earn-simulator .earn-icon { width: 33px; height: 33px; min-height: 26px; }
-.earn-simulator .earn-icon .earn-i { width: 18px; }
-.earn-end-field { border-bottom: 1px dashed var(--stroke); display: flex; align-items: baseline; letter-spacing: -.035em; color: var(--accent); font-weight: 675; font-size: 1.16rem; max-width: 7.1ch; }
-.earn-end-field label { cursor: text; }
-.earn-at-price { min-width: 0; text-align: left; line-height: 1.35; }
-.earn-sim-content { display: grid; grid-template-columns: minmax(0,1.5fr) 1fr; gap: 24px; align-items: center; margin-top: 8px; }
-.earn-figure { position: relative; min-width: 0; }
-.earn-graph .earn-i { width: 100%; display: block; overflow: visible; stroke: none; height: 86px; }
-.earn-drag { position: absolute; opacity: 0; left: 0; top: 0; width: 100%; cursor: ew-resize; margin: 0; touch-action: pan-y; height: 86px; }
-.earn-drag:focus-visible { opacity: .14; outline: 2px solid var(--accent); }
-.earn-axis { position: relative; display: flex; justify-content: space-between; align-items: center; color: var(--sub); font-size: .78rem; margin-top: 4px; min-height: 26px; }
-.earn-axis span[data-hidden=true] { visibility: hidden; }
-.earn-axis .earn-link { font-size: .8rem; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--stroke); min-height: 26px; position: absolute; top: 0; white-space: nowrap; }
-.earn-sim-answer { border-left: 1px solid var(--line); padding-left: 22px; min-width: 0; }
-.earn-sim-answer small { font-size: .82rem; }
-.earn-sim-answer b { display: block; letter-spacing: -.04em; font-weight: 665; line-height: 1.3; margin: 4px 0; font-variant-numeric: tabular-nums; font-size: 1.22rem; }
-.earn-sim-answer p { color: var(--body); font-size: .85rem; line-height: 1.45; }
 .earn-neg { color: var(--neg); }
 .earn-pos { color: var(--pos); }
-.earn-foot button.earn-help { font-size: inherit; }
-.earn-foot .earn-i { width: 17px; }
-.earn-modal { padding: 0; border: 1px solid var(--line); border-radius: 20px; color: var(--text); background: var(--surface); width: min(462px,94vw); max-height: 92dvh; box-shadow: 0 25px 80px #010d2738; overscroll-behavior: contain; }
 .earn-modal::backdrop { background: #0b173c63; backdrop-filter: blur(4px); }
 body:has(.earn-modal[open]) { overflow: hidden; }
 .earn-dialog { padding: 24px; }
@@ -182,57 +61,11 @@ body:has(.earn-modal[open]) { overflow: hidden; }
 :where(.earn-ui) details { padding: 13px 0; border-top: 1px solid var(--line); }
 :where(.earn-ui) summary { cursor: pointer; font-weight: 610; }
 .earn-dialog details p { margin-bottom: 4px; font-size: .9rem; }
-.earn-brand b { font-weight: 670; }
-.earn-target b { font-weight: 730; }
-.earn-budget-hint strong,
-.earn-budget-hint span { color: var(--sub); font-size: .85rem; font-weight: 510; }
 .earn-dialog .earn-icon:focus-visible { outline-width: 1px; outline-offset: 0; }
 .earn-dialog .earn-icon:focus:not(:focus-visible) { outline: 0; }
-.earn-graph>.earn-sub { display: block; line-height: 1.6; padding: 12px 0; }
-.earn-graph { min-height: 86px; }
-.earn-terms .earn-row,
-.earn-target { font-variant-numeric: tabular-nums; }
-.earn-qmark { margin-left: -.65em; font-size: 1.125rem; line-height: 1.1; }
-.earn-simulator .earn-end-field { max-width: 6.7ch; }
-.earn-simulator .earn-at-price { font-weight: 720; }
-.earn-premium-value { overflow-wrap: anywhere; }
-.earn-premium-value.earn-long { font-size: 2.4rem; }
-.earn-tools-link { display: flex; align-items: center; gap: 7px; margin-right: 9px; padding: 0 11px; height: 36px; background: var(--surface2); border: 1px solid var(--line); border-radius: 9px; font-size: .808rem; font-weight: 630; color: var(--body); }
-.earn-tools-link:hover,
-.earn-tools-link.earn-emphasis { background: var(--low); color: var(--accent); border-color: var(--stroke); }
-.earn-account:not(.earn-linked) { background: var(--action); color: white; border-color: transparent; }
-.earn-account:not(.earn-linked):hover { background: var(--ahover); }
-.earn-account:not(.earn-linked) .earn-i:first-child { color: inherit; }
-.earn-intro h1 { font-size: 2.4rem; font-weight: 725; }
-.earn-payout>div { position: relative; }
-.earn-timer { position: absolute; top: -3px; right: 0; color: var(--accent); font-size: .85rem; font-weight: 700; border-radius: 6px; padding: 5px 8px; background: var(--surface); min-width: 47px; }
-.earn-line-meter { position: absolute; bottom: -19px; left: -24px; right: -24px; height: 3px; }
-.earn-line-meter i { display: block; height: 100%; background: var(--accent); transition: width 1s linear; }
-.earn-expiry-time { font-size: .77rem; text-align: right; min-height: 24px; }
-.earn-expiry>.earn-row { align-items: baseline; gap: 8px; }
-.earn-expiry h3 { white-space: nowrap; font-size: .95rem; }
-.earn-clock-mode { min-height: 25px; }
-.earn-rate.earn-wide { font-size: .835rem; }
-.earn-presets button { height: 32px; }
-.earn-risk { display: flex; width: 100%; justify-content: space-between; gap: 9px; align-items: center; font-size: .84rem; text-align: left; padding: 11px 14px; margin: 0 0 12px; border-radius: 10px; color: var(--body); background: var(--surface2); border: 1px solid var(--line2); line-height: 1.43; }
-.earn-risk:hover { border-color: var(--stroke); background: var(--faint); }
-.earn-risk b { font-size: .845rem; color: var(--text); font-weight: 665; }
-.earn-risk .earn-i { color: var(--accent); width: 18px; }
-.earn-risk-value { margin-top: 2px; }
-.earn-risk-value strong { color: var(--neg); font-weight: 710; }
-.earn-notice { font-size: .84rem; line-height: 1.45; color: var(--neg); margin-bottom: 10px; }
-.earn-price-error { font-size: .84rem; line-height: 1.45; color: var(--neg); margin-bottom: 10px; margin-top: 8px; }
-.earn-end-field:has([aria-invalid=true]) { border-bottom-color: var(--neg); }
-.earn-submit .earn-primary { min-height: 48px; }
-.earn-submit .earn-footnote { font-size: .77rem; margin-top: 8px; }
 .earn-dialog button.earn-secondary { min-height: 44px; padding: 8px 0; margin-top: 3px; }
 .earn-dialog .earn-highlight .earn-detail span { margin-bottom: 0; }
 .earn-highlight .earn-detail { border-color: var(--line); }
-.earn-dialog .earn-ext { text-decoration: none; }
-.earn-dialog .earn-quote-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-radius: 12px; background: var(--faint); color: var(--accent); margin: 4px 0 8px; padding: 14px 16px; }
-.earn-quote-head b { display: block; font-size: 1.62rem; letter-spacing: -.04em; margin-top: 3px; }
-.earn-quote-head small { font-size: .83rem; color: var(--accent); font-weight: 600; }
-.earn-validity { white-space: nowrap; font-size: .88rem; font-weight: 650; }
 .earn-dialog .earn-changed { margin: 10px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: 11px; background: var(--surface2); font-size: .93rem; line-height: 1.55; }
 .earn-dialog .earn-changed div { font-weight: 700; letter-spacing: -.02em; color: var(--neg); font-size: 1.13rem; }
 .earn-dialog .earn-changed p { font-size: .85rem; margin: 2px 0 0; }
@@ -242,46 +75,9 @@ body:has(.earn-modal[open]) { overflow: hidden; }
 .earn-wait-line i { display: block; height: 100%; background: var(--accent); animation: earn-wait 1.4s ease-in-out infinite; }
 
 @media (hover:hover) {
-  :where(.earn-ui) button.earn-help:hover,
-  .earn-nav a:hover,
-  .earn-spot:hover { color: var(--accent); }
-  .earn-icon:hover,
-  .earn-account:hover,
-  .earn-preset:hover { background: var(--surface2); color: var(--accent); border-color: var(--stroke); }
-  .earn-side[aria-pressed=false]:hover,
-  .earn-target[aria-pressed=false]:hover { border-color: var(--stroke); }
-  .earn-rate[aria-pressed=false]:hover { background: var(--low); color: var(--accent); outline: 1px solid var(--stroke); }
+  .earn-icon:hover { background: var(--surface2); color: var(--accent); border-color: var(--stroke); }
   .earn-link:hover { text-decoration: underline; text-underline-offset: 3px; }
   .earn-primary:hover:not(:disabled) { background: var(--ahover); }
-}
-
-@media (min-width:780px) and (max-height:810px) {
-  .earn-side { padding-block: 12px; }
-  .earn-market { gap: 14px; }
-  .earn-heading { padding-block: 14px; }
-  :where(.earn-table) tbody tr:nth-child(n) td { height: 47px; padding: 3px; }
-  :where(.earn-table) tbody th { padding-block: 5px; }
-  .earn-submit { padding: 16px 24px 14px; }
-  .earn-submit span { margin-top: 7px; }
-}
-
-@container earn (min-width:981px) and (max-width:1180px) {
-  .earn-wrap { width: 95%; }
-  .earn-layout { gap: 16px; grid-template-columns: minmax(0,1fr) minmax(320px,32.5%); }
-  .earn-side { gap: 11px; padding-inline: 14px; }
-  .earn-side b { font-size: 1rem; }
-  .earn-side .earn-plotmark { width: 40px; }
-  .earn-board { padding: 0 8px; }
-  :where(.earn-table) thead th,
-  :where(.earn-table) tbody th { font-size: .86rem; }
-  .earn-heading,
-  .earn-timebar { padding-inline: 15px; }
-  .earn-entry,
-  .earn-submit { padding-inline: 18px; }
-  .earn-terms,
-  .earn-expiry { margin-inline: 18px; }
-  .earn-sim-content { gap: 16px; grid-template-columns: minmax(0,1.28fr) 1fr; }
-  .earn-sim-answer { padding-left: 16px; }
 }
 
 @media (max-width:719px) {
@@ -294,289 +90,39 @@ body:has(.earn-modal[open]) { overflow: hidden; }
   :where(.earn-ui) *:after { animation: none !important; transition: none !important; }
 }
 
-@container earn (min-width:981px) {
-  .earn-receipt { min-height: 100%; }
-  .earn-submit { margin-top: auto; }
-}
-
-@container earn (max-width:329px) {
-  .earn-simulator .earn-end-field { max-width: 6.7ch; }
-}
-
 @media (max-height:810px) and (min-width:780px) {
-  .earn-bar { height: 56px; }
-  .earn-intro { margin: 13px 0 15px; }
-  .earn-intro h1 { font-size: 2.05rem; }
-  .earn-intro p { margin-top: 4px; font-size: .935rem; }
-  .earn-market { gap: 12px; }
-  .earn-heading { padding-block: 12px; }
-  .earn-side { padding-block: 10px; }
-  .earn-timebar { padding-block: 7px; }
-  .earn-board thead th,
   .earn-dialog .earn-detail { padding-block: 8px; }
-  .earn-board tbody tr:nth-child(n) td { height: 43px; padding-block: 2px; }
-  .earn-rate { min-height: 37px; }
-  .earn-simulator { padding-block: 9px; }
-  .earn-sim-content { margin-top: 3px; }
-  .earn-sim-answer p { font-size: .8rem; }
-  .earn-graph .earn-i,
-  .earn-graph,
-  .earn-drag { height: 76px; min-height: 76px; }
-  .earn-simulator>.earn-row { min-height: 28px; }
-  .earn-simulator .earn-icon { height: 28px; }
-  .earn-payout { padding-block: 13px; }
   .earn-premium b { font-size: 2.33rem; }
   .earn-premium { margin: 3px 0; }
-  .earn-line-meter { bottom: -13px; }
-  .earn-entry { padding-top: 11px; }
-  .earn-amounthead { margin-bottom: 6px; }
-  .earn-amount-box { height: 48px; }
-  .earn-presets { margin-top: 7px; min-height: 30px; }
-  .earn-presets button { height: 29px; }
-  .earn-terms { padding-block: 10px; gap: 7px; }
-  .earn-expiry { padding-top: 9px; }
-  .earn-fork { margin-top: 7px; gap: 6px; }
-  .earn-fork span { font-size: .82rem; }
-  .earn-fork b { font-size: .885rem; }
-  .earn-submit { padding-top: 10px; padding-bottom: 11px; }
-  .earn-submit .earn-primary { min-height: 44px; padding-block: 12px; }
-  .earn-risk { padding: 7px 12px; margin-bottom: 9px; }
-  .earn-risk-value { margin-top: 0; }
-  .earn-submit .earn-footnote { margin-top: 6px; font-size: .746rem; }
 }
 
 @container earn (max-width:1180px) {
-  .earn-bar { gap: 24px; }
-  .earn-tools-link { margin: 0; }
-  .earn-account { margin-left: 6px; }
-  .earn-payout { padding-inline: 18px; }
   .earn-premium b { font-size: 2.25rem; }
-  .earn-payout p { font-size: .77rem; }
-  .earn-rate { font-size: .89rem; }
-  .earn-rate.earn-wide { font-size: .765rem; }
-  .earn-receipt .earn-submit { padding-inline: 17px; }
-  .earn-clock-text,
-  .earn-timebar button { font-size: .79rem; }
-}
-
-@container earn (max-width:980px) {
-  .earn-wrap { width: min(94%,760px); }
-  .earn-layout,
-  .earn-market,
-  .earn-receipt { display: contents; }
-  .earn-main { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
-  .earn-intro,
-  .earn-sides,
-  .earn-grid-sheet { grid-column: 1/-1; }
-  .earn-simulator { grid-column: 1/-1; grid-row: 7; padding: 15px 18px; }
-  .earn-nav a:last-child,
-  .earn-nav { display: none; }
-  .earn-side { padding: 13px 16px; }
-  .earn-entry { background: var(--surface); border: 1px solid var(--line); margin: 0; padding: 17px 18px 18px; border-radius: var(--radius); grid-row: 4; grid-column: 1; }
-  .earn-terms { background: var(--surface); border: 1px solid var(--line); margin: 0; padding: 15px 18px; border-radius: var(--radius); grid-row: 5; grid-column: 1; align-content: center; }
-  .earn-expiry { background: var(--surface); border: 1px solid var(--line); margin: 0; padding: 14px 18px 18px; border-radius: var(--radius); grid-row: 5 / span 2; grid-column: 2; }
-  .earn-payout { border: 1px solid var(--line); margin: 0; border-radius: var(--radius); grid-row: 4; grid-column: 2; background: var(--low); padding: 17px; }
-  .earn-submit { margin: 0; border-radius: var(--radius); grid-row: 6; grid-column: 1; padding: 0; border: 0; background: none; }
-  .earn-menu-button { display: flex; }
-  .earn-tools-link { margin-right: 12px; }
-  .earn-line-meter { bottom: -17px; left: 0; right: 0; }
-  .earn-receipt .earn-submit { padding: 0; }
-  .earn-expiry .earn-row { flex-wrap: wrap; }
 }
 
 @container earn (max-width:719px) {
-  .earn-wrap { width: 100%; padding-inline: 16px; }
-  .earn-brand { font-size: 1.25rem; gap: 5px; }
-  .earn-mark { width: 28px; height: 20px; }
-  .earn-tools .earn-icon { width: 34px; }
   .earn-icon .earn-i { width: 18px; height: 18px; }
-  .earn-account { border-radius: 9px; font-size: .77rem; gap: 6px; padding-inline: 9px; margin-inline: 3px; height: 38px; }
-  .earn-account .earn-i-s { width: 14px; display: none; }
-  .earn-main { display: flex; flex-direction: column; gap: 0; max-width: 560px; }
-  .earn-intro { align-items: center; gap: 5px; margin: 15px 0 13px; }
   :where(.earn-ui) h1 { font-size: clamp(1.38rem,6.35cqw,1.85rem); letter-spacing: -.05em; }
-  .earn-intro p,
-  .earn-spot .earn-i-s,
-  .earn-side .earn-plotmark,
-  .earn-presets,
-  .earn-preset-note,
-  .earn-board,
-  .earn-heading,
-  .earn-timebar,
-  .earn-payout p,
-  .earn-tools-link span { display: none; }
   .earn-coin { width: 23px; height: 23px; }
-  .earn-spot { gap: 6px; }
-  .earn-spot b,
   .earn-premium span { font-size: .95rem; }
-  .earn-spot small { font-size: .68rem; letter-spacing: 0; }
-  .earn-sides { gap: 9px; margin-bottom: 11px; }
-  .earn-side { gap: 5px; border-radius: 12px; padding: 10px 11px; }
-  .earn-side b { display: block; font-size: .975rem; }
-  .earn-check { width: 17px; height: 17px; }
-  .earn-check .earn-i { width: 13px; height: 13px; }
-  .earn-entry { order: 2; border: 0; background: none; padding: 0; margin-bottom: 8px; }
-  .earn-amounthead { font-size: .9rem; margin-bottom: 4px; }
-  .earn-max { font-size: .8rem; min-height: 24px; display: flex; align-items: center; }
-  .earn-amount-box { background: var(--surface); padding-left: 13px; height: 48px; }
-  .earn-grid-sheet { order: 3; background: none; border: none; border-radius: 0; box-shadow: none; }
-  .earn-mobile-board { display: block; }
-  .earn-dates { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 4px; border-bottom: 1px solid var(--line); }
-  .earn-dates button { position: relative; color: var(--sub); font-weight: 565; white-space: nowrap; font-size: .875rem; height: 42px; padding: 8px 0; }
-  .earn-dates button[aria-pressed=true] { color: var(--accent); font-weight: 675; }
-  .earn-dates button[aria-pressed=true]:after { position: absolute; content: ""; left: 3px; right: 3px; bottom: -1px; height: 2px; background: currentColor; }
-  .earn-mobile-caption { display: flex; font-size: .84rem; color: var(--sub); margin: 9px 0 6px; }
-  .earn-mobile-caption b { color: var(--text); font-size: .89rem; }
-  .earn-targets { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px; }
-  .earn-target { border: 1px solid var(--line); background: var(--surface); border-radius: 10px; display: flex; gap: 3px; justify-content: space-between; align-items: center; flex-wrap: wrap; text-align: left; min-height: 47px; padding: 8px 10px; }
-  .earn-target b { font-size: .97rem; letter-spacing: -.024em; }
-  .earn-target span { font-size: .84rem; color: var(--sub); font-weight: 570; }
-  .earn-target[aria-pressed=true] { background: var(--action); border-color: var(--action); color: white; }
-  .earn-target[aria-pressed=true] span { color: #fff; }
-  .earn-payout { order: 4; border-radius: 14px 14px 0 0; background: linear-gradient(115deg,var(--faint),var(--low)); margin-top: 12px; padding: 11px 14px; }
   .earn-premium { gap: 6px; grid-column: 1/-1; grid-row: 2; margin: 0; max-width: 100%; }
-  .earn-wave { height: 140%; width: 52%; top: 4%; }
-  .earn-submit { padding: 14px 16px; border-radius: 0; order: 6; background: var(--surface); border: 1px solid var(--line); border-top: none; }
-  .earn-terms { border-top: none; border-radius: 0; order: 5; font-size: .875rem; border-bottom: none; padding: 10px 14px; gap: 6px; }
-  .earn-expiry { border-top: none; order: 7; border-radius: 0 0 14px 14px; padding: 13px 14px 17px; }
   .earn-primary { min-height: 46px; }
-  .earn-submit span { margin-top: 7px; font-size: .76rem; }
-  .earn-simulator { order: 8; margin-top: 14px; padding: 13px 14px; }
-  .earn-sim-content { grid-template-columns: 1fr; gap: 12px; }
-  .earn-sim-answer { padding: 12px 0 0; border-left: 0; border-top: 1px solid var(--line2); }
-  .earn-foot { max-width: 560px; margin: auto; font-size: .77rem; padding-block: 12px; }
-  .earn-help { flex-shrink: 0; }
-  .earn-graph .earn-i { height: 92px; }
-  .earn-graph { min-height: 92px; }
-  .earn-simulator .earn-icon { margin-left: auto; width: 24px; min-width: 33px; min-height: 40px; }
-  .earn-budget-hint strong,
-  .earn-budget-hint span { font-size: .805rem; }
-  .earn-mobile-summary { text-align: right; right: 0; top: 0; color: var(--accent); font-weight: 640; display: block; grid-column: 2; grid-row: 1; position: static; font-size: .74rem; line-height: 1.3; max-width: 140px; }
-  .earn-qmark { font-size: 1rem; margin-left: -.58em; }
-  .earn-tools-link { border: 0; background: none; width: 35px; padding: 0; margin: 0; justify-content: center; color: var(--sub); }
-  .earn-tools-link .earn-i { height: 18px; width: 18px; }
-  .earn-bar { gap: 4px; height: 55px; }
-  .earn-tools { gap: 0; }
-  .earn-tools button.earn-icon,
-  .earn-tools button.earn-tools-link { width: 36px; height: 44px; }
-  .earn-account .earn-i:first-child { width: 16px; }
-  .earn-intro h1 { font-size: clamp(1.32rem,6.35cqw,1.8rem); }
-  .earn-side small,
-  .earn-mobile-caption span { font-size: .775rem; }
-  .earn-units button { min-height: 33px; padding: 7px 11px; }
-  .earn-amounthead label { min-height: 24px; display: flex; align-items: center; }
-  .earn-max[hidden] { display: none !important; }
-  .earn-target.earn-wide span { font-size: .748rem; }
-  .earn-payout>div { display: grid; grid-template-columns: 1fr auto; gap: 2px 7px; align-items: center; }
-  .earn-payout .earn-help { font-size: .81rem; gap: 4px; min-height: 24px; }
-  .earn-payout .earn-help .earn-i { width: 14px; }
   .earn-premium b { font-size: 2rem; }
-  .earn-premium-value.earn-long { font-size: 1.69rem; }
-  .earn-timer { position: static; grid-column: 2; grid-row: 2; justify-self: end; padding: 5px 7px; }
-  .earn-payout:has(.earn-timer:not([hidden])) .earn-premium { max-width: calc(100% - 51px); }
-  .earn-line-meter { bottom: -11px; left: -14px; right: -14px; }
-  .earn-terms .earn-help { min-height: 24px; }
-  .earn-receipt .earn-submit { padding: 1px 14px 10px; }
-  .earn-risk { margin-bottom: 10px; padding: 8px 11px; font-size: .81rem; }
-  .earn-risk b { font-size: .81rem; }
-  .earn-risk-value { margin-top: 1px; }
-  .earn-submit .earn-primary { padding-block: 12px; min-height: 47px; }
-  .earn-submit .earn-footnote { font-size: .74rem; margin-top: 7px; }
-  .earn-notice { font-size: .795rem; }
-  .earn-expiry>.earn-row { gap: 5px; }
-  .earn-expiry-time { font-size: .756rem; }
-  .earn-simulator .earn-axis,
-  .earn-simulator .earn-axis button { min-height: 36px; }
-  .earn-sim-answer p { font-size: .85rem; }
-  .earn-simulator>.earn-row { gap: 4px; }
-  .earn-simulator h2,
-  .earn-end-field { font-size: 1.005rem; }
-  .earn-foot .earn-help { min-height: 44px; }
-}
-
-@container earn (max-width:376px) {
-  .earn-bar .earn-brand b { font-size: 1.15rem; }
-  .earn-account { padding-inline: 9px; }
-  .earn-account .earn-i:first-child { display: none; }
-  .earn-tools button.earn-icon,
-  .earn-tools button.earn-tools-link { width: 32px; }
-  .earn-target { padding-inline: 7px; }
-  .earn-target b { font-size: .89rem; }
-  .earn-target span { font-size: .78rem; }
-  .earn-mobile-summary { font-size: .69rem; }
-  .earn-payout .earn-help { font-size: .755rem; }
-  .earn-payout { padding-inline: 11px; }
-  .earn-simulator h2,
-  .earn-simulator .earn-end-field { font-size: .918rem; }
 }
 
 @container earn (max-width:364px) {
-  .earn-wrap { padding-inline: 11px; }
-  .earn-check { display: none; }
-  .earn-side b { font-size: .9rem; }
-  .earn-spot b { font-size: .85rem; }
   .earn-coin { width: 20px; height: 20px; }
-}
-
-@container earn (max-width:344px) {
-  .earn-bar .earn-brand b { font-size: 1.03rem; }
-  .earn-brand .earn-mark { width: 24px; }
-  .earn-account { padding-inline: 7px; font-size: .73rem; }
-  .earn-intro h1 { font-size: 1.22rem; }
-  .earn-side b { font-size: .85rem; }
-  .earn-simulator h2,
-  .earn-simulator .earn-end-field { font-size: .848rem; }
-  .earn-target.earn-wide { display: grid; }
-  .earn-payout .earn-help .earn-i { display: none; }
 }
 
 @media (max-height:798px) {
   @container earn (max-width:719px) {
-    .earn-intro { margin: 9px 0; }
-    .earn-bar { height: 50px; }
-    .earn-sides { margin-bottom: 7px; }
-    .earn-side { padding-block: 7px; }
-    .earn-entry { margin-bottom: 3px; }
-    .earn-amount-box { height: 44px; }
-    .earn-target { min-height: 44px; padding-block: 6px; }
-    .earn-targets { gap: 5px; }
-    .earn-dates button { height: 37px; }
-    .earn-mobile-caption { margin: 6px 0 4px; }
-    .earn-payout { margin-top: 8px; padding-block: 7px; }
     .earn-premium b { font-size: 1.65rem; }
-    .earn-terms { padding-block: 7px; gap: 3px; }
-    .earn-risk { padding-block: 6px; margin-bottom: 7px; }
-    .earn-line-meter { bottom: -7px; }
-  }
-}
-
-@media (max-height:735px) {
-  @container earn (max-width:719px) {
-    .earn-intro { margin: 6px 0 7px; }
-    .earn-side small { margin-top: 1px; }
-    .earn-targets { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 5px; }
-    .earn-targets .earn-target { display: flex; flex-direction: column; justify-content: center; align-items: center; line-height: 1.22; gap: 1px; min-height: 50px; padding: 5px 4px; }
-    .earn-submit .earn-primary { min-height: 44px; padding-block: 10px; }
-    .earn-terms { padding-block: 6px; }
-    .earn-mobile-caption { margin: 4px 0; }
-  }
-}
-
-@media (min-height:799px) and (max-height:875px) {
-  @container earn (max-width:719px) {
-    .earn-intro { margin: 12px 0; }
-    .earn-sides { margin-bottom: 8px; }
-    .earn-payout { margin-top: 10px; padding-block: 9px; }
-    .earn-line-meter { bottom: -9px; }
-    .earn-terms { padding-block: 8px; gap: 4px; }
-    .earn-target { min-height: 46px; }
   }
 }
 
 @media (max-width:450px) {
   .earn-dialog { padding: 16px; }
   .earn-dialog .earn-detail { font-size: .8rem; padding-block: 9px; }
-  .earn-dialog .earn-quote-head b { font-size: 1.35rem; }
   .earn-dialog .earn-review-text,
   .earn-review-risk { font-size: .815rem; }
 }
@@ -584,10 +130,10 @@ body:has(.earn-modal[open]) { overflow: hidden; }
 /* ---------------------------------------------------------------- the site inside the shell
    Shared parts (the wallet and test fund panels, short test positions) are written
    with the site's colour names; in here those names take this page's colours. */
-.earn-shell { --font-sans: var(--font-manrope); --font-serif: var(--font-manrope); --paper: 245 247 250; --paper-sheet: 255 255 255; --paper-sunk: 248 249 252; --paper-tint: 237 242 255; --paper-line: 220 226 235; --paper-rule: 200 209 225; --ink: 16 25 51; --ink-700: 60 72 98; --ink-500: 92 104 129; --ink-400: 92 104 129; --ink-300: 131 144 169; --brand: 34 72 212; --brand-50: 237 242 255; --brand-500: 20 54 183; --brand-600: 33 71 212; --good: 16 115 87; --bad: 163 66 46; --warn: 163 66 46; }
-[data-theme="night"] .earn-shell { --paper: 12 17 29; --paper-sheet: 20 29 44; --paper-sunk: 24 34 51; --paper-tint: 27 49 88; --paper-line: 46 59 81; --paper-rule: 65 81 107; --ink: 241 245 255; --ink-700: 198 210 230; --ink-500: 161 175 199; --ink-400: 161 175 199; --ink-300: 151 165 188; --brand: 148 178 255; --brand-50: 27 49 88; --brand-500: 66 110 237; --brand-600: 49 91 218; --good: 115 220 188; --bad: 255 169 142; --warn: 255 169 142; }
-html:has(.earn-shell) { background: #f5f7fa; }
-html[data-theme="night"]:has(.earn-shell) { background: #0c111d; color-scheme: dark; }
+.earn-shell { --font-sans: var(--font-desk-text); --font-serif: var(--font-desk-text); --paper: 252 252 250; --paper-sheet: 255 255 255; --paper-sunk: 243 245 248; --paper-tint: 233 239 255; --paper-line: 213 219 224; --paper-rule: 179 185 195; --ink: 21 27 43; --ink-700: 60 70 88; --ink-500: 87 97 114; --ink-400: 87 97 114; --ink-300: 125 135 152; --brand: 25 62 204; --brand-50: 233 239 255; --brand-500: 21 50 174; --brand-600: 25 61 204; --good: 8 112 88; --bad: 183 51 31; --warn: 183 51 31; }
+[data-theme="night"] .earn-shell { --paper: 10 16 34; --paper-sheet: 18 27 50; --paper-sunk: 25 36 61; --paper-tint: 24 45 98; --paper-line: 45 57 83; --paper-rule: 99 113 141; --ink: 249 251 255; --ink-700: 207 217 238; --ink-500: 175 189 217; --ink-400: 175 189 217; --ink-300: 151 165 194; --brand: 151 183 255; --brand-50: 24 45 98; --brand-500: 75 108 232; --brand-600: 54 88 217; --good: 109 218 187; --bad: 255 155 140; --warn: 255 155 140; }
+html:has(.earn-shell) { background: #fcfcfa; }
+html[data-theme="night"]:has(.earn-shell) { background: #0a1022; color-scheme: dark; }
 
 @keyframes earn-wait { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 
@@ -596,13 +142,8 @@ html[data-theme="night"]:has(.earn-shell) { background: #0c111d; color-scheme: d
 .earn-page { flex: 1; }
 .earn-alerts { display: grid; gap: 8px; margin-top: 16px; }
 .earn-alerts p { padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--body); font-size: .875rem; line-height: 1.5; }
-.earn-alerts a,
-.earn-notice a,
-.earn-foot a:hover { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
-.earn-empty { padding: 30px 22px 34px; color: var(--sub); font-size: .92rem; }
+.earn-alerts a { color: var(--accent); text-decoration: underline; text-underline-offset: 3px; }
 a.earn-primary { text-decoration: none; }
-.earn-foot-more { display: flex; flex-wrap: wrap; gap: 6px 20px; justify-content: flex-start; border-top: 1px solid var(--line2); padding: 14px 0 26px; }
-.earn-foot-more span:last-child { margin-left: auto; }
 .earn-dialog .earn-detail strong { font-variant-numeric: tabular-nums; }
 .earn-dialog a.earn-list { display: flex; align-items: center; gap: 10px; font-size: .96rem; font-weight: 590; border-bottom: 1px solid var(--line2); padding: 15px 0; }
 .earn-dialog .earn-panel p { margin: 0; font-size: inherit; line-height: 1.5; color: inherit; }
@@ -611,17 +152,10 @@ a.earn-primary { text-decoration: none; }
 
 .earn-test { margin-top: 34px; padding-top: 30px; border-top: 1px solid var(--line); display: grid; grid-template-columns: minmax(0,1fr) minmax(355px,32.2%); gap: 24px; align-items: start; scroll-margin-top: 20px; }
 .earn-test-ticket { min-width: 0; }
-.earn-test-ticket .earn-receipt { min-height: 0; }
 @container earn (max-width:980px) {
   .earn-test { grid-template-columns: minmax(0,1fr); }
   .earn-test-ticket { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 14px; }
-  .earn-test-ticket .earn-entry,
-  .earn-test-ticket .earn-payout { grid-row: 1; }
-  .earn-test-ticket .earn-terms { grid-row: 2; }
-  .earn-test-ticket .earn-expiry { grid-row: 2 / span 2; }
-  .earn-test-ticket .earn-submit { grid-row: 3; }
 }
 @container earn (max-width:719px) {
   .earn-test-ticket { display: flex; flex-direction: column; gap: 0; }
-  .earn-foot-more span:last-child { margin-left: 0; }
 }

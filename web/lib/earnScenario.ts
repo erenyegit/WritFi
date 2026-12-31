@@ -70,16 +70,16 @@ function niceStep(v: number) {
 
 const roundTo = (v: number, step: number) => Math.round(v / step) * step;
 
-/** The prices the simulator spans, about 30% either side of spot, wide enough for every listed target. */
-export function scenarioRange(spot: number, strikes: number[]) {
-  const step = niceStep(spot / 9);
-  const lowest = Math.min(spot, ...strikes);
-  const highest = Math.max(spot, ...strikes);
-  let low = roundTo(spot * 0.7, step);
-  let high = roundTo(spot * 1.3, step);
-  while (low > lowest * 0.9 && low - step > 0) low -= step;
-  while (high < highest * 1.1) high += step;
-  return { low, high, step };
+/**
+ * The prices the simulator spans for a side: every listed target, spot and the
+ * opening scenario, with most of the room where the trade happens.
+ */
+export function scenarioRange(isPut: boolean, spot: number, strikes: number[]) {
+  const step = 2 * scenarioGrid(spot);
+  const all = [spot, openingScenario(isPut, spot), ...strikes];
+  const low = roundTo(Math.min(...all) - spot * (isPut ? 0.06 : 0.04), step);
+  const high = roundTo(Math.max(...all) + spot * (isPut ? 0.06 : 0.08), step);
+  return { low: Math.max(step, low), high, step };
 }
 
 /** Where the simulator opens for a side: BTC some 10% down for a buyer, 15% up for a seller. */
@@ -102,10 +102,6 @@ export function adversePrice(t: Terms, spot: number): number {
     ? Math.max(grid, Math.min(openingScenario(true, spot), Math.floor((effective - past) / grid) * grid))
     : Math.max(openingScenario(false, spot), Math.ceil((effective + past) / grid) * grid);
 }
-
-/** Where a price falls across a chart `width` pixels wide, its own margins included. */
-export const chartX = (price: number, range: { low: number; high: number }, width: number) =>
-  8 + ((price - range.low) * (width - 16)) / (range.high - range.low);
 
 /** A price typed by hand, with or without thousands separators; null when it is not one the simulator spans. */
 export function parseScenario(text: string, range: { low: number; high: number }): number | null {

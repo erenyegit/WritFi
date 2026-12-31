@@ -1,0 +1,456 @@
+/* The desk: the frame around Earn, Portfolio, Settlements and Writ Points, and the Earn
+   page itself. A blue band holds the header and the question being answered; the page's
+   own paper holds what is typed and signed. Shared parts and the colours are in earn.css. */
+
+.earn-shell,
+.earn-modal { --sky: #193bc6; --lime: #e2ff87; --coral: #ff9a89; --ghost: #d4dfff; --wire: #ffffff38; --grid: #ffffff26; --chosen: #1c41cd; --darker: #b3b9c3; --display: var(--font-desk-display),system-ui,sans-serif; --mono: var(--font-desk-mono),ui-monospace,monospace; }
+[data-theme="night"] .earn-shell,
+[data-theme="night"] .earn-modal { --sky: #101b42; --lime: #cefa8c; --wire: #ffffff35; --grid: #ffffff25; --chosen: #3154dc; --darker: #63718d; }
+
+/* On the blue, the same names take the colours that read on it. */
+.earn-head,
+.desk-sky,
+.desk-card { --text: #fff; --body: #ebefff; --sub: var(--ghost); --line: var(--wire); --accent: var(--lime); --pos: var(--lime); --neg: var(--coral); --stroke: var(--lime); background: var(--sky); color: #fff; }
+
+/* The site sets a colour on every heading. */
+.desk-sky :is(h1,h2),
+.desk-card h3 { color: inherit; }
+
+.earn-wrap { width: min(1184px,91%); margin-inline: auto; }
+
+/* ---------------------------------------------------------------- the frame */
+.earn-bar { display: flex; align-items: stretch; gap: 54px; height: 68px; border-bottom: 1px solid var(--wire); }
+.earn-brand { display: flex; align-items: center; gap: 9px; font: 700 24px/1 var(--display); letter-spacing: -.06em; white-space: nowrap; }
+.earn-brand b { font-weight: 700; }
+.earn-mark { width: 35px; height: 23px; stroke: none; }
+.earn-nav { display: flex; align-items: stretch; gap: 29px; font-size: 15px; font-weight: 500; }
+.earn-nav > * { display: flex; align-items: center; position: relative; white-space: nowrap; color: var(--ghost); }
+.earn-nav .earn-current { color: #fff; font-weight: 600; }
+.earn-nav .earn-current::after { content: ""; position: absolute; inset: auto 0 -1px; height: 3px; background: var(--lime); }
+.earn-tools { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.earn-network { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #f4f7ff; white-space: nowrap; }
+.earn-network::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--lime); }
+.earn-tools-link { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; font-size: 13px; font-weight: 500; color: #f4f7ff; white-space: nowrap; }
+.earn-tools > .earn-icon { width: 34px; height: 36px; color: #fff; border-radius: 5px; }
+.earn-account { display: flex; align-items: center; gap: 9px; min-height: 40px; padding: 0 15px; border-radius: 5px; background: #fff; color: #13245c; font-size: 14px; font-weight: 500; white-space: nowrap; }
+.earn-account .earn-i { width: 17px; height: 17px; }
+.earn-account .earn-i-s { width: 14px; height: 14px; }
+.earn-account:not(.earn-linked) .earn-i-s,
+.earn-menu-button { display: none; }
+
+.earn-page { padding-bottom: 28px; }
+.earn-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 20px; padding: 17px 0 12px; border-top: 1px solid var(--line); font-size: 13px; color: var(--sub); }
+.earn-foot nav { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.earn-foot + .earn-foot { justify-content: flex-start; padding: 0 0 26px; border: 0; }
+.earn-foot-more span:last-child { margin-left: auto; }
+
+.earn-modal { width: 100%; max-width: min(94vw,500px); max-height: 92dvh; padding: 0; border: 0; border-radius: 9px; background: var(--surface); color: var(--text); box-shadow: 0 14px 70px #07153730; overscroll-behavior: contain; }
+.earn-dialog { padding: 0 22px 22px; font-size: 15px; }
+.earn-dialog > .earn-row:first-child { position: sticky; top: 0; z-index: 2; margin: 0 -22px 18px; padding: 11px 14px 11px 22px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.earn-dialog > .earn-row:first-child h2 { font-size: 20px; }
+.earn-primary { min-height: 51px; border-radius: 5px; font-size: 16px; font-weight: 550; letter-spacing: 0; box-shadow: none; }
+
+/* ---------------------------------------------------------------- shared by the page's parts */
+.desk-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.desk-row { display: flex; align-items: center; gap: 6px; }
+.desk-up,
+.earn-detail .desk-up { color: var(--pos); }
+.desk-down,
+.earn-detail .desk-down { color: var(--neg); }
+.desk-label { display: block; margin-bottom: 5px; font-size: 14px; font-weight: 450; color: var(--ghost); }
+.desk-loading { padding-block: 40px; color: var(--sub); }
+.desk-sky { margin-top: -1px; }
+.desk-sky button:focus-visible,
+.desk-sky a:focus-visible,
+.earn-bar > :focus-visible,
+.earn-nav :focus-visible,
+.earn-tools > :focus-visible { outline: 2px solid var(--lime); outline-offset: 2px; }
+
+.desk-alerts { display: grid; gap: 6px; padding-top: 16px; font-size: 14px; line-height: 1.5; color: var(--ghost); }
+.desk-alerts b { font-weight: 600; color: var(--lime); }
+.desk-alerts a { color: #fff; text-decoration: underline; text-underline-offset: 3px; }
+
+/* ---------------------------------------------------------------- the offer */
+.desk-hero { display: grid; grid-template-columns: 39% minmax(0,1fr); gap: 6%; padding: 31px 0 34px; }
+.desk-hero-plain { grid-template-columns: 1fr; }
+.desk-offer { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.desk-offer h1 { margin: 21px 0 10px; font-size: clamp(38px,4.25vw,58px); font-weight: 560; line-height: 1.04; letter-spacing: -.055em; }
+.desk-offer h1 span { color: var(--lime); white-space: nowrap; }
+.desk-offer > p { max-width: 448px; font-size: 16px; line-height: 1.47; color: var(--body); text-wrap: pretty; }
+.desk-offer > p b { font-weight: 580; color: #fff; white-space: nowrap; }
+
+.desk-sides { display: flex; align-items: center; gap: 18px; width: 100%; }
+.desk-sides > div { display: flex; padding: 3px; border: 1px solid var(--wire); border-radius: 7px; }
+.desk-sides button { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 10px 16px; border-radius: 4px; font-size: 14px; font-weight: 500; line-height: 1; color: #f0f5ff; white-space: nowrap; }
+.desk-sides button[aria-pressed="true"] { background: #fff; color: #172e86; font-weight: 600; }
+.desk-sides > a { display: flex; align-items: center; gap: 6px; font-size: 14px; color: #ecf1ff; white-space: nowrap; }
+.desk-shape { width: 25px; height: 15px; fill: none; }
+
+.desk-figures { display: flex; width: 100%; margin: auto 0 0; padding-top: 23px; }
+.desk-figures > div { min-width: 0; padding-right: clamp(16px,2vw,31px); }
+.desk-figures > div + div { padding-right: 0; padding-left: clamp(16px,2vw,31px); border-left: 1px solid var(--wire); }
+.desk-figures dt { margin-bottom: 5px; font-size: 14px; font-weight: 450; color: var(--ghost); }
+.desk-figures dd { margin: 0; font: 520 clamp(23px,2.1vw,31px)/1.18 var(--display); letter-spacing: -.05em; white-space: nowrap; }
+.desk-figures dd span,
+.desk-result strong span { font-size: .58em; font-weight: 500; letter-spacing: -.02em; }
+
+/* ---------------------------------------------------------------- the chart */
+.desk-chart { display: flex; flex-direction: column; justify-content: space-between; min-width: 0; }
+.desk-charttop { align-items: flex-start; gap: 12px; }
+.desk-price,
+.desk-result strong { display: inline-flex; align-items: baseline; font: 540 28px/1.2 var(--display); letter-spacing: -.044em; white-space: nowrap; }
+.desk-price { border-bottom: 1px dashed #ffffffab; }
+.desk-price:focus-within { outline: 2px solid var(--lime); outline-offset: 2px; }
+.desk-price input { padding: 0; line-height: 1.15; }
+.desk-price:has([aria-invalid="true"]) { border-color: var(--coral); color: var(--coral); }
+.desk-reset { display: grid; place-items: center; width: 32px; height: 32px; color: var(--ghost); }
+.desk-result { text-align: right; }
+.desk-result strong { gap: 6px; }
+.desk-price-error { margin-top: 6px; font-size: 13px; color: var(--coral); }
+.desk-plot { position: relative; flex-grow: 1; height: 184px; min-height: 184px; margin-top: 7px; isolation: isolate; }
+.desk-plot > p { display: grid; place-items: center; height: 100%; font-size: 14px; color: var(--ghost); }
+.desk-plot:has(input:focus-visible) { outline: 1px dashed var(--lime); outline-offset: 3px; }
+.desk-plot input { position: absolute; left: 10px; top: 24px; width: calc(100% - 20px); height: calc(100% - 24px); margin: 0; appearance: none; opacity: 0; cursor: ew-resize; touch-action: pan-y; }
+.desk-plot input:disabled { pointer-events: none; }
+.desk-plot input::-webkit-slider-thumb { appearance: none; width: 2px; height: 50px; }
+.desk-plot input::-moz-range-thumb { width: 2px; height: 50px; border: 0; }
+.desk-payoff { display: block; width: 100%; height: 100%; overflow: visible; fill: none; pointer-events: none; font-family: var(--mono); letter-spacing: -.02em; }
+.desk-target { position: absolute; top: 0; z-index: 1; transform: translateX(-50%); font-size: 14px; font-weight: 570; line-height: 24px; color: var(--lime); white-space: nowrap; }
+:where(.earn-ui) .desk-target:active:not(:disabled) { transform: translateX(-50%); }
+.desk-chartfoot { margin-top: 9px; font-size: 13px; color: var(--ghost); }
+.desk-chartfoot button { display: flex; align-items: center; gap: 5px; min-height: 24px; color: #fff; }
+.desk-chartfoot button span { text-decoration: underline; text-decoration-color: var(--wire); text-underline-offset: 3px; }
+
+/* ---------------------------------------------------------------- targets and expiries */
+.desk-tray { display: grid; grid-template-columns: minmax(0,1fr) 34%; gap: 4%; padding: 32px 0; }
+.desk-tray-plain { grid-template-columns: 1fr; }
+.desk-ladder { min-width: 0; }
+.desk-ladder-tiles { display: none; }
+.desk-ladder-head { gap: 8px; margin-bottom: 17px; }
+.desk-ladder-head h2,
+.desk-size-head h2 { font-size: 22px; font-weight: 630; line-height: 1.18; letter-spacing: -.05em; white-space: nowrap; }
+.desk-spot { display: flex; align-items: center; gap: 7px; font-size: 14px; color: var(--sub); white-space: nowrap; }
+.desk-spot strong { font: 500 14px var(--mono); letter-spacing: -.03em; color: var(--text); }
+.earn-coin { width: 19px; height: 19px; }
+.desk-ladder table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; }
+.desk-ladder th,
+.desk-ladder td { padding: 0; text-align: center; font-weight: 400; border-bottom: 1px solid var(--line); }
+.desk-ladder thead th { height: 63px; vertical-align: middle; border-top: 1px solid var(--line); font: 500 15px/1.3 var(--mono); letter-spacing: -.035em; }
+.desk-ladder th:first-child { width: 17%; padding-left: 10px; text-align: left; white-space: nowrap; }
+.desk-ladder thead th:first-child { font: 500 13px/1.3 var(--font-desk-text); letter-spacing: 0; }
+.desk-ladder thead small { margin-top: 1px; font: 400 12px/1.4 var(--font-desk-text); letter-spacing: 0; }
+.desk-ladder tbody th { height: 52px; font-size: 15px; font-weight: 550; }
+.desk-ladder tbody th span { margin-left: 7px; font-size: 12px; font-weight: 400; color: var(--sub); }
+.desk-ladder td button { display: block; width: 100%; height: 52px; font: 500 15px/1 var(--mono); letter-spacing: -.03em; }
+.desk-ladder thead th.desk-hi,
+.desk-ladder td.desk-hi,
+.desk-ladder tr.desk-hi { background: color-mix(in srgb,var(--low) 68%,transparent); }
+.desk-ladder thead th.desk-hi { box-shadow: inset 0 2px var(--accent); }
+.desk-ladder tr.desk-hi th { box-shadow: inset 3px 0 var(--accent); }
+.desk-ladder thead th.desk-hi,
+.desk-ladder thead th.desk-hi small,
+.desk-ladder tr.desk-hi th { color: var(--accent); }
+.desk-ladder td button[aria-pressed="true"] { background: var(--chosen); color: #fff; }
+.desk-ladder-foot { flex-wrap: wrap; margin-top: 15px; font-size: 13px; color: var(--sub); }
+.desk-ladder-foot button { display: flex; align-items: center; gap: 6px; min-height: 24px; }
+.desk-ladder-foot .earn-i { width: 15px; height: 15px; }
+
+/* ---------------------------------------------------------------- the position */
+.desk-ticket { display: flex; flex-direction: column; min-width: 0; padding-left: clamp(27px,3.6vw,51px); border-left: 1px solid var(--line); }
+.desk-size-head > span { display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--sub); text-align: right; }
+.desk-size-head button { min-height: 24px; color: var(--accent); font-weight: 500; }
+.desk-amount { display: flex; align-items: center; gap: 8px; margin-top: 16px; padding: 8px 10px 8px 14px; border: 1px solid var(--darker); border-radius: 5px; background: var(--surface); }
+.desk-amount:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.desk-invalid { border-color: var(--neg); }
+.desk-amount input { font: 560 22px/1.5 var(--display); letter-spacing: -.035em; }
+.desk-amount > div { display: flex; }
+.desk-amount > div button { padding: 6px 9px; border-radius: 4px; font-size: 13px; font-weight: 500; color: var(--sub); }
+.desk-amount > div button[aria-pressed="true"] { background: var(--low); color: var(--accent); font-weight: 600; }
+.desk-amount > span { padding-right: 4px; font-size: 13px; font-weight: 600; color: var(--sub); }
+.desk-presets { display: flex; gap: 7px; margin: 8px 0 16px; }
+.desk-presets button { flex: 1; min-height: 32px; border: 1px solid var(--line); border-radius: 4px; background: var(--bg); font: 500 13px var(--mono); letter-spacing: -.02em; color: var(--sub); }
+.desk-presets button[aria-pressed="true"] { border-color: transparent; background: var(--low); color: var(--accent); }
+.desk-note { margin: -8px 0 14px; font-size: 13px; color: var(--sub); }
+.desk-error { margin: 9px 0; font-size: 13px; line-height: 1.45; color: var(--neg); }
+.desk-done { margin: 9px 0; font-size: 13px; color: var(--pos); }
+
+.desk-act { margin-top: auto; }
+.desk-terms { display: grid; gap: 8px; margin: 0; font-size: 14px; line-height: 1.3; }
+.desk-terms > div { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.desk-terms dt { color: var(--sub); }
+.desk-terms dt button { display: flex; align-items: center; gap: 5px; text-align: left; }
+.desk-terms dt .earn-i { width: 14px; height: 14px; }
+.desk-terms dd { margin: 0; font-weight: 550; text-align: right; }
+.desk-terms .desk-up { font-weight: 600; }
+.desk-life dd { font-weight: 500; }
+.desk-legs { display: grid; gap: 6px; margin: 12px 0 0; padding: 10px 0; border-block: 1px solid var(--line); font-size: 13.5px; line-height: 1.35; }
+.desk-legs > div { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; }
+.desk-legs dt,
+.desk-ways dt { color: var(--sub); }
+.desk-legs dd { margin: 0; font-weight: 560; text-align: right; }
+.desk-hit dt,
+.desk-hit small { color: var(--accent); font-weight: 520; }
+.desk-legs small { font-size: 12px; }
+.desk-versus { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 3px 6px; margin: 11px 0 14px; font-size: 13px; color: var(--sub); }
+.desk-versus b { font-size: 14px; white-space: nowrap; }
+.desk-versus small { width: 100%; font-size: 12px; }
+.desk-go { justify-content: space-between; padding: 0 19px; }
+.desk-go:not(:has(.earn-i)) { justify-content: center; }
+.desk-go .earn-i { transition: transform .15s; }
+
+/* ---------------------------------------------------------------- in the windows */
+.desk-card { margin: 0 0 14px; padding: 18px; border-radius: 6px; font-size: 13px; }
+.desk-card > div { color: var(--ghost); font-weight: 500; }
+.earn-dialog .desk-card h3 { margin: 9px 0 4px; font-size: 32px; font-weight: 540; line-height: 1.12; letter-spacing: -.05em; }
+.earn-dialog .desk-card p { margin: 0; font-size: 13px; color: var(--ghost); }
+.desk-card-chart { margin: -18px -22px 16px; padding: 18px 22px 12px; border-radius: 0; overflow: hidden; }
+.desk-card-chart .desk-payoff { height: auto; margin-top: 10px; }
+.desk-card-mark { width: 30px; height: 20px; color: #fff; }
+.desk-ways { display: grid; gap: 14px; margin: 0 0 16px; padding: 15px 0; border-bottom: 1px solid var(--line); font-size: 14px; line-height: 1.38; }
+.desk-ways dt { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px; }
+.desk-ways small { font-size: 12px; }
+.desk-ways dd { margin: 1px 0 0; font-size: 15px; font-weight: 500; color: var(--sub); }
+.desk-ways .desk-hit dd { color: var(--text); font-weight: 600; }
+.earn-dialog button.desk-simulate { display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 12px; }
+.desk-calc { margin-top: 16px; }
+.earn-dialog .desk-calc h3 { margin: 0 0 4px; font-size: 19px; }
+.desk-save { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; min-height: 44px; font-size: 14px; font-weight: 600; color: var(--accent); }
+.earn-dialog .desk-save + p { margin: 0; text-align: center; }
+
+@media (hover:hover) {
+  .earn-nav a:hover,
+  .earn-tools-link:hover,
+  .earn-tools > .earn-icon:hover,
+  .desk-sides > a:hover,
+  .desk-reset:hover,
+  .desk-chartfoot button:hover:not(:disabled) { color: var(--lime); }
+  .earn-tools > .earn-icon:hover { background: none; }
+  .earn-account:hover { background: var(--lime); }
+  .desk-sides button:hover:not([aria-pressed="true"]) { color: var(--lime); }
+  .desk-target:hover { text-decoration: underline; }
+  .desk-ladder td button:hover:not([aria-pressed="true"]) { background: var(--low); box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+  .desk-spot:hover,
+  .desk-ladder-foot button:hover,
+  .desk-terms dt button:hover,
+  .earn-foot nav button:hover,
+  .earn-foot a:hover { color: var(--accent); }
+  .desk-presets button:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+  .desk-go:hover .earn-i { transform: translateX(3px); }
+}
+
+@media (min-width:951px) and (max-height:805px) {
+  .earn-bar { height: 59px; }
+  .desk-hero { padding: 22px 0 25px; }
+  .desk-offer h1 { margin: 16px 0 8px; font-size: clamp(37px,3.75vw,52px); }
+  .desk-offer > p { font-size: 15px; }
+  .desk-sides button { padding: 8px 15px; }
+  .desk-figures { padding-top: 16px; }
+  .desk-figures dd { font-size: 26px; }
+  .desk-label,
+  .desk-figures dt { font-size: 13px; }
+  .desk-plot { height: 154px; min-height: 154px; }
+  .desk-price,
+  .desk-result strong { font-size: 25px; }
+  .desk-chartfoot { margin-top: 4px; }
+  .desk-tray { padding: 23px 0; }
+  .desk-ladder-head { margin-bottom: 12px; }
+  .desk-ladder thead th { height: 54px; }
+  .desk-ladder tbody th,
+  .desk-ladder td button { height: 45px; }
+  .desk-ladder-foot { margin-top: 12px; }
+  .desk-amount { margin-top: 12px; padding-block: 5px; }
+  .desk-presets { margin: 7px 0 12px; }
+  .desk-terms { gap: 5px; }
+  .desk-legs { margin-top: 9px; padding: 8px 0; gap: 5px; }
+  .desk-versus { margin: 8px 0 12px; }
+  .earn-primary { min-height: 46px; }
+}
+
+@media (max-width:1240px) {
+  .earn-bar { gap: 33px; }
+  .earn-nav { gap: 22px; }
+  .earn-tools { gap: 10px; }
+  .earn-network { display: none; }
+}
+
+@media (max-width:1140px) {
+  .earn-wrap { width: 92%; }
+  .desk-hero { grid-template-columns: 41% minmax(0,1fr); gap: 4%; }
+  .desk-hero-plain { grid-template-columns: 1fr; }
+  .desk-offer > p { font-size: 15px; }
+  .desk-sides { gap: 12px; }
+  .desk-sides button { gap: 7px; padding: 10px 11px; }
+  .desk-sides > a { gap: 4px; font-size: 12.5px; }
+  .desk-shape { width: 21px; }
+  .desk-figures dt { font-size: 13px; }
+  .desk-price,
+  .desk-result strong { font-size: 25px; }
+  .desk-tray { gap: 3%; }
+  .desk-ticket { padding-left: 25px; }
+  .desk-ladder-head h2,
+  .desk-size-head h2 { font-size: 20px; }
+  .desk-ladder thead th,
+  .desk-ladder tbody th,
+  .desk-ladder td button { font-size: 14px; }
+  .desk-ladder tbody th span { display: none; }
+  .desk-legs { font-size: 12px; }
+  .desk-versus { font-size: 12px; }
+}
+
+@media (max-width:980px) {
+  .earn-bar { height: 62px; gap: 26px; }
+  .earn-nav { font-size: 14px; }
+  .earn-tools-link { width: 34px; }
+  .earn-tools-link span { display: none; }
+  .desk-hero { padding: 27px 0 24px; }
+  .desk-offer h1 { margin: 17px 0 9px; font-size: 4.1vw; }
+  .desk-offer > p { font-size: 14.5px; }
+  .desk-figures { padding-top: 16px; }
+  .desk-figures dd { font-size: 23px; }
+  .desk-label,
+  .desk-figures dt,
+  .desk-chartfoot { font-size: 12px; }
+  .desk-plot { height: 160px; min-height: 160px; }
+  .desk-tray { grid-template-columns: minmax(0,1fr) 35%; }
+  .desk-tray-plain { grid-template-columns: 1fr; }
+  .desk-ticket { padding-left: 22px; }
+  .desk-ladder thead th,
+  .desk-ladder tbody th,
+  .desk-ladder td button,
+  .desk-spot,
+  .desk-spot strong { font-size: 13px; }
+  .desk-ladder thead small { font-size: 11px; }
+  .desk-presets { gap: 5px; }
+  .desk-presets button { font-size: 12px; }
+  .desk-terms { font-size: 13px; }
+}
+
+@media (max-width:900px) {
+  .earn-nav a:last-child { display: none; }
+  .earn-menu-button { display: flex; }
+}
+
+@media (max-width:850px) {
+  .earn-bar { gap: 19px; }
+  .earn-brand { font-size: 21px; }
+  .earn-mark { width: 28px; height: 19px; }
+  .earn-nav { gap: 14px; }
+  .earn-tools { gap: 1px; }
+  .earn-account { min-height: 36px; padding: 0 12px; font-size: 13px; }
+  .desk-hero { grid-template-columns: 42% minmax(0,1fr); }
+  .desk-hero-plain { grid-template-columns: 1fr; }
+  .desk-shape { display: none; }
+  .desk-figures > div { padding-right: 12px; }
+  .desk-figures > div + div { padding-left: 12px; }
+  .desk-figures dd { font-size: 21px; }
+  .desk-price,
+  .desk-result strong { font-size: 22px; }
+  .desk-wide { display: none; }
+  .desk-tray { grid-template-columns: 1fr; gap: 26px; }
+  .desk-ticket { display: grid; grid-template-columns: 1fr 1fr; gap: 29px; padding: 22px 0 0; border-top: 1px solid var(--line); border-left: 0; }
+  .desk-act { display: flex; flex-direction: column; margin-top: 0; }
+  .desk-act .earn-primary { margin-top: auto; }
+  .desk-legs,
+  .desk-versus { font-size: 13px; }
+}
+
+@media (max-width:740px) {
+  .earn-wrap { width: min(91%,610px); }
+  .earn-bar { height: 57px; }
+  .earn-brand { gap: 7px; }
+  .earn-nav { display: none; }
+  .earn-tools > .earn-icon,
+  .earn-tools-link { width: 34px; height: 44px; }
+  .earn-account { padding: 0 10px; gap: 6px; font-size: 12.5px; }
+  .earn-foot { padding: 16px 0 12px; }
+  .earn-foot > span:first-child { width: 100%; font-size: 12px; }
+  .earn-foot nav { gap: 4px 19px; }
+  .earn-foot nav > *,
+  .earn-foot-more a { display: flex; align-items: center; min-height: 32px; }
+  .earn-foot-more { gap: 4px 19px; }
+  .earn-foot-more span:last-child { margin: 0; }
+  .earn-dialog { padding: 0 16px 16px; }
+  .earn-dialog > .earn-row:first-child { margin: 0 -16px 16px; padding: 6px 8px 6px 16px; }
+  .earn-dialog > .earn-row:first-child h2 { font-size: 18px; }
+  .earn-dialog .desk-card h3 { font-size: 26px; }
+  .desk-card-chart { margin: -16px -16px 16px; padding-inline: 16px; }
+
+  .desk-hero { display: flex; flex-direction: column; gap: 0; padding: 15px 0 18px; }
+  .desk-offer h1 { margin: 15px 0 4px; font-size: clamp(34px,8.8vw,44px); }
+  .desk-offer > p { max-width: none; font-size: 14px; line-height: 1.41; }
+  .desk-sides > div { flex: 1; max-width: 279px; }
+  .desk-sides button { flex: 1; gap: 6px; padding: 10px 5px; font-size: 13.5px; }
+  .desk-shape { display: block; }
+  .desk-sides > a { gap: 5px; min-height: 36px; font-size: 13px; }
+  .desk-figures { padding-top: 15px; }
+  .desk-figures > div { width: 50%; padding-right: 8px; }
+  .desk-figures > div + div { padding-left: 16px; }
+  .desk-figures dt { margin-bottom: 4px; font-size: 12.5px; }
+  .desk-figures dd { font-size: clamp(21px,5.7vw,28px); }
+
+  .desk-ladder-table { display: none; }
+  .desk-ladder-tiles { display: block; width: 100%; margin: 8px 0 16px; }
+  .desk-ladder-head { gap: 4px; margin-bottom: 10px; }
+  .desk-ladder-head h2 { font: 500 14px/1.4 var(--font-desk-text); letter-spacing: 0; }
+  .desk-spot { gap: 5px; color: var(--ghost); }
+  .desk-spot,
+  .desk-spot strong { font-size: 12px; }
+  .desk-spot .earn-coin { display: none; }
+  .desk-dates { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+  .desk-dates button { min-height: 37px; border: 1px solid var(--wire); border-radius: 4px; font-size: 14px; font-weight: 500; color: var(--ghost); }
+  .desk-dates button[aria-pressed="true"] { border-color: #fff; background: #fff; color: #132d8d; }
+  .desk-tiles { display: grid; grid-template-columns: repeat(3,1fr); gap: 1px; margin-top: 10px; border: 1px solid var(--wire); border-radius: 5px; background: var(--wire); overflow: hidden; }
+  .desk-tiles button { display: grid; justify-items: center; gap: 1px; padding: 6px 3px; background: var(--sky); font-size: 12px; font-weight: 540; line-height: 1.35; }
+  .desk-tiles b { font: 500 15px/1.35 var(--mono); letter-spacing: -.06em; }
+  .desk-tiles small { font-size: 11.5px; line-height: 1.25; color: var(--ghost); }
+  .desk-tiles button[aria-pressed="true"],
+  .desk-tiles button[aria-pressed="true"] small { background: var(--lime); color: #162350; }
+  .desk-dates button:focus-visible,
+  .desk-tiles button:focus-visible { outline-color: #fff; outline-offset: -3px; }
+  .desk-ladder-foot { gap: 6px; margin-top: 9px; font-size: 11.5px; color: var(--ghost); }
+
+  .desk-chart { margin-top: 17px; padding-top: 15px; border-top: 1px solid var(--wire); }
+  .desk-label { margin-bottom: 3px; font-size: 12.5px; white-space: nowrap; }
+  .desk-plot { height: 146px; min-height: 146px; margin-top: 4px; }
+  .desk-target { font-size: 12px; }
+  .desk-chartfoot { margin-top: 5px; }
+  .desk-chartfoot button { min-height: 32px; }
+  .desk-chartfoot .desk-wide { display: inline; }
+
+  .desk-tray { display: block; padding: 23px 0; }
+  .desk-tray-plain { display: none; }
+  .desk-ticket { display: block; padding: 0; border: 0; }
+  .desk-size-head h2 { font-size: 19px; }
+  .desk-amount { margin-top: 12px; }
+  .desk-amount > div button { padding: 9px 10px; }
+  .desk-presets { gap: 7px; }
+  .desk-presets button { min-height: 38px; font-size: 13px; }
+  .desk-terms { font-size: 14px; }
+  .desk-act .earn-primary { margin-top: 0; }
+}
+
+@media (max-width:370px) {
+  .earn-wrap { width: 92%; }
+  .earn-bar { gap: 6px; }
+  .earn-brand { font-size: 20px; }
+  .earn-tools { gap: 1px; }
+  .earn-tools > .earn-icon,
+  .earn-tools-link { width: 30px; }
+  .earn-account { font-size: 12px; }
+  .earn-account .earn-i { display: none; }
+  .desk-offer h1 { font-size: 32px; }
+  .desk-offer > p { font-size: 13px; }
+  .desk-sides button { font-size: 13px; }
+  .desk-shape { display: none; }
+  .desk-spot span { display: none; }
+  .desk-label,
+  .desk-figures dt { font-size: 12px; }
+  .desk-figures dd,
+  .desk-price,
+  .desk-result strong { font-size: 20px; }
+  .desk-figures > div + div { padding-left: 12px; }
+  .desk-chartfoot .desk-wide { display: none; }
+  .desk-tiles b { font-size: 14px; }
+  .desk-ladder-foot { font-size: 11px; }
+  .desk-legs { font-size: 12.5px; }
+}

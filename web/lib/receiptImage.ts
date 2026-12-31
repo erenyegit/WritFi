@@ -2,6 +2,8 @@
 
 import { MARK_PATH } from "@/components/Logo";
 
+import { offerPng } from "./earnPicture";
+
 /** A receipt as a picture. No wallet address and no position number, either of which finds the wallet: people post these. */
 export interface ReceiptImage {
   title: string;
@@ -117,26 +119,5 @@ async function draw(r: ReceiptImage): Promise<HTMLCanvasElement | null> {
 /** Offers the picture: the phone's share sheet where it takes files, a download elsewhere. False when neither works. */
 export async function saveReceipt(r: ReceiptImage): Promise<boolean> {
   const canvas = await draw(r);
-  const blob = canvas && (await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/png")));
-  if (!blob) return false;
-  const name = `writ-earn-receipt-${r.day}.png`;
-  if (window.matchMedia("(pointer: coarse)").matches && navigator.canShare) {
-    const files = [new File([blob], name, { type: "image/png" })];
-    if (navigator.canShare({ files })) {
-      try {
-        await navigator.share({ files });
-        return true;
-      } catch (e) {
-        // Closing the share sheet is a choice, not a failure.
-        if ((e as Error).name === "AbortError") return true;
-      }
-    }
-  }
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 3000);
-  return true;
+  return !!canvas && offerPng(canvas, `writ-earn-receipt-${r.day}.png`);
 }

@@ -1,18 +1,18 @@
 "use client";
 
 import type { Market } from "@/lib/api";
-import { daysLeft, localShort, shortDay, weekDay, yearsOf } from "@/lib/earnDates";
+import { daysLeft, daysLeftShort, localShort, shortDay, weekDay } from "@/lib/earnDates";
 import { estimatedPremium } from "@/lib/earnSelection";
-import { fmtDistance, fmtPremium, fmtTimeUtc, fmtUsd0 } from "@/lib/format";
+import { fmtDistance, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsd0 } from "@/lib/format";
 import type { Side } from "@/lib/useTicket";
 
-import { Icon } from "./icons";
+import { BtcCoin, Icon } from "./icons";
 import type { InfoTopic } from "./InfoDialog";
 
 /**
  * Every listed expiry and target with the estimated premium for the amount on
- * screen: a table on a wide page, dates and targets as buttons on a phone. With
- * a budget the BTC behind each cell changes with its target (`sizeAt`).
+ * screen: a table on a wide page, dates and targets as buttons (`tiles`) on a
+ * phone. With a budget the BTC behind each cell changes with its target (`sizeAt`).
  */
 export function Board({
   market,
@@ -21,6 +21,7 @@ export function Board({
   expiry,
   strike,
   sizeAt,
+  tiles = false,
   onSelect,
   onInfo,
 }: {
@@ -31,67 +32,95 @@ export function Board({
   /** null: none chosen yet. */
   strike: number | null;
   sizeAt: (strike: number) => string;
+  tiles?: boolean;
   onSelect: (expiry: number, strike: number | null) => void;
   onInfo: (topic: InfoTopic) => void;
 }) {
   const { strikes, cells } = market[side];
-  const { expiries } = market;
-  const verb = side === "put" ? "buy" : "sell";
+  const { expiries, spot } = market;
   const premium = (i: number, j: number) => {
     const cell = cells[i]?.[j];
     const p = cell ? estimatedPremium(cell.premiumPerBtc, sizeAt(strikes[j])) : null;
-    return p === null ? "—" : `≈${fmtPremium(p)}`;
+    return p === null ? null : fmtPremium(p);
   };
-  const cellName = (i: number, j: number, p: string) =>
-    `${weekDay(expiries[i])}, ${verb} at ${fmtUsd0(strikes[j])}${p === "—" ? "" : `, about ${p.slice(1)} USDC upfront`}`;
+  const distance = (k: number) => (spot.usd > 0 ? fmtDistance(k, spot.usd) : null);
+  const cellName = (i: number, j: number, p: string | null) => {
+    const far = distance(strikes[j]);
+    return `${weekDay(expiries[i])}, ${side === "put" ? "buy" : "sell"} at ${fmtUsd0(strikes[j])}${far ? `, ${far} from the BTC price` : ""}${p === null ? "" : `, about ${p} USDC upfront`}`;
+  };
   const row = expiries.indexOf(expiry);
 
   return (
-    <section className="earn-sheet earn-grid-sheet" aria-label="Choose your price and expiry">
-      <div className="earn-row earn-heading">
-        <h2>Choose your price &amp; expiry</h2>
-        <button type="button" className="earn-help" onClick={() => onInfo("board")}>
-          <span>Est. premiums in USDC</span> <Icon name="info" small />
+    <section className={`desk-ladder ${tiles ? "desk-ladder-tiles" : "desk-ladder-table"}`} aria-label="Target price and expiry">
+      <div className="desk-between desk-ladder-head">
+        <h2>Target price &amp; expiry</h2>
+        <button type="button" className="desk-spot" title="Where this price comes from" onClick={() => onInfo("spot")}>
+          <BtcCoin />
+          <span>BTC/USD</span>
+          <strong>{fmtUsd(spot.usd)}</strong>
         </button>
       </div>
-      <div className="earn-board">
-        <table className="earn-table" aria-label="Estimated premium in USDC by expiry and target price">
+      {tiles ? (
+        <>
+          <div className="desk-dates" role="group" aria-label="Expiry">
+            {expiries.map((e) => (
+              <button key={e} type="button" aria-pressed={e === expiry} onClick={() => onSelect(e, strike)}>
+                {shortDay(e)}
+              </button>
+            ))}
+          </div>
+          <div className="desk-tiles" role="group" aria-label="Target and estimated upfront premium">
+            {strikes.map((k, j) => {
+              const p = premium(row, j);
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  aria-pressed={k === strike}
+                  aria-label={cellName(row, j, p)}
+                  onClick={() => onSelect(expiry, k)}
+                >
+                  <b>{fmtUsd0(k)}</b>
+                  <small>{distance(k)}</small>
+                  <span>{p === null ? "—" : `≈ ${p}`}</span>
+                </button>
+              );
+            })}
+          </div>
+        </>
+      ) : (
+        <table aria-label="Estimated upfront premium in USDC by expiry and target price">
           <thead>
             <tr>
               <th scope="col">
-                Expiry<small>{yearsOf(expiries)}</small>
+                Expiry<small>{fmtTimeUtc(expiry)}</small>
               </th>
               {strikes.map((k) => (
-                <th key={k} scope="col" className={k === strike ? "earn-hi" : undefined}>
+                <th key={k} scope="col" className={k === strike ? "desk-hi" : undefined}>
                   {fmtUsd0(k)}
-                  <small>{fmtDistance(k, market.spot.usd)}</small>
+                  <small>{distance(k)}</small>
                 </th>
               ))}
             </tr>
           </thead>
           <tbody>
             {expiries.map((e, i) => (
-              <tr key={e}>
-                <th scope="row" className={e === expiry ? "earn-hi" : undefined}>
+              <tr key={e} className={e === expiry ? "desk-hi" : undefined}>
+                <th scope="row">
                   {weekDay(e)}
-                  <small>{daysLeft(e, now)}</small>
+                  <span title={`${daysLeft(e, now)} left`}>{daysLeftShort(e, now)}</span>
                 </th>
                 {strikes.map((k, j) => {
                   const p = premium(i, j);
-                  const chosen = e === expiry && k === strike;
                   return (
-                    <td
-                      key={k}
-                      className={`${e === expiry || k === strike ? "earn-hi" : ""} ${chosen ? "earn-sel" : ""}`.trim() || undefined}
-                    >
+                    <td key={k} className={k === strike ? "desk-hi" : undefined}>
                       <button
                         type="button"
-                        className={p.length > 8 ? "earn-rate earn-wide" : "earn-rate"}
-                        aria-pressed={chosen}
+                        aria-pressed={e === expiry && k === strike}
                         aria-label={cellName(i, j, p)}
                         onClick={() => onSelect(e, k)}
                       >
-                        {p}
+                        {p ?? "—"}
                       </button>
                     </td>
                   );
@@ -100,45 +129,14 @@ export function Board({
             ))}
           </tbody>
         </table>
-      </div>
-      <div className="earn-mobile-board">
-        <div className="earn-dates" role="group" aria-label="Expiry">
-          {expiries.map((e) => (
-            <button key={e} type="button" aria-pressed={e === expiry} onClick={() => onSelect(e, strike)}>
-              {shortDay(e)}
-            </button>
-          ))}
-        </div>
-        <div className="earn-row earn-mobile-caption">
-          <b>Target price</b>
-          <span>Est. premium · USDC</span>
-        </div>
-        <div className="earn-targets" role="group" aria-label="Target and upfront premium">
-          {strikes.map((k, j) => {
-            const p = premium(row, j);
-            return (
-              <button
-                key={k}
-                type="button"
-                className={p.length > 8 ? "earn-target earn-wide" : "earn-target"}
-                aria-pressed={k === strike}
-                aria-label={cellName(row, j, p)}
-                onClick={() => onSelect(expiry, k)}
-              >
-                <b>{fmtUsd0(k)}</b>
-                <span>{p}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-      <div className="earn-timebar">
-        <Icon name="clock" small />
-        <span className="earn-clock-text">
-          {weekDay(expiry)} · {fmtTimeUtc(expiry)} / {localShort(expiry)}
-        </span>
-        <button type="button" className="earn-link earn-clock-mode" onClick={() => onInfo("expiry")}>
-          How expiry works
+      )}
+      <div className="desk-between desk-ladder-foot">
+        <button type="button" onClick={() => onInfo("board")}>
+          Est. premiums in USDC <Icon name="info" small />
+        </button>
+        <button type="button" title="How expiry works" onClick={() => onInfo("expiry")}>
+          {!tiles && `${weekDay(expiry)} · `}
+          {fmtTimeUtc(expiry)} / {localShort(expiry)}
         </button>
       </div>
     </section>

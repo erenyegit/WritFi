@@ -4,18 +4,18 @@ import Link from "next/link";
 
 import { txUrl } from "@/lib/addresses";
 import { localStamp, utcStamp } from "@/lib/earnDates";
-import { effectivePrice, leastPremium, PREMIUM_TOLERANCE_BPS, type Terms } from "@/lib/earnScenario";
+import { effectivePrice, leastPremium, PREMIUM_TOLERANCE_BPS, tradesAt, versusHolding, type Terms } from "@/lib/earnScenario";
 import { earnAmounts } from "@/lib/earnSelection";
 import { EXTRA_POSITIONS_PER_DAY } from "@/lib/early/tradePoints";
 import { DECLINED } from "@/lib/errors";
 import { isGridExpiry, SETTLE_AFTER_SEC } from "@/lib/expiry";
-import { fmtPct, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsdcExact, fmtUsdcPair } from "@/lib/format";
+import { fmtPct, fmtPremium, fmtTimeUtc, fmtUsd, fmtUsd0, fmtUsdcExact, fmtUsdcPair, fmtVersus } from "@/lib/format";
 import { txLine } from "@/lib/hooks";
 import { WRITE_LABEL as WRITE, type Earned, type EarnTicket } from "@/lib/useTicket";
 
 import { Detail, EarnDialog, Note } from "./EarnDialog";
 import { Icon } from "./icons";
-import { commitment, lockOf, outcomes, riskLine } from "./words";
+import { cashOf, coinsOf, commitment, furtherOut, lockOf, outcomes, resultAt, riskLine } from "./words";
 
 export { WRITE };
 
@@ -34,6 +34,8 @@ export function TicketDialogs({
   budget,
   unused,
   spot,
+  scenario,
+  onSimulate,
   approving,
   onApproving,
   hidden,
@@ -45,6 +47,9 @@ export function TicketDialogs({
   unused: bigint | null;
   /** The BTC price the risk example is set from. */
   spot: number;
+  /** The BTC price the simulator stands at, where there is one. */
+  scenario?: number;
+  onSimulate?: () => void;
   approving: boolean;
   onApproving: (open: boolean) => void;
   /** The screens about a sent transaction were put away. */
@@ -191,23 +196,38 @@ export function TicketDialogs({
             {failed.error}
           </div>
         )}
-        <div className="earn-quote-head">
-          <div>
-            <small>Signed maker premium</small>
-            <b>{fmtPremium(terms.premium)} USDC</b>
+        <div className="desk-card">
+          <div className="desk-between">
+            <span>GIWA Sepolia · Signed maker quote</span>
+            <span className={left ? undefined : "desk-down"}>{left ? `${left}s left` : "Expired"}</span>
           </div>
-          <div className={`earn-validity${left ? "" : " earn-neg"}`}>{left ? `${left}s left` : "Expired"}</div>
+          <h3>
+            {isPut ? "Buy" : "Sell"} BTC at {fmtUsd0(terms.strike)}
+          </h3>
+          <p>Premium {fmtUsdcExact(terms.premium)} USDC, paid when you sign</p>
         </div>
-        <Detail label="Premium in this quote">{fmtUsdcExact(terms.premium)} USDC</Detail>
-        <Detail label={`Minimum you accept (${fmtPct(PREMIUM_TOLERANCE_BPS / 100)} less)`}>{fmtUsdcExact(least)} USDC</Detail>
-        <Detail label="Commitment">{commitment(terms)}</Detail>
-        <Detail label="You lock">{lockOf(terms)}</Detail>
-        {budget && unused !== null && <Detail label="Unused budget">{fmtUsdcExact(unused)} USDC</Detail>}
+        <Detail label="Target">{fmtUsd0(terms.strike)}</Detail>
         <Detail label="Expiry">{utcStamp(expiry)}</Detail>
         <Detail label="Local time">{localStamp(expiry)}</Detail>
-        <Detail label={`Effective ${isPut ? "buy" : "sale"} price`}>{effective === null ? "—" : fmtUsd(effective)}</Detail>
-        <p className="earn-review-text">{outcomes(terms)}</p>
-        <div className="earn-review-risk">{riskLine(terms, spot, true)}</div>
+        <Detail label="Size">{coinsOf(terms)}</Detail>
+        <Detail label="Collateral">{lockOf(terms)}</Detail>
+        {budget && unused !== null && unused > 0n && <Detail label="Unused budget">{fmtUsdcExact(unused)} USDC</Detail>}
+        <Detail label="Premium in this quote">{fmtUsdcExact(terms.premium)} USDC</Detail>
+        <Detail label={`Minimum you accept (${fmtPct(PREMIUM_TOLERANCE_BPS / 100)} less)`}>{fmtUsdcExact(least)} USDC</Detail>
+        <Detail label={`Effective ${isPut ? "buy" : "sell"} price`}>{effective === null ? "—" : fmtUsd(effective)}</Detail>
+        <Legs terms={terms} scenario={scenario} />
+        {scenario !== undefined && (
+          <p className="earn-review-text">
+            If BTC ends at {fmtUsd0(scenario)}, {resultAt(terms, scenario)}.{" "}
+            <b className={versusHolding(terms, scenario) < 0n ? "desk-down" : "desk-up"}>
+              {fmtVersus(versusHolding(terms, scenario))} USDC
+            </b>{" "}
+            vs holding {token}, premium included.
+          </p>
+        )}
+        <p className="earn-review-risk">
+          {scenario !== undefined && versusHolding(terms, scenario) < 0n ? furtherOut(terms) : riskLine(terms, spot, true)}
+        </p>
         <button
           type="button"
           className="earn-primary"
@@ -222,6 +242,11 @@ export function TicketDialogs({
         >
           {ticket.quoting ? "Getting a fresh quote…" : refresh ? "Refresh quote" : `Sign for at least ${least < 1_000_000n ? fmtUsdcExact(least) : fmtPremium(least)} USDC`}
         </button>
+        {scenario !== undefined && onSimulate && (
+          <button type="button" className="earn-secondary desk-simulate" onClick={onSimulate}>
+            Preview simulation at {fmtUsd0(scenario)} <Icon name="arrow" small />
+          </button>
+        )}
         <button type="button" className="earn-secondary" onClick={back}>
           Edit position
         </button>
@@ -268,6 +293,34 @@ export function TicketDialogs({
   }
 
   return null;
+}
+
+/** Both outcomes at expiry, the simulated one marked. */
+function Legs({ terms, scenario }: { terms: Terms; scenario?: number }) {
+  const { isPut } = terms;
+  const target = fmtUsd0(terms.strike);
+  const trades = scenario === undefined ? null : tradesAt(terms, scenario);
+  const legs = [
+    {
+      when: `BTC ${isPut ? "below" : "above"} ${target}`,
+      then: `${isPut ? "Buy" : "Sell"} ${coinsOf(terms)} for ${cashOf(terms)}`,
+      hit: trades === true,
+    },
+    { when: `BTC at or ${isPut ? "above" : "below"} ${target}`, then: `Get ${lockOf(terms)} back`, hit: trades === false },
+  ];
+  return (
+    <dl className="desk-ways">
+      {legs.map((l) => (
+        <div key={l.when} className={l.hit ? "desk-hit" : undefined}>
+          <dt>
+            {l.when}
+            {l.hit && scenario !== undefined && <small>Simulated at {fmtUsd0(scenario)}</small>}
+          </dt>
+          <dd>{l.then}</dd>
+        </div>
+      ))}
+    </dl>
+  );
 }
 
 /** The Writ Points Early access counted for this opening. */

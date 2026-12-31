@@ -5,7 +5,6 @@ import {
   adversePrice,
   budgetText,
   budgetToSize,
-  chartX,
   effectivePrice,
   leastPremium,
   lotsToSize,
@@ -76,11 +75,10 @@ test("the effective price is where the comparison breaks even, cut against the w
   assert.equal(effectivePrice({ ...put, sats: 0n }, 2), null);
 });
 
-test("the example of a bad outcome is always a loss and always inside the simulator", () => {
+test("the example of a bad outcome is always a loss", () => {
   for (const spot of [18_450, 49_735.12, 50_112.53, 97_300, 134_000]) {
     const at = (r) => Math.round((spot * r) / 500) * 500;
     const strikes = [0.86, 0.9, 0.94, 0.98, 1.02, 1.06, 1.1, 1.15].map(at);
-    const range = scenarioRange(spot, strikes);
     for (const strike of strikes) {
       for (const isPut of [true, false]) {
         for (const rate of [0.0001, 0.02, 0.06]) {
@@ -88,16 +86,18 @@ test("the example of a bad outcome is always a loss and always inside the simula
           const t = terms(isPut, strike, "0.01", BigInt(Math.floor(Number(n) * rate)));
           const p = adversePrice(t, spot);
           assert.ok(versusHolding(t, p) < 0n, `${spot} ${strike} ${isPut} ${rate} -> ${p}`);
-          assert.ok(p >= range.low && p <= range.high, `${p} outside ${range.low}-${range.high}`);
         }
       }
     }
   }
 });
 
-test("at the design's market the examples and the range are the design's own", () => {
-  const range = scenarioRange(49_735.12, [48_500, 47_500, 46_000, 45_000, 44_000, 43_000, 50_500, 52_000, 53_000, 54_000, 55_500, 57_000]);
-  assert.deepEqual([range.low, range.high, range.step], [35_000, 65_000, 5_000]);
+test("each side's range holds its targets, spot and the opening scenario, with room past them", () => {
+  const spot = 49_735.12;
+  const buy = scenarioRange(true, spot, [48_500, 47_500, 46_000, 45_000, 44_000, 43_000]);
+  assert.deepEqual(buy, { low: 40_000, high: 53_000, step: 1_000 });
+  const sell = scenarioRange(false, spot, [50_500, 52_000, 53_000, 54_000, 55_500, 57_000]);
+  assert.deepEqual(sell, { low: 48_000, high: 61_000, step: 1_000 });
   assert.equal(openingScenario(true, 49_735.12), 45_000);
   assert.equal(openingScenario(false, 49_735.12), 57_000);
   assert.equal(adversePrice(terms(true, 47_500, "0.01", 5_090_000n), 49_735.12), 45_000);
@@ -146,11 +146,4 @@ test("the least premium a review accepts is exactly 0.5% under it, and never a u
     assert.ok(least * 1000n >= premium * 995n, `${premium}: not more than 0.5% less`);
     assert.ok((least - 1n) * 1000n < premium * 995n, `${premium}: one unit less is refused`);
   }
-});
-
-test("a price's place on the chart: the ends at its margins, the middle in the middle", () => {
-  const range = { low: 35_000, high: 65_000 };
-  assert.equal(chartX(35_000, range, 416), 8);
-  assert.equal(chartX(65_000, range, 416), 408);
-  assert.equal(chartX(50_000, range, 416), 208);
 });

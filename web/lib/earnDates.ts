@@ -45,3 +45,6 @@ export function daysLeft(ts: number, now: number) {
   }
   return `${days} day${days === 1 ? "" : "s"}`;
 }
+
+/** The same for a narrow column: "8d", or "7h" on the last day. */
+export const daysLeftShort = (ts: number, now: number) => daysLeft(ts, now).replace(/ (\w).*/, "$1");

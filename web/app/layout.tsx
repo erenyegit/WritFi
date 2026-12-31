@@ -3,6 +3,7 @@ import localFont from "next/font/local";
 
 import "./globals.css";
 import "./earn.css";
+import "./desk.css";
 import "./portfolio.css";
 import "./points.css";
 import "./settlements.css";
@@ -44,11 +45,24 @@ const geo = localFont({
   variable: "--font-geo",
 });
 
-// The Earn page's text and figures: Manrope, with Outfit left for the name in its header.
-const manrope = localFont({
-  src: "./fonts/manrope-latin.woff2",
-  weight: "200 800",
-  variable: "--font-manrope",
+// The desk (Earn, Portfolio, Settlements, Writ Points): Space Grotesk for headlines and
+// large figures, IBM Plex Sans for text, IBM Plex Mono for tables and charts.
+const deskDisplay = localFont({
+  src: "./fonts/space-grotesk.woff2",
+  weight: "300 700",
+  variable: "--font-desk-display",
+});
+
+const deskText = localFont({
+  src: "./fonts/ibm-plex-sans.woff2",
+  weight: "100 700",
+  variable: "--font-desk-text",
+});
+
+const deskMono = localFont({
+  src: "./fonts/ibm-plex-mono-500.woff2",
+  weight: "500",
+  variable: "--font-desk-mono",
 });
 
 export const metadata: Metadata = {
@@ -72,7 +86,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-theme="day"
-      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable} ${manrope.variable}`}
+      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable} ${deskDisplay.variable} ${deskText.variable} ${deskMono.variable}`}
       suppressHydrationWarning
     >
       <head>

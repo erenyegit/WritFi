@@ -1,25 +1,28 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useAccount } from "wagmi";
 
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
 import { useInviteRef } from "@/lib/early/client";
-import { openingScenario, scenarioRange } from "@/lib/earnScenario";
-import { fmtBtc, fmtUsd } from "@/lib/format";
+import { shortDay } from "@/lib/earnDates";
+import { openingScenario, scenarioRange, type Terms } from "@/lib/earnScenario";
+import { fmtBtc, fmtBtc8, fmtPremium, fmtUsd, fmtUsd0, fmtUsdcExact } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { marketFull, marketFullText } from "@/lib/marketFull";
 import { askedStrike } from "@/lib/positionView";
 import { useAmount } from "@/lib/useAmount";
-import { useTicket, type Side } from "@/lib/useTicket";
+import { useTicket, type EarnTicket, type Side } from "@/lib/useTicket";
 import { WALLET_PAGE_CHANGED } from "@/lib/walletLinks";
 
 import { Board } from "./earn/Board";
-import { BtcCoin, Icon, PlotMark } from "./earn/icons";
+import { Icon, PlotMark } from "./earn/icons";
 import { InfoDialog, type InfoTopic } from "./earn/InfoDialog";
 import { Receipt } from "./earn/Receipt";
+import { SimulationDialog, type Simulation } from "./earn/SimulationDialog";
 import { Simulator } from "./earn/Simulator";
+import { coinsOf } from "./earn/words";
 import { TestPosition } from "./TestPosition";
 
 /** Spot this far from where the simulator's scale was set moves the scale with it. */
@@ -30,20 +33,20 @@ export function EarnExperience() {
   const { market, error } = useMarket();
   if (market) return <EarnDesk market={market} error={error} />;
   return (
-    <div className="earn-wrap earn-main">
-      <Intro spot={null} />
-      <div className="earn-layout">
-        <div className="earn-market">
-          <Sides side="put" />
-          <section className="earn-sheet earn-grid-sheet earn-empty" role="status">
-            {error ? `Market unavailable (${error}). Retrying automatically.` : "Loading prices and premiums…"}
+    <>
+      <div className="desk-sky">
+        <div className="earn-wrap desk-hero desk-hero-plain">
+          <section className="desk-offer">
+            <Sides side="put" />
+            <h1>Earn on Bitcoin</h1>
+            <p>Choose a price you’d buy or sell at. Receive a premium upfront.</p>
           </section>
         </div>
-        <aside className="earn-sheet earn-empty" aria-label="Your position">
-          Your position will appear here.
-        </aside>
       </div>
-    </div>
+      <p className="earn-wrap desk-loading" role="status">
+        {error ? `Market unavailable (${error}). Retrying automatically.` : "Loading prices and premiums…"}
+      </p>
+    </>
   );
 }
 
@@ -148,18 +151,13 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
   /** The spot its scale and examples are set from: it stays put while BTC ticks. */
   const [anchor, setAnchor] = useState(market.spot.usd);
   if (Math.abs(market.spot.usd / anchor - 1) > RESCALE) setAnchor(market.spot.usd);
-  const range = scenarioRange(anchor, [...market.put.strikes, ...market.call.strikes]);
+  const range = scenarioRange(side === "put", anchor, strikes);
   const [scenario, setScenario] = useState<Record<Side, number | null>>({ put: null, call: null });
   const price = Math.min(range.high, Math.max(range.low, scenario[side] ?? openingScenario(side === "put", anchor)));
-  const priceField = useRef<HTMLInputElement>(null);
-  const showExample = (p: number) => {
-    setScenario((all) => ({ ...all, [side]: p }));
-    // Once the new price is drawn, so the field opens on it.
-    requestAnimationFrame(() => {
-      const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      priceField.current?.closest("section")?.scrollIntoView({ block: "center", behavior: still ? "instant" : "smooth" });
-      priceField.current?.focus({ preventScroll: true });
-    });
+  /** The simulation on screen: the terms and price it was opened with, whatever the quote does meanwhile. */
+  const [simulation, setSimulation] = useState<Simulation | null>(null);
+  const simulate = () => {
+    if (ticket.terms && expiry !== null) setSimulation({ terms: ticket.terms, price, expiry, range });
   };
 
   const [topic, setTopic] = useState<InfoTopic | null>(null);
@@ -170,8 +168,12 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
         {marketFullText(now)} <Link href="/positions">See your positions</Link>
       </span>
     ),
-    missed !== null &&
-      `Your earlier target, ${fmtUsd(missed, Number.isInteger(missed) ? 0 : 2)}, is no longer listed. Choose a new target below; your amount, ${amount.text} BTC, is kept.`,
+    missed !== null && (
+      <>
+        <b>{fmtUsd(missed, Number.isInteger(missed) ? 0 : 2)} is no longer offered.</b> We kept your size. Select a new target
+        for this expiry.
+      </>
+    ),
     gone && "That price or date is no longer listed. We selected an available alternative; your amount is unchanged.",
     beta?.state === "closed" && (
       <>
@@ -185,105 +187,135 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
     beta?.service.settlement === "late" && "Settlement is delayed; check Portfolio for your position.",
   ].filter(Boolean);
 
+  const board = expiry !== null && strikes.length > 0 && {
+    market,
+    side,
+    now,
+    expiry,
+    strike,
+    sizeAt: amount.sizeAt,
+    onSelect: choose,
+    onInfo: setTopic,
+  };
+
   return (
     <>
-      {alerts.length > 0 && (
-        <div className="earn-wrap earn-alerts" role="status">
-          {alerts.map((a, i) => (
-            <p key={i}>{a}</p>
-          ))}
-        </div>
-      )}
-      <div className="earn-wrap earn-main">
-        <Intro spot={market.spot.usd} onSpot={() => setTopic("spot")} />
-        <div className="earn-layout">
-          <div className="earn-market">
-            <Sides side={side} onPick={pickSide} />
-            {expiry !== null && strikes.length > 0 ? (
-              <Board
-                market={market}
-                side={side}
-                now={now}
-                expiry={expiry}
-                strike={strike}
-                sizeAt={amount.sizeAt}
-                onSelect={choose}
-                onInfo={setTopic}
-              />
-            ) : (
-              <section className="earn-sheet earn-grid-sheet earn-empty">No prices are listed for this side right now.</section>
-            )}
-            {listed && (
-              <Simulator
-                terms={ticket.terms}
-                firm={ticket.firm}
-                isPut={side === "put"}
-                strike={strike}
-                spot={market.spot.usd}
-                price={price}
-                range={range}
-                onPrice={(p) => setScenario((all) => ({ ...all, [side]: p }))}
-                inputRef={priceField}
-              />
-            )}
+      <div className="desk-sky">
+        {alerts.length > 0 && (
+          <div className="earn-wrap desk-alerts" role="status">
+            {alerts.map((a, i) => (
+              <p key={i}>{a}</p>
+            ))}
           </div>
-          {missed !== null ? (
-            <aside className="earn-sheet earn-empty" aria-label="Your position" data-testid="earn-choose">
-              Choose a target price to see your premium.
-            </aside>
-          ) : (
-            <Receipt
-              ticket={ticket}
-              amount={amount}
-              spot={anchor}
-              marketError={error}
-              onInfo={setTopic}
-              onExample={showExample}
-              onOtherSide={otherHasRoom ? () => pickSide(other) : undefined}
+        )}
+        <div className={`earn-wrap desk-hero${listed ? "" : " desk-hero-plain"}`}>
+          <section className="desk-offer" aria-label="Your offer">
+            <Sides side={side} onPick={pickSide} />
+            {listed ? (
+              <h1>
+                {side === "put" ? "Buy at" : "Sell at"} <span>{fmtUsd0(strike)}</span>
+              </h1>
+            ) : (
+              <h1>{missed !== null ? "Choose a new target" : "Earn on Bitcoin"}</h1>
+            )}
+            {!listed && (
+              <p>
+                {missed !== null && expiry !== null
+                  ? `${side === "put" ? "Buy" : "Sell"} ${amount.text} BTC · ${shortDay(expiry)}`
+                  : "No prices are listed for this side right now."}
+              </p>
+            )}
+            {board && <Board {...board} tiles />}
+            {listed && <Offer ticket={ticket} terms={ticket.terms} />}
+          </section>
+          {listed && (
+            <Simulator
+              terms={ticket.terms}
+              firm={ticket.firm}
+              isPut={side === "put"}
+              strike={strike}
+              expiry={expiry}
+              spot={market.spot.usd}
+              price={price}
+              range={range}
+              onPrice={(p) => setScenario((all) => ({ ...all, [side]: p }))}
+              onPreview={simulate}
             />
           )}
         </div>
       </div>
+      {board && (
+        <div className={`earn-wrap desk-tray${listed ? "" : " desk-tray-plain"}`}>
+          <Board {...board} />
+          {listed && (
+            <Receipt
+              ticket={ticket}
+              amount={amount}
+              spot={anchor}
+              scenario={price}
+              marketError={error}
+              onInfo={setTopic}
+              onSimulate={simulate}
+              onOtherSide={otherHasRoom ? () => pickSide(other) : undefined}
+            />
+          )}
+        </div>
+      )}
       <TestPosition market={market} now={now} />
       {topic && <InfoDialog topic={topic} onTopic={setTopic} market={market} ticket={ticket} spot={anchor} />}
+      {simulation && (
+        <SimulationDialog
+          {...simulation}
+          back={ticket.stage === "review" ? "Back to review" : "Back to Earn"}
+          onClose={() => setSimulation(null)}
+        />
+      )}
     </>
   );
 }
 
-function Intro({ spot, onSpot }: { spot: number | null; onSpot?: () => void }) {
+/** The commitment in one sentence, and its two figures. */
+function Offer({ ticket, terms }: { ticket: EarnTicket; terms: Terms | null }) {
+  const { isPut, strike, expiry, firm } = ticket;
   return (
-    <div className="earn-intro">
-      <div>
-        <h1>Earn on Bitcoin</h1>
-        <p>Choose a price you’d buy or sell at. Receive a premium upfront.</p>
-      </div>
-      <button type="button" className="earn-spot" onClick={onSpot} disabled={!onSpot}>
-        <BtcCoin />
-        <span>
-          <small>BTC / USD</small>
-          <b>{spot === null ? "—" : fmtUsd(spot)}</b>
-        </span>
-        <Icon name="info" small />
-      </button>
-    </div>
+    <>
+      <p>
+        If BTC ends {isPut ? "below" : "above"} your target on <b>{shortDay(expiry)}</b>, you must {isPut ? "buy" : "sell"}{" "}
+        <b>{terms ? coinsOf(terms) : "BTC"}</b> at <b>{fmtUsd0(strike)}</b>. Otherwise, you get your {isPut ? "USDC" : "BTC"} back.
+      </p>
+      <dl className="desk-figures">
+        <div>
+          <dt>You lock</dt>
+          <dd>
+            {terms ? (isPut ? fmtUsdcExact(terms.notional) : fmtBtc8(terms.sats)) : "—"} <span>{isPut ? "USDC" : "BTC"}</span>
+          </dd>
+        </div>
+        <div>
+          <dt>{firm ? "Signed maker premium" : "Est. upfront premium"}</dt>
+          <dd>
+            {terms ? `${firm ? "" : "≈ "}${fmtPremium(terms.premium)}` : "—"} <span>USDC</span>
+          </dd>
+        </div>
+      </dl>
+    </>
   );
 }
 
 function Sides({ side, onPick }: { side: Side; onPick?: (side: Side) => void }) {
   return (
-    <div className="earn-sides" role="group" aria-label="Choose your commitment">
-      {(["put", "call"] as const).map((s) => (
-        <button key={s} type="button" className="earn-side" aria-pressed={s === side} onClick={() => onPick?.(s)}>
-          <PlotMark isPut={s === "put"} />
-          <span>
-            <b>{s === "put" ? "Buy BTC lower" : "Sell BTC higher"}</b>
-            <small>{s === "put" ? "Lock USDC" : "Lock BTC"}</small>
-          </span>
-          <i className="earn-check">
-            <Icon name="tick" />
-          </i>
-        </button>
-      ))}
+    <div className="desk-sides">
+      <div role="group" aria-label="Direction">
+        {(["put", "call"] as const).map((s) => (
+          <button key={s} type="button" aria-pressed={s === side} onClick={() => onPick?.(s)}>
+            <PlotMark isPut={s === "put"} />
+            {s === "put" ? "Buy BTC" : "Sell BTC"}
+          </button>
+        ))}
+      </div>
+      <a href="#how" title="How Earn works">
+        {side === "put" ? "Write a put" : "Write a call"}
+        <Icon name="info" small />
+      </a>
     </div>
   );
 }
