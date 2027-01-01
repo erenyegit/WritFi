@@ -8,7 +8,9 @@ import { useAccount } from "wagmi";
 
 import { PositionState } from "@/lib/abi";
 import { txUrl } from "@/lib/addresses";
+import { useWeekVisit } from "@/lib/early/weekVisit";
 import { shortDay } from "@/lib/earnDates";
+import { DAY } from "@/lib/expiry";
 import { fmtAge, fmtBtc8, fmtUsd, fmtUsdcExact, shortAddr } from "@/lib/format";
 import { useMarket, useNow } from "@/lib/hooks";
 import { missingText, PORTFOLIO_TEXT, portfolioView } from "@/lib/portfolioView";
@@ -290,6 +292,8 @@ function Book({
   }, [place.receipt]);
 
   const view = portfolioView({ ids, idsFailed, rows, rowsFailed });
+  // The weekly path's visit: this wallet's own positions, on screen.
+  useWeekVisit(addr, own && view.kind === "list", Math.floor(now / DAY));
   if (view.kind === "reading" || view.kind === "ids_failed" || view.kind === "details_failed") {
     return (
       <>

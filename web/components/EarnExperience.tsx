@@ -6,6 +6,7 @@ import { useAccount } from "wagmi";
 
 import { amountNote } from "@/lib/amountNote";
 import { getBetaStatus, type BetaStatus, type Market } from "@/lib/api";
+import { countOnce } from "@/lib/countOnce";
 import { useInviteRef } from "@/lib/early/client";
 import { shortDay } from "@/lib/earnDates";
 import { openingScenario, scenarioRange, type Terms } from "@/lib/earnScenario";
@@ -163,8 +164,15 @@ function EarnDesk({ market, error }: { market: Market; error: string | null }) {
 
   const [topic, setTopic] = useState<InfoTopic | null>(null);
 
+  const full = marketFull(market.limits);
+  useEffect(() => {
+    if (!full) return;
+    countOnce("full_seen");
+    if (address) countOnce("full_wallet");
+  }, [full, address]);
+
   const alerts = [
-    marketFull(market.limits) && (
+    full && (
       <span data-testid="earn-full-notice">
         {marketFullText(now)} <Link href="/positions">See your positions</Link>
       </span>

@@ -83,7 +83,9 @@ export function PositionCard({
               <b>{stage === "fixed" ? "Awaiting price" : "Settling"}</b> ·{" "}
               {stage === "fixed"
                 ? `It settles by itself from ${fmtTimeUtc(expiry + SETTLE_AFTER_SEC)}.`
-                : "It settles by itself. Settling it now costs a little gas."}
+                : own
+                  ? "It settles by itself. Settling it now costs a little gas."
+                  : "It settles by itself."}
             </p>
             {error && (
               <p className="earn-neg" role="alert">
@@ -93,7 +95,7 @@ export function PositionCard({
           </div>
         )}
         <div className="pf-tools">
-          {stage === "due" && (
+          {stage === "due" && own && (
             <button type="button" className="pf-button" disabled={busy} onClick={settle}>
               {busy ? "Settling…" : "Settle now"}
             </button>

@@ -182,6 +182,8 @@ export interface TradeCount {
   capped: number;
   /** Set when the wallet earns no WP (wpHold.ts, wpStop.ts): its positions are counted with none. */
   held?: true;
+  /** Once the weekly path pays: of `counted`, the positions opened before it. */
+  earlier?: number;
 }
 
 /**
@@ -214,13 +216,22 @@ export async function countTrades(
     firstStep: (q: Q, firstPosition: string) => Promise<number>;
     /** WP held after a review, or stopped: count the positions, credit none and leave the step alone. */
     held?: boolean;
+    /**
+     * Set once the weekly path pays instead (weekly.ts): positions up to `last`
+     * were opened before it and earn as ever; later ones are counted with no WP
+     * here. While `final` is false a later one may still turn out to be an
+     * earlier position, so it is left for the next count.
+     */
+    earlier?: { last: bigint; final: boolean };
   },
 ): Promise<TradeCount> {
   const { address, chainId, contract } = input;
   const [me] = await q(`select address from early_users where address = $1 for update`, [address]);
   if (!me) throw new Error("no early access account for this wallet");
 
-  const ids = [...new Set(input.ids)].sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
+  const { earlier } = input;
+  const later = (id: string) => !!earlier && BigInt(id) > earlier.last;
+  const ids = [...new Set(input.ids)].filter((id) => !later(id) || earlier!.final).sort((a, b) => (BigInt(a) < BigInt(b) ? -1 : BigInt(a) > BigInt(b) ? 1 : 0));
   // What the wallet has so far, and its extra positions credited today: the
   // credited rows counted since 00:00 UTC, less the first-position step's own
   // row when that was counted today too (and credited: it is not on a wallet that was blocked then).
@@ -233,7 +244,6 @@ export async function countTrades(
        from early_trades where address = $1 and chain_id = $2 and contract = $3`,
     [address, chainId, contract],
   );
-  const before = had?.before ?? 0;
   let extraToday = Math.max(0, had?.extra_today ?? 0);
   const tiers = tradeTiersAt(Number(had?.now_ms ?? Date.now()));
   const perDay = positionsPerDay(tiers);
@@ -250,12 +260,16 @@ export async function countTrades(
     ).map((r) => r.position),
   );
 
+  // The wallet's first position is the first that earns under these rules: a later one takes no place.
+  const before = earlier ? [...known].filter((id) => !later(id)).length : (had?.before ?? 0);
+
   const added: { position: string; first: boolean; credited: boolean; wp: number }[] = [];
   for (const id of ids) {
     if (known.has(id)) continue;
-    const first = before + added.length === 0;
-    const wp = first || input.held ? 0 : extraPositionWp(extraToday, tiers);
-    const credited = !input.held && (first || extraToday < perDay);
+    const weekly = later(id);
+    const first = before + added.length === 0 && !weekly;
+    const wp = first || weekly || input.held ? 0 : extraPositionWp(extraToday, tiers);
+    const credited = !input.held && !weekly && (first || extraToday < perDay);
     const fromTx = input.tx && input.tx.ids.includes(id) ? input.tx.hash : null;
     const rows = await q(
       `insert into early_trades (chain_id, contract, position, address, tx_hash, credited, wp)
@@ -274,7 +288,7 @@ export async function countTrades(
     [address, chainId, contract],
   );
   const counted = mine.length;
-  const step = counted > 0 && !input.held ? await input.firstStep(q, mine[0].position) : 0;
+  const step = counted > 0 && !input.held && !later(mine[0].position) ? await input.firstStep(q, mine[0].position) : 0;
   const extra = added.reduce((n, a) => n + (a.first ? 0 : a.wp), 0);
   if (extra > 0) await q(`update early_users set points = points + $2 where address = $1`, [address, extra]);
 
@@ -282,7 +296,8 @@ export async function countTrades(
     counted,
     added: added.map((a) => ({ position: a.position, points: a.first ? step : a.wp })),
     points: step + extra,
-    capped: input.held ? 0 : added.filter((a) => !a.credited).length,
+    capped: input.held ? 0 : added.filter((a) => !a.credited && !later(a.position)).length,
     ...(input.held ? { held: true as const } : {}),
+    ...(earlier ? { earlier: mine.filter((m) => !later(m.position)).length } : {}),
   };
 }

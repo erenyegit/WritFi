@@ -3,10 +3,13 @@ import path from "node:path";
 
 import postgres from "postgres";
 
+import { SETTLEMENT_SCHEMA } from "../settlementBook";
+import { COUNT_SCHEMA } from "../siteCounts";
 import { EarlyUnavailable } from "./errors";
 import { CONTEST_SCHEMA } from "./contest";
 import { REPLY_SCHEMA } from "./replyQuest";
 import { TRADE_SCHEMA } from "./tradePoints";
+import { WEEKLY_SCHEMA } from "./weeklyStore";
 import { PENDING_SCHEMA } from "./wpPending";
 import { STOP_SCHEMA } from "./wpStop";
 
@@ -153,6 +156,12 @@ const SCHEMA = [
   ...STOP_SCHEMA,
   // The first position's WP while its day is still to be checked (wpPending.ts).
   ...PENDING_SCHEMA,
+  // The weekly path: positions sent in, its steps, each week worked out and what was paid (weeklyStore.ts).
+  ...WEEKLY_SCHEMA,
+  // Daily visit totals, with nothing about who (siteCounts.ts).
+  ...COUNT_SCHEMA,
+  // Friday positions and their settlements, for the Settlement Center (settlementBook.ts).
+  ...SETTLEMENT_SCHEMA,
   // Posts read from X once each: who wrote them and which invite codes they carry (see xpost.ts).
   `create table if not exists early_x_posts (
     post_id     text primary key,

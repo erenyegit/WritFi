@@ -24,6 +24,8 @@ const STUBS = {
       useCallback = (f, d) => r().useMemo(() => f, d), useEffect = (f, d) => r().useEffect(f, d),
       useLayoutEffect = useEffect, useId = () => "id";`,
   wagmi: `export const useAccount = () => ({}), usePublicClient = () => undefined, useSignMessage = () => ({});`,
+  // No transaction is ever sent from a test; any other hook of that file is an error here.
+  "@/lib/hooks": `export const useTx = () => ({ busy: false, state: { status: "idle" }, send: async () => null });`,
   "@/components/WalletButton": `export const WalletButton = () => null;`,
   "next/link": `export default "a";`,
 };

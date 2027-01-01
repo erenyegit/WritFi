@@ -192,6 +192,15 @@ export function isAdmin(req: NextRequest) {
   return equal(given, token);
 }
 
+/** The weekly path's own job (api/early/week): its own secret, good for nothing else. */
+export function isWeekSender(req: NextRequest) {
+  const token = process.env.EARLY_WEEK_TOKEN;
+  if (!token || token.length < 32) {
+    throw new EarlyUnavailable("The weekly path is not configured on this deployment (EARLY_WEEK_TOKEN).");
+  }
+  return equal(req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "", token);
+}
+
 /** The points watch, sending wallets to stop (wpStop.ts): its own secret, good for nothing else. */
 export function isStopSender(req: NextRequest) {
   const token = process.env.EARLY_STOPS_TOKEN;
