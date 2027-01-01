@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { lastExpiry, WEEK as WEEK_SEC } from "./lib/expiry";
 import type { ExpiryRecord, SettlementBook } from "./lib/settlements";
+import chainBook from "./preview-settlements.json";
 
 /**
  * PREVIEW ONLY. This file is not part of the Earn change and must not reach
@@ -17,8 +18,10 @@ import type { ExpiryRecord, SettlementBook } from "./lib/settlements";
  *   points, no cron.
  * - Nobody can sign in here, so Writ Points shows a made-up account over the
  *   live site's signed-out answer. /early?sample=<name> picks which (SAMPLES).
- * - The Settlement Center's records are made up too, and the page says so.
- *   /settlements?sample=<done|settling|waiting|incomplete|unread|none> picks the latest one's state.
+ * - The Settlement Center shows the contract's own records, read once from the
+ *   chain by this page's reader (preview-settlements.json; not refreshed here).
+ *   /settlements?sample=<done|settling|waiting|incomplete|unread|none> shows
+ *   made-up ones instead, which the page says, and ?sample=real goes back.
  */
 const LIVE = "https://writ.fi";
 const READS = new Set([
@@ -88,6 +91,7 @@ function sampleSteps(expiry: number, first: number, took: number, settled: numbe
 }
 const BOOKS = new Set(["done", "settling", "waiting", "incomplete", "unread", "none"]);
 const BOOK_COOKIE = "earn_preview_settlements";
+const REAL = "real";
 function sampleBook(name: string): SettlementBook {
   const now = Math.floor(Date.now() / 1000);
   const latest = lastExpiry(now);
@@ -198,7 +202,7 @@ export async function middleware(req: NextRequest) {
 
   if (pathname === "/api/settlements" && req.method === "GET") {
     const name = req.cookies.get(BOOK_COOKIE)?.value ?? "";
-    return Response.json(sampleBook(BOOKS.has(name) ? name : "done"), { headers: QUIET });
+    return Response.json(BOOKS.has(name) ? sampleBook(name) : chainBook, { headers: QUIET });
   }
 
   if (pathname.startsWith("/api/")) {
@@ -221,6 +225,6 @@ export async function middleware(req: NextRequest) {
   const sample = pathname === "/early" ? sampleOf(req.nextUrl.searchParams.get("sample")) : null;
   if (sample) res.headers.append("Set-Cookie", `${SAMPLE_COOKIE}=${sample}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
   const book = pathname === "/settlements" ? req.nextUrl.searchParams.get("sample") : null;
-  if (book && BOOKS.has(book)) res.headers.append("Set-Cookie", `${BOOK_COOKIE}=${book}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
+  if (book && (book === REAL || BOOKS.has(book))) res.headers.append("Set-Cookie", `${BOOK_COOKIE}=${book}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${WEEK}`);
   return res;
 }
