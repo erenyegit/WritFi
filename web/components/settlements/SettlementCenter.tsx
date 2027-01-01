@@ -348,7 +348,7 @@ function History({ list, asOf }: { list: ExpiryRecord[]; asOf: number }) {
             <span className="st-cell">
               <i>Positions settled</i>
               <span>
-                {count(r.settled)} {(r.total || r.settled) && <em>/ {count(r.total)}</em>}
+                {count(r.settled)} {r.total || r.settled ? <em>/ {count(r.total)}</em> : null}
               </span>
             </span>
             <span className="st-cell">

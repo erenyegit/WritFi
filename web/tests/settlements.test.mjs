@@ -197,6 +197,13 @@ test("page: a Friday without positions says that, with no figures, price or bar"
   assert.deepEqual([charts(ui).length, bars(ui).length], [0, 0]);
 });
 
+test("page: in the list a Friday without positions has one 0, and one not read yet has none", async (t) => {
+  const empty = record({ ...NOTHING, expiry: DEC25 - 2 * WEEK, total: 0, settled: 0, steps: [] });
+  const { ui } = await open(t, { current: book(empty, record()) });
+  const rows = ui.text().split("Past expiries")[1];
+  assert.match(rows, /Dec 18, 2026.*Positions settled\s*—\s*Completed\s*—\s*Not read yet.*Dec 11, 2026.*Positions settled\s*0\s*Completed\s*—\s*No positions/);
+});
+
 test("page: a failed read says so, keeps the last good records, and recovers", async (t) => {
   const answer = { current: null };
   const { ui, refresh } = await open(t, answer);
