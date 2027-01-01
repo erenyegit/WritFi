@@ -113,6 +113,7 @@
 .pf-lookup .pf-link { min-height: 42px; }
 
 .pf-queue { display: grid; grid-template-columns: 1fr 1.1fr; gap: 28px; margin-top: 34px; padding: 22px 0; border-block: 1px solid var(--line); color: var(--sub); font-size: 14px; line-height: 1.5; }
+.pf-queue:last-child { border-bottom: 0; }
 .pf-queue h2 { margin-bottom: 6px; font-size: 20px; font-weight: 560; color: var(--text); }
 .pf-queue-list { align-self: center; display: grid; gap: 10px; }
 .pf-queue-list li { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 11px 0; }
