@@ -11,6 +11,7 @@ import {
   postQuestOpen,
   settledPostId,
   testnetQuestOpen,
+  weeklyFor,
   xConnectOpen,
 } from "@/lib/early/store";
 import { firstOptionWaits } from "@/lib/early/wpPending";
@@ -28,6 +29,7 @@ export async function GET(req: NextRequest) {
     const settled = settledPostId();
     // The contest's settings live in the database: none while it is not reachable, which shows no contest.
     const contest = await contestState().catch(() => null);
+    const weekly = await weeklyFor(address);
     return NextResponse.json(
       {
         account,
@@ -40,6 +42,7 @@ export async function GET(req: NextRequest) {
         fridayPost: friday ? `${X_URL}/status/${friday}` : null,
         settledPost: settled ? `${X_URL}/status/${settled}` : null,
         contest: contest?.post ? contest : null,
+        ...(weekly ? { weekly } : {}),
       },
       { headers: noStore },
     );
