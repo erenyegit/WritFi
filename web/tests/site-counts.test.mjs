@@ -1,8 +1,9 @@
 // node --test web/tests
 //
 // The daily visit totals: what a browser sends and how often, what the route
-// takes, and that the sums reach the database once and hold nothing else. With
-// WRIT_TEST_PG set, the database part runs on that Postgres too.
+// takes, that its limit keeps no address, and that the sums reach the database
+// once and hold nothing else. With WRIT_TEST_PG set, the database part runs on
+// that Postgres too.
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { registerHooks } from "node:module";
@@ -21,6 +22,7 @@ registerHooks({
   },
 });
 const { COUNT_SCHEMA, counter, namesIn } = await import("../lib/siteCounts.ts");
+const { windowLimit } = await import("../lib/countLimit.ts");
 
 const T = Date.UTC(2027, 0, 5, 12);
 const manual = () => {
@@ -49,6 +51,22 @@ test("a rush is one statement, a new day a new row, and a failed write is added 
   assert.deepEqual(calls.at(-1), [["2027-01-05", "2027-01-06"], ["visit", "connect"], ["501", "1"]]);
   await c.flush();
   assert.equal(calls.length, 2, "nothing to write, nothing asked");
+});
+
+test("the counter's limit: so many a minute for each caller, and no address in memory", (t) => {
+  const { later, jobs } = manual();
+  const kept = t.mock.method(Map.prototype, "set").mock;
+  const allow = windowLimit(30, 60_000, later);
+  const ids = () => new Set(kept.calls.map((c) => c.arguments[0]));
+  const many = (caller, n) => Array.from({ length: n }, () => allow(caller)).filter(Boolean).length;
+  assert.deepEqual([many("count:203.0.113.7", 40), many("count:203.0.113.8", 1)], [30, 1], "one caller's limit is not another's");
+  assert.equal(ids().size, 2);
+  for (const id of ids()) assert.match(id, /^[\w-]{43}$/, "a digest, not an address");
+  assert.equal(jobs.length, 1, "one end for the window, however many call");
+  jobs[0]();
+  const before = ids();
+  assert.equal(many("count:203.0.113.7", 40), 30, "a new window");
+  assert.equal(ids().size, before.size + 1, "the same caller cannot be told from a new one");
 });
 
 const databases = { pglite: async () => { const db = await PGlite.create(); return { q: async (t, p) => (await db.query(t, p)).rows, end: () => db.close() }; } };

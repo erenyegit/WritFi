@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server";
 
-import { allow, clientKey } from "@/lib/desk/ratelimit";
+import { windowLimit } from "@/lib/countLimit";
+import { clientKey } from "@/lib/desk/ratelimit";
 import { getDb } from "@/lib/early/db";
 import { forbidden, noStore, tooMany } from "@/lib/early/errors";
 import { sameOrigin } from "@/lib/early/session";
@@ -10,12 +11,13 @@ export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 const counts = counter(async () => (await getDb()).query);
+const allow = windowLimit(30);
 
 /** One browser's daily visit (siteCounts.ts). Never waits for the database, and never says anything back. */
 export async function POST(req: NextRequest) {
   if (!sameOrigin(req)) return forbidden();
-  // The limiter's key is the only use of the address: kept in memory for a minute, as for every other route.
-  if (!allow(clientKey(req, "count"), 30)) return tooMany();
+  // The limit is the only use of the address, and not even it keeps the address (countLimit.ts).
+  if (!allow(clientKey(req, "count"))) return tooMany();
   const text = await req.text().catch(() => "");
   let body: unknown = null;
   try {
