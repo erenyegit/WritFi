@@ -37,7 +37,10 @@ import {
 import { judgeReply, recordReply, REPLY_QUEST, replyClaimedElsewhere } from "./replyQuest";
 import { countTrades, extraTradePoints, TRADE_TOTALS_SQL, type TradeCount } from "./tradePoints";
 import { accountView, stepOutcome } from "./heldView";
+import { JOINED_WEEKLY, weeklyLive } from "./weekly";
+import { earlierPositions, startPaid, weeklyView, type WeeklyView } from "./weeklyStore";
 import { creditOnce, lockWpState, referralBlock, stopsEnforced, wpState } from "./wpStop";
+import { teamAmong } from "./wpTeam";
 import type { Account, Board, ExportRow, Signal } from "./types";
 import { dueFirstOptions, holdFirstOption, markSettled, readChecked, recordChecked, waiting } from "./wpPending";
 import { followCheckReady, followsUs } from "./xfollow";
@@ -218,7 +221,9 @@ export async function signIn(wallet: string, ref: string | null) {
       if ((await q(`select 1 from early_users where address = $1`, [address])).length) return;
       if (attempt >= 4) throw new Error("could not allocate an invite code");
     }
-    await award(q, address, "waitlist", null);
+    // Under the weekly path joining is on record and brings nothing.
+    if (weeklyLive()) await creditOnce(q, { address, quest: "waitlist", points: 0, detail: JOINED_WEEKLY });
+    else await award(q, address, "waitlist", null);
   });
 }
 
@@ -242,6 +247,22 @@ const toSignal = (r: RewardRow): Signal => ({
   at: new Date(r.created_at).toISOString(),
 });
 
+/** Joining under the weekly path: on record, but no step that ever brought this wallet WP. */
+const joinedWeekly = (r: { quest: string; detail: string | null }) => r.quest === "waitlist" && r.detail === JOINED_WEEKLY;
+
+/** This desk's contract, as the weekly path's records name it. */
+const CONTRACT = { chainId: deployment.chainId, address: deployment.core.toLowerCase() };
+
+/** The week for the page (weeklyStore.ts), signed in or not; null until the weekly path pays. */
+export async function weeklyFor(wallet: string | null): Promise<WeeklyView | null> {
+  const rules = weeklyLive();
+  if (!rules) return null;
+  const { query } = await getDb();
+  const address = wallet?.toLowerCase() ?? null;
+  const blocked = !!address && ((await wpState(query, address)).blocked || (await teamAmong(query, [address])).size > 0);
+  return weeklyView(query, CONTRACT, rules, address, blocked);
+}
+
 export async function getAccount(wallet: string): Promise<Account | null> {
   const address = wallet.toLowerCase();
   const db = await getDb();
@@ -262,8 +283,8 @@ export async function getAccount(wallet: string): Promise<Account | null> {
   if (!user) return null;
 
   const [quests, [standing], [invites], [earned], recent, [trades], [gifts], entry, wp, first, [friends]] = await Promise.all([
-    db.query<{ quest: QuestId; points: number }>(
-      `select quest, points from early_quests where address = $1 order by done_at`,
+    db.query<{ quest: QuestId; points: number; detail: string | null }>(
+      `select quest, points, detail from early_quests where address = $1 order by done_at`,
       [address],
     ),
     db.query<{ rank: number; total: number }>(
@@ -317,7 +338,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     referrals: { counted: user.referrals, joined: invites.joined, points: earned.points, recent: recent.map(toSignal) },
     x: user.x_id ? user.x_handle : null,
     // A contest entry is not a credited step, but the step is done once it is sent.
-    done: [...quests.map((r) => r.quest), ...(entry ? [CONTEST_QUEST as QuestId] : [])],
+    done: [...quests.filter((r) => !joinedWeekly(r)).map((r) => r.quest), ...(entry ? [CONTEST_QUEST as QuestId] : [])],
     invited: user.referred_by !== null,
     articleOpened: user.article_opened_at !== null,
     trades: { counted: trades.counted, extra: extraTradePoints({ legacyCredited: trades.legacy_credited, wp: trades.wp }) },
@@ -330,7 +351,7 @@ export async function getAccount(wallet: string): Promise<Account | null> {
     breakdown: true,
   };
   // A step done while the wallet was stopped is on record at 0 WP: the page would name its usual WP.
-  const unpaid = quests.some((r) => r.points === 0 && (questById(r.quest)?.points ?? 0) > 0);
+  const unpaid = quests.some((r) => r.points === 0 && !joinedWeekly(r) && (questById(r.quest)?.points ?? 0) > 0);
   return accountView(account, wp.blocked || unpaid);
 }
 
@@ -1079,8 +1100,9 @@ async function qualifyReferral(address: string, db: Pick<Db, "tx">): Promise<"qu
       x_followers: number | null;
       x_verified: boolean | null;
       x_created_at: Date | string | null;
+      joined_at: Date | string;
     }>(
-      `select referred_by, x_id, x_handle, x_followers, x_verified, x_created_at
+      `select referred_by, x_id, x_handle, x_followers, x_verified, x_created_at, joined_at
          from early_users where address = $1 for update`,
       [address],
     );
@@ -1124,6 +1146,13 @@ async function qualifyReferral(address: string, db: Pick<Db, "tx">): Promise<"qu
     if (!Number.isFinite(createdAt) || Date.now() - createdAt < MIN_X_ACCOUNT_DAYS * 86_400_000) {
       if ((await write("account_too_new", 0, 0, 0)).length) await lock();
       return "too_new";
+    }
+
+    // A friend who joined under the weekly path: the inviter's part comes from the friend's weeks instead.
+    const weekly = weeklyLive();
+    if (weekly && new Date(me.joined_at).getTime() / 1000 >= weekly.startsAt) {
+      if ((await write("weekly", 0, 0, 0)).length) await lock();
+      return null;
     }
 
     // A held or stopped wallet on either side: the referral is decided now, pays nothing and never will.
@@ -1301,11 +1330,17 @@ export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): P
     let pending = 0;
     const firstStep = async (q: Query, first: string) => {
       const detail = `position #${first}`;
+      // The weekly path's start bonus takes its place: on record, with no WP.
+      if (await startPaid(q, address)) {
+        await creditOnce(q, { address, quest: "testnet", points: 0, detail: "start bonus paid" }, wp);
+        return 0;
+      }
       const held = await holdFirstOption(q, { address, quest: "testnet", points: pointsFor("testnet"), detail });
       if (held === null) return (await award(q, address, "testnet", detail)) ? pointsFor("testnet") : 0;
       pending = held;
       return 0;
     };
+    const weekly = weeklyLive();
     const count = await countTrades(q, {
       address,
       chainId: deployment.chainId,
@@ -1313,11 +1348,12 @@ export async function syncTrades(wallet: string, opts: { tx?: unknown } = {}): P
       ids: [...listed.map(String), ...(tx?.ids ?? [])],
       tx,
       held: wp.blocked,
+      ...(weekly ? { earlier: await earlierPositions(q, CONTRACT, weekly.startsAt) } : {}),
       firstStep,
     });
     // The first-position step goes on record at 0 WP, so a release does not pay for it later.
     // One counted before the stop and still waiting is settled with its day.
-    if (wp.blocked && stopsEnforced() && count.counted > 0 && !(await waiting(q, address))) {
+    if (wp.blocked && stopsEnforced() && (count.earlier ?? count.counted) > 0 && !(await waiting(q, address))) {
       await award(q, address, "testnet", "while stopped");
     }
     return { ...count, pending };

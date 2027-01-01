@@ -12,7 +12,8 @@ import { CORE_ADDRESS, txUrl } from "@/lib/addresses";
 import { getSettlementDue, getSettlementUpdate } from "@/lib/api";
 import { giwaSepolia } from "@/lib/chain";
 import { errorMessage } from "@/lib/errors";
-import { SETTLE_AFTER_SEC } from "@/lib/expiry";
+import { useWeekVisit } from "@/lib/early/weekVisit";
+import { DAY, SETTLE_AFTER_SEC } from "@/lib/expiry";
 import {
   fmtBtc8,
   fmtDay,
@@ -229,6 +230,8 @@ function Book({
   }, [rows]);
 
   const view = portfolioView({ ids, idsFailed, rows, rowsFailed });
+  // The weekly path's visit: this wallet's own positions, on screen.
+  useWeekVisit(addr, canAct && view.kind === "list", Math.floor(now / DAY));
   if (view.kind === "reading" || view.kind === "ids_failed" || view.kind === "details_failed") {
     return <div className="sheet px-6 py-10 text-center text-[14px] text-ink-400">{PORTFOLIO_TEXT[view.kind]}</div>;
   }

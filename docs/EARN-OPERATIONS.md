@@ -207,6 +207,97 @@ set `hidden = true` on its `early_users` row.
   Gift identifiers are part of replay protection: reuse the campaign's identifier,
   not a fresh name for a retry. Preview the exact recipient list before applying.
 
+### Weekly path
+
+A trial, and its rules may still change. What is paid today is not affected by it:
+it is off unless `EARLY_WEEKLY` is set, and in `shadow` it pays nobody. No page
+shows it in this version. The first start after a deploy only adds its
+empty tables (`early_week_*`). The settings are in `web/.env.example`, the rules
+in `web/lib/early/weekly.ts`.
+
+Once it is set, every setting has to be said, `none` for what is not wanted. One
+that is left out, misspelt or unreadable is refused by its name, by `finalise` and
+by `POST /api/early/admin/week`, and no week is worked out: nothing is ever assumed
+instead. The settings in force are one line in both answers, and each
+week keeps the line it was worked out with (`early_week_runs.settings`, `inForce`),
+with how many wallets each list had and its fingerprint (`lists`).
+
+What it does. A week is named by its Friday and runs from the Saturday before,
+00:00 UTC, to the end of that Friday. An option opened at least 72 hours before
+the fixing and carried to settlement completes it (60 WP). A visit to Portfolio
+on a later day (30) and the week's task (30) add to a completed week only. The
+second completed week brings a start bonus (200), once, and not to a wallet that
+was credited the 200 WP of the first position before (`testnet` in
+`early_quests`): nobody gets both, whichever comes first. An inviter gets 10% of
+what a friend's week paid, not of the start bonus, up to 500 WP a season, when
+both are proven; this is beside the pool and the caps. A position closed before
+its fixing completes nothing.
+
+Who pays a week. One fund, decided in one place (`placeOf` in
+`web/lib/early/weeklyCalc.ts`): the first line that fits holds, whatever else is
+true of the wallet, so nobody is paid from two limits in one week.
+
+| | The wallet | Paid from |
+| --- | --- | --- |
+| 0 | one of the team's own | nothing: it is no user |
+| 1 | said by a person to be unproven | the pool |
+| 2 | on `x_list` or `path_b` | in full (or its cap, if one is set) |
+| | `manual` | the weekly limit of `manual` |
+| 3 | on `path_a` | the weekly limit of `path_a`, also with an X account linked |
+| 4 | an X account made before `EARLY_WEEKLY_X_BEFORE` linked, and not after the week's check | from its second completed week the weekly limit of `new_x` |
+| 5 | on `early`: a closed list of wallets with no proof that were here before | the weekly limit of `early`; no invites count, either way |
+| 6 | any other | the pool |
+
+`manual`, `path_a`, `new_x` and `early` take part only where a cap is set for
+them; without one the wallet goes on to the next line. A wallet on `early` with
+such an X account is therefore paid as `early` for its first completed week and as
+`new_x` from its second; one on no list, from the pool and then as `new_x`.
+A wallet marked `review` has the line it would have without the mark, and waits.
+
+The team's own wallets (`web/lib/early/wpTeam.ts`) are marked in the database, by
+`public.writ_is_team_wallet(text)`, which an operator's SQL makes; until it exists
+nobody is marked. The mark is a label and no sanction. It is looked at first, also
+again when a wallet is paid: such a wallet has a row that says `team` and takes no
+part in any limit, joining week, list, invite or total. A list with one on it is
+refused. Each week keeps how many were left out and their fingerprint
+(`settings.team`).
+
+With `EARLY_WEEKLY_POOL_BY=joined` the pool goes in equal parts to the weeks its
+wallets joined in. What one part is not asked for goes to the others.
+
+Positions are sent in by a job of its own (`web/scripts/week-positions.mjs`), on an
+endpoint that is not the keeper's; around Friday's settlement it does nothing. Before
+a week is worked out, a check done elsewhere can name wallets a person should look
+at (`POST /api/early/week/check`). What it looks at is not part of this repository.
+A week is worked out once it is over and its positions have settled
+(`POST /api/early/week/finalise`), and nothing is paid before a person has approved
+it. Running it again, or twice at once, pays nobody twice:
+`web/tests/weekly-races.test.mjs` checks that on a real Postgres.
+
+Shadow. `shadow` works weeks out from the same records and keeps them for the
+team. It pays nobody, changes no page and stops nothing: the earlier rules go on
+paying beside it. It adds nothing to the keeper or to the site's chain reads; the
+positions come from the job, on its own endpoint.
+
+- Only positions opened since `EARLY_WEEKLY_FROM`'s Saturday count. Set to the
+  first compared week it would miss those that are open already, so set it some
+  weeks back, to a Friday whose Saturday is before the oldest open position, and
+  the job's first block before that. The first compared week goes in
+  `EARLY_WEEKLY_SHADOW_FROM`: what the earlier rules paid until its Saturday
+  counts as paid, what they pay later beside the shadow does not. For `live`,
+  choose `EARLY_WEEKLY_FROM` anew; `EARLY_WEEKLY_SHADOW_FROM` is then not read.
+- Nobody is told of the visit or the task. With the build made with
+  `NEXT_PUBLIC_EARLY_WEEKLY=on` the visits people make anyway are noted.
+  The task is not shown, so leave it out: the results are a floor, and what everyone doing both would add is worked out beside it.
+
+Back, fastest first: stop the job; unset `EARLY_WEEKLY` and restart (its routes
+are gone and nothing is noted any more); put the site version before it back. The
+`early_week_*` tables can stay: nothing else reads them, and no balance was
+changed by any of it, so no backup is needed to go back.
+
+This version is for `shadow` only: no page tells anyone of the weekly path, so it is
+not to be set to `live`.
+
 The [controlled beta runbook](BETA-RUNBOOK.md) remains the detailed reference for
 cohort snapshots, limits, runtime variables, safe deploy/restart ordering,
 keeper schedules, gifts and going public.
