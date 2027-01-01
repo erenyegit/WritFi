@@ -8,25 +8,34 @@ import { faucetWait } from "@/lib/faucetWait";
 import { fmtRelative } from "@/lib/format";
 import { txLine, useNow, useTx, useWallet } from "@/lib/hooks";
 
-import { Popover } from "./Popover";
+import { Popover, type PanelProps } from "./Popover";
 
 /**
  * Everything a first-time tester needs, in one place: gas from a faucet (Nodit's
  * or GIWA's own), then the two test tokens from their own contracts (one claim
  * per 8 hours). Claiming a token is a transaction, so gas comes first.
  */
-export function TestFunds({ className = "" }: { className?: string }) {
+export function TestFunds({
+  className = "btn-quiet btn-sm",
+  label = "Test funds",
+  panel: Panel = Popover,
+}: {
+  className?: string;
+  label?: React.ReactNode;
+  panel?: React.ComponentType<PanelProps>;
+}) {
   return (
-    <Popover
+    <Panel
+      title="Test funds"
       panelClassName="w-80"
       trigger={(open, toggle) => (
-        <button className={`btn-quiet btn-sm ${className}`} aria-expanded={open} onClick={toggle}>
-          Test funds
+        <button className={className} aria-label="Test funds" title="Test funds" aria-expanded={open} onClick={toggle}>
+          {label}
         </button>
       )}
     >
       {() => <TestFundsPanel />}
-    </Popover>
+    </Panel>
   );
 }
 

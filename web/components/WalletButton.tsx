@@ -11,7 +11,7 @@ import { useWallet } from "@/lib/hooks";
 import { WALLET_CONNECT_REQUEST } from "@/lib/walletLinks";
 
 import { OpenInWallet } from "./OpenInWallet";
-import { Popover } from "./Popover";
+import { Popover, type PanelProps } from "./Popover";
 
 /**
  * `connectClassName` and `align` style the connect state, for pages that place
@@ -23,6 +23,11 @@ import { Popover } from "./Popover";
 export function WalletButton({
   connectClassName = "btn-ink btn-sm",
   connectLabel = "Connect wallet",
+  accountClassName = "btn-quiet btn-sm font-mono text-[13.5px]",
+  switchClassName = "btn-primary btn-sm",
+  icon,
+  trailing,
+  panel: Panel = Popover,
   // The header's button sits ~70px from the screen's right edge; keep the
   // panel on small phones, and let the tall no-wallet panel scroll.
   panelClassName = "w-72 max-w-[calc(100vw-88px)] max-h-[calc(100dvh-5rem)] overflow-y-auto",
@@ -33,6 +38,15 @@ export function WalletButton({
 }: {
   connectClassName?: string;
   connectLabel?: string;
+  /** The same for the connected and the wrong-network button. */
+  accountClassName?: string;
+  switchClassName?: string;
+  /** Drawn before the label in every state; the connected dot gives way to it. */
+  icon?: React.ReactNode;
+  /** Drawn after a connected wallet's address. */
+  trailing?: React.ReactNode;
+  /** What the button opens: the panel under it, or a dialog that takes the same parts. */
+  panel?: React.ComponentType<PanelProps>;
   panelClassName?: string;
   align?: "left" | "right" | "center";
   requireGiwa?: boolean;
@@ -75,8 +89,9 @@ export function WalletButton({
   // Each state has its own popover (the keys), so one left open does not carry over into the next.
   if (!wallet.isConnected) {
     return (
-      <Popover
+      <Panel
         key="connect"
+        title="Connect wallet"
         align={align}
         panelClassName={panelClassName}
         // With one wallet the button connects without opening the panel, so a refusal opens it.
@@ -93,7 +108,8 @@ export function WalletButton({
             }}
             disabled={isPending}
           >
-            {isPending ? "Connecting…" : connectLabel}
+            {icon}
+            <span>{isPending ? "Connecting…" : connectLabel}</span>
           </button>
         )}
       >
@@ -122,25 +138,27 @@ export function WalletButton({
             </div>
           )
         }
-      </Popover>
+      </Panel>
     );
   }
 
   if (wallet.wrongChain && requireGiwa) {
     return (
-      <Popover
+      <Panel
         key="switch"
+        title="Wrong network"
         align={align}
         panelClassName={panelClassName}
         openOn={switchError}
         trigger={(open) => (
           <button
-            className="btn-primary btn-sm"
+            className={switchClassName}
             aria-expanded={open}
             disabled={switching}
             onClick={() => switchChain({ chainId: giwaSepolia.id })}
           >
-            {switching ? "Switching…" : "Switch to GIWA"}
+            {icon}
+            <span>{switching ? "Switching…" : "Switch to GIWA"}</span>
           </button>
         )}
       >
@@ -166,18 +184,20 @@ export function WalletButton({
             </button>
           </div>
         )}
-      </Popover>
+      </Panel>
     );
   }
 
   return (
-    <Popover
+    <Panel
       key="wallet"
+      title="Your wallet"
       panelClassName="w-72"
       trigger={(open, toggle) => (
-        <button className="btn-quiet btn-sm font-mono text-[13.5px]" aria-expanded={open} onClick={toggle}>
-          <span className="dot bg-good" />
-          {shortAddr(wallet.address!)}
+        <button className={accountClassName} aria-expanded={open} onClick={toggle}>
+          {icon ?? <span className="dot bg-good" />}
+          <span>{shortAddr(wallet.address!)}</span>
+          {trailing}
         </button>
       )}
     >
@@ -212,7 +232,7 @@ export function WalletButton({
           </div>
         </div>
       )}
-    </Popover>
+    </Panel>
   );
 }
 
