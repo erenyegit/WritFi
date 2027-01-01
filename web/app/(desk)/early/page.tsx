@@ -233,6 +233,12 @@ export default function EarlyAccessPage() {
         <div className="earn-wrap desk-alerts pts-alerts">
           {early.error && <p role="alert">{early.error}</p>}
           {!early.loading && <BetaNotes beta={beta} />}
+          {/* PREVIEW ONLY, like middleware.ts: nobody can sign in here, so the account is made up. */}
+          {account && (
+            <p data-testid="sample-account">
+              <b>Sample account.</b> Its points, rank, tasks and friends are made up. The leaderboard is live.
+            </p>
+          )}
         </div>
         <div className="earn-wrap pts-hero">
           <div className="pts-lead">

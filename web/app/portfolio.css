@@ -108,6 +108,7 @@
 .pf-empty p { max-width: 460px; margin: 10px auto 0; color: var(--sub); line-height: 1.5; }
 .pf-empty button,
 .pf-empty a { min-height: 42px; margin-top: 14px; }
+.pf-empty div .pf-link { margin-top: 6px; }
 .pf-lookup { display: flex; justify-content: flex-end; padding: 10px 0 14px; }
 .pf-lookup .pf-link { min-height: 42px; }
 

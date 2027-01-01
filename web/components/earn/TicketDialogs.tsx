@@ -69,7 +69,7 @@ export function TicketDialogs({
         </div>
         <div className="earn-highlight">
           <span>Premium received</span>
-          <b>+{fmtPremium(opened.premium)} USDC</b>
+          <b>+{fmtUsdcExact(opened.premium)} USDC</b>
         </div>
         {done && (
           <>

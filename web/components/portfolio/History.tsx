@@ -1,10 +1,10 @@
 import { shortDay } from "@/lib/earnDates";
-import { fmtBtc8, fmtPremium, fmtPrice8, fmtVersus } from "@/lib/format";
+import { fmtBtc8, fmtPrice8, fmtUsdcExact } from "@/lib/format";
 import { outcomeVerb, paid, versusHeld } from "@/lib/positionView";
 import type { Row } from "@/lib/usePositions";
 
 import { Icon } from "../earn/icons";
-import { Fact, Kind, money, toneOf } from "./parts";
+import { Fact, Kind, money, signed, toneOf } from "./parts";
 
 /** Settled positions, each opening its receipt. */
 export function History({ rows, onReceipt }: { rows: Row[]; onReceipt: (id: bigint) => void }) {
@@ -25,10 +25,10 @@ export function History({ rows, onReceipt }: { rows: Row[]; onReceipt: (id: bigi
             </Fact>
             <Fact label="Received">{money(paid(pos, pos.assigned))}</Fact>
             <Fact label="Premium received" className="pf-end">
-              +{fmtPremium(pos.premium)} USDC
+              +{fmtUsdcExact(pos.premium)} USDC
             </Fact>
             <Fact label={`vs holding ${pos.isPut ? "USDC" : "BTC"}`} className="pf-diff">
-              <span className={toneOf(difference)}>{fmtVersus(difference)} USDC</span>
+              <span className={toneOf(difference)}>{signed(difference)}</span>
             </Fact>
             <span className="pf-open">
               <span>Receipt</span> <Icon name="right" small />

@@ -47,7 +47,7 @@ export function fmtLoss(v: bigint) {
 /** Better or worse, USDC (1e6): "+5.09", "−19.91", "0.00". */
 export const fmtVersus = (v: bigint) => (v < 0n ? `−${fmtLoss(-v)}` : v > 0n ? `+${fmtPremium(v)}` : "0.00");
 
-/** All six decimals a premium settles with: "5.090312". */
+/** What was really paid, to all six decimals USDC has, without the zeros after them: "5.090312", "0.0432", "5.00". */
 export const fmtUsdcExact = (v: bigint) => cutUsdc(v, 2, 6);
 
 /**

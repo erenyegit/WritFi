@@ -10,7 +10,7 @@ import { getSettlementUpdate } from "@/lib/api";
 import { daysLeftShort, shortDay } from "@/lib/earnDates";
 import { errorMessage } from "@/lib/errors";
 import { DAY, SETTLE_AFTER_SEC } from "@/lib/expiry";
-import { fmtBtc8, fmtPremium, fmtPrice8, fmtRelative, fmtTimeUtc } from "@/lib/format";
+import { fmtBtc8, fmtPrice8, fmtRelative, fmtTimeUtc, fmtUsdcExact } from "@/lib/format";
 import { useTx } from "@/lib/hooks";
 import { locked, stageOf, targetPlace, tradeUsdc, wouldTrade } from "@/lib/positionView";
 import type { Row } from "@/lib/usePositions";
@@ -64,7 +64,7 @@ export function PositionCard({
         </Fact>
         <Fact label="Collateral">{money(locked(pos))}</Fact>
         <Fact label="Premium received" className="pf-end">
-          +{fmtPremium(pos.premium)} USDC
+          +{fmtUsdcExact(pos.premium)} USDC
         </Fact>
       </div>
       <div className="pf-foot">

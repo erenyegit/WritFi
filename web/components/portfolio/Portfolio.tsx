@@ -85,6 +85,12 @@ export function Portfolio() {
   };
 
   const hero = { other: other ? asked : null, onMine: () => go({ addr: null }) };
+  // Under Connect wallet while there is no wallet to show, after the positions once there is.
+  const lookup = (
+    <button type="button" className="pf-link" onClick={() => setLooking(true)}>
+      View another wallet <Icon name="arrow" small />
+    </button>
+  );
   return (
     <>
       {shown ? (
@@ -96,10 +102,11 @@ export function Portfolio() {
           <Hero {...hero} />
           <div className="earn-wrap pf-empty">
             <h2>Connect a wallet to see your positions</h2>
-            <p>They are read straight from the contract. Nothing is stored anywhere else.</p>
+            <p>Your positions are read directly from the contract.</p>
             <button type="button" className="pf-button pf-solid" onClick={requestWalletConnect}>
               Connect wallet
             </button>
+            <div>{lookup}</div>
           </div>
         </>
       )}
@@ -107,11 +114,7 @@ export function Portfolio() {
       {place.receipt === null && (
         <div className="earn-wrap">
           <SettleQueue now={now} />
-          <p className="pf-lookup">
-            <button type="button" className="pf-link" onClick={() => setLooking(true)}>
-              View another wallet <Icon name="arrow" small />
-            </button>
-          </p>
+          {shown && <p className="pf-lookup">{lookup}</p>}
         </div>
       )}
       {looking && (

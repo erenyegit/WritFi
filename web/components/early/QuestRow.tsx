@@ -724,14 +724,21 @@ function SettledStep({ account, postUrl }: { account: Account; postUrl: string }
   );
 }
 
-/** Earn itself is one button away, at the top of the page, for as long as this is the step to do. */
+/** Write the option on Earn, then have the wallet checked here. */
 function TestnetStep({ onAccount }: { onAccount: (a: Account) => void }) {
   const step = useStep(onAccount);
   return (
     <div>
-      <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
-        {step.busy ? "Checking…" : "Check my wallet"}
-      </button>
+      <div className="pts-row">
+        <Link href="/earn#test-positions" className="pf-button pf-solid">
+          Open Earn
+          <Icon name="right" small />
+        </Link>
+        <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
+          {step.busy ? "Checking…" : "Check my wallet"}
+        </button>
+      </div>
+      <p className="pts-hint">Write your option on Earn first. Then come back and check your wallet.</p>
       <Problem text={step.error} />
     </div>
   );
