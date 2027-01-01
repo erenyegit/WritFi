@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { erc20Abi, parseAbi, type Abi, type TransactionReceipt } from "viem";
+import { BaseError, erc20Abi, parseAbi, type Abi, type TransactionReceipt } from "viem";
 import {
   useAccount,
   useBalance,
@@ -156,6 +156,8 @@ export interface TxState {
   error?: string;
   /** The contract's error name when it refused (e.g. "QuoteExpired"), so a caller can offer the fix. */
   reason?: string;
+  /** Sent, and nothing heard since: it may still land, so sending another in its place could do the thing twice. */
+  unconfirmed?: boolean;
 }
 
 interface TxParams {
@@ -175,6 +177,8 @@ export interface TxOutcome {
   sent: boolean;
   /** The contract's error name when it refused. */
   reason?: string;
+  /** The transaction sent whose receipt never came (see TxState.unconfirmed). */
+  unconfirmed?: `0x${string}`;
 }
 
 /**
@@ -197,6 +201,8 @@ export function useTx() {
         return { receipt: null, sent: false };
       }
       let sent = false;
+      /** Its hash while nothing is known of how it went. */
+      let waiting: `0x${string}` | undefined;
       try {
         if (chainId !== giwaSepolia.id) {
           setState({ status: "switching", label });
@@ -210,8 +216,10 @@ export function useTx() {
         const hash = await writeContractAsync({ ...params, abi, chainId: giwaSepolia.id });
 
         sent = true;
+        waiting = hash;
         setState({ status: "pending", label, hash });
         const receipt = await finalReceipt(client, hash);
+        waiting = undefined;
         if (receipt.status !== "success") {
           // The receipt has no reason. Replaying the call at its own block gives
           // it (a quote past its deadline there, for one); anything else from
@@ -243,8 +251,18 @@ export function useTx() {
         return { receipt, sent };
       } catch (err) {
         const reason = revertName(err);
-        setState((s) => ({ status: "error", label, hash: s.hash, error: errorMessage(err), reason }));
-        return { receipt: null, sent, reason };
+        // finalReceipt's own errors (cancelled or replaced in the wallet) say how it
+        // ended. Anything else while waiting is the RPC: a timeout, a dropped call.
+        const unconfirmed = err instanceof BaseError ? waiting : undefined;
+        setState((s) => ({
+          status: "error",
+          label,
+          hash: s.hash,
+          error: errorMessage(err),
+          reason,
+          ...(unconfirmed ? { unconfirmed: true } : {}),
+        }));
+        return { receipt: null, sent, reason, ...(unconfirmed ? { unconfirmed } : {}) };
       }
     },
     [address, chainId, client, queryClient, switchChainAsync, writeContractAsync],

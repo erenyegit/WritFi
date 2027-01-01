@@ -3,9 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 
-import { CheckIcon, ChevronDownIcon, XIcon } from "@/components/Icons";
-import { completeQuest, submitContestEntry, type SignIn } from "@/lib/early/client";
+import { Icon } from "@/components/earn/icons";
+import { completeQuest, submitContestEntry } from "@/lib/early/client";
 import { safeHref } from "@/lib/early/entryLink";
+import type { BetaOnly, QuestState } from "@/lib/early/passView";
 import { ARTICLE_QUESTION, postText, X_STEPS, type AnnouncementId, type OpenSteps, type Quest } from "@/lib/early/quests";
 import {
   BEFORE_TIERS,
@@ -18,14 +19,6 @@ import {
 import type { Account } from "@/lib/early/types";
 import { BETA_POST_URL, X_HANDLE, X_POST_URL } from "@/lib/site";
 
-import { SignInButton } from "./AccountPanel";
-
-/**
- * `current` is the first step still to do; it is the one the page points at.
- * `pending` is done, with its WP still to be added (Account.pending).
- */
-export type QuestState = "done" | "pending" | "current" | "open" | "closed";
-
 /** The outcome of Sign in with X as the page tells it: a problem, or just information. */
 export interface XNotice {
   text: string;
@@ -36,10 +29,7 @@ interface Props {
   quest: Quest;
   step: number;
   state: QuestState;
-  /** Open to the beta group only, and this visitor is signed out or outside it (QuestBoard). */
-  betaOnly?: "signin" | "outside" | null;
-  /** The last stop of its group draws no line onward. */
-  last: boolean;
+  betaOnly: BetaOnly;
   /** Its details and controls are showing; the board keeps one step open at a time. */
   expanded: boolean;
   onToggle: () => void;
@@ -60,7 +50,6 @@ interface Props {
   firstOptionWaits: boolean;
   /** What came back from Sign in with X, worth saying. */
   onAccount: (a: Account) => void;
-  auth: SignIn;
 }
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -69,12 +58,10 @@ const pad = (n: number) => String(n).padStart(2, "0");
 const CONNECT_URL = "/api/early/x/connect";
 
 /**
- * One stop on the route: a numbered stop on a line that runs down its group,
- * solid below each step done. Closed, the step is one line (its title, tags and
- * points) that opens on a tap; open, it adds why the step counts and how to do
- * it, under the title.
+ * One step: a line with its title, tags and points that opens on a tap to say
+ * why the step counts and how to do it.
  */
-export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggle, loading, ...rest }: Props) {
+export function QuestRow({ quest, step, state, betaOnly, expanded, onToggle, loading, ...rest }: Props) {
   const done = state === "done";
   const closed = state === "closed";
   const panel = `step-${quest.id}`;
@@ -82,110 +69,89 @@ export function QuestRow({ quest, step, state, betaOnly, last, expanded, onToggl
   const hideWp = done && rest.account?.breakdown === false;
   // Until the tiers start the page shows both rules, and the new one on the closed row too.
   const tiersAhead = Date.now() < TRADE_TIERS_FROM;
+  // Steps read as closed until the account loads.
+  const faint = done || state === "pending" || (closed && !loading);
 
   return (
-    <li className="relative">
-      {/* From inside this stop to inside the next one: the stops, drawn over it, hide both ends. */}
-      {!last && (
-        <span
-          aria-hidden="true"
-          className={`absolute -bottom-6 left-[37px] top-6 border-l-2 sm:left-[49px] ${
-            done ? "border-solid border-brand-600" : "border-dotted border-paper-rule"
-          }`}
-        />
-      )}
+    <li className={`pts-step pts-is-${state}${expanded ? " pts-expanded" : ""}`}>
       <h4>
-        <button
-          type="button"
-          onClick={onToggle}
-          aria-expanded={expanded}
-          aria-controls={panel}
-          className="grid w-full grid-cols-[36px_minmax(0,1fr)_auto_16px] items-center gap-x-4 px-5 py-3 text-left transition-colors hover:bg-paper-sunk focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-brand sm:gap-x-6 sm:px-8"
-        >
-          <Stop step={step} state={state} />
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1">
-            <span className={`text-[15.5px] font-medium leading-snug sm:text-[16.5px] ${done ? "text-ink-500" : "text-ink"}`}>
-              {quest.title}
-            </span>
-            {done && <Tag tone="good">Done</Tag>}
-            {state === "pending" && <Tag tone="muted">Pending</Tag>}
-            {quest.isNew && !done && <Tag tone="brand">New</Tag>}
-            {state === "current" && rest.account && <Tag tone="brand">Next</Tag>}
-            {/* Steps read as closed until the account loads; say "Soon" only once that is known. */}
-            {closed && !loading && <Tag tone="muted">{betaOnly ? "Beta group" : quest.prize ? "Closed" : "Soon"}</Tag>}
-            {quest.prize && (
-              <span className="basis-full text-[13px] font-normal leading-snug text-brand">{quest.prize}</span>
-            )}
-            {quest.id === "testnet" && tiersAhead && (
-              <span className="basis-full text-[13px] font-normal leading-snug text-brand">
-                From {tiersStartLabel()} (00:00 UTC), extra positions earn {describeTradeTiers()}.
+        <button type="button" id={`step-head-${quest.id}`} onClick={onToggle} aria-expanded={expanded} aria-controls={panel}>
+          <span className="pts-num">{pad(step)}</span>
+          <span className="pts-name">
+            <b>{quest.title}</b>
+            {done && (
+              <span className="pts-done">
+                <Icon name="tick" small />
+                Done
               </span>
             )}
+            {state === "pending" && <Tag>Pending</Tag>}
+            {quest.isNew && !done && <Tag tone="brand">New</Tag>}
+            {/* Say "Next" and "Soon" only once they are known. */}
+            {state === "current" && !loading && <Tag tone="brand">Next</Tag>}
+            {closed && !loading && <Tag>{betaOnly ? "Beta group" : "Soon"}</Tag>}
+            {quest.prize && <small>{quest.prize}</small>}
+            {quest.id === "testnet" && tiersAhead && (
+              <small>
+                From {tiersStartLabel()} (00:00 UTC), extra positions earn {describeTradeTiers()}.
+              </small>
+            )}
           </span>
-          {quest.prize ? (
-            <span className={`label whitespace-nowrap ${done || (closed && !loading) ? "text-ink-400" : "text-ink-700"}`}>
-              Contest
-            </span>
-          ) : hideWp ? (
-            <span />
-          ) : (
-            <span
-              className={`num whitespace-nowrap text-[16px] leading-none sm:text-[18px] ${done || state === "pending" || (closed && !loading) ? "text-ink-400" : "text-ink"}`}
-            >
-              +{quest.points}
-              <span className="ml-1 text-[11px] text-ink-400">WP</span>
-            </span>
+          {(quest.prize || !hideWp) && (
+            <span className={faint ? "pts-wp pts-faint" : "pts-wp"}>{quest.prize ? "Contest" : `${quest.points} WP`}</span>
           )}
-          <ChevronDownIcon
-            className={`h-4 w-4 text-ink-400 transition-transform duration-200 ${expanded ? "rotate-180" : ""}`}
-          />
+          <span className="pts-sign" aria-hidden="true" />
         </button>
       </h4>
 
       {expanded && (
-        <div id={panel} className="grid grid-cols-[36px_minmax(0,1fr)] gap-x-4 px-5 pb-6 sm:gap-x-6 sm:px-8">
-          <div className="col-start-2 min-w-0 sm:pr-10">
-            <p className={`max-w-lg text-[14.5px] leading-relaxed ${done ? "text-ink-400" : "text-ink-500"}`}>
-              {quest.body}
+        <div id={panel} className="pts-do">
+          <p>{quest.body}</p>
+          {quest.id === "testnet" && rest.firstOptionWaits && !done && state !== "pending" && (
+            <p className="pts-hint">
+              The {quest.points} WP for your first position are pending until its day ends at 00:00 UTC, and are confirmed
+              after that, usually within a few hours.
             </p>
-            {quest.id === "testnet" && (
-              <>
-                {tiersAhead ? (
-                  <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
-                    First position: {quest.points} WP. Additional positions each day (UTC):{" "}
-                    {describeTradeTiers(BEFORE_TIERS)}, up to {maxWpPerDay(BEFORE_TIERS)} WP a day. From{" "}
-                    {tiersStartLabel()} (00:00 UTC): {describeTradeTiers()}, up to {MAX_EXTRA_WP_PER_DAY} WP a day.
-                  </p>
-                ) : (
-                  <p className="mt-1 max-w-lg text-[13.5px] text-ink-500">
-                    First position: {quest.points} WP. Additional positions each day (UTC): {describeTradeTiers()}, up
-                    to {MAX_EXTRA_WP_PER_DAY} WP a day.
-                  </p>
-                )}
-                {rest.firstOptionWaits && !done && state !== "pending" && (
-                  <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
-                    The {quest.points} WP for your first position are pending until its day ends at 00:00 UTC, and are
-                    confirmed after that, usually within a few hours.
-                  </p>
-                )}
-                <p className="mt-1 max-w-lg text-[13px] leading-snug text-ink-400">
-                  A position counts on the day it is checked, not the day it was opened: right after you open it on the
-                  desk while signed in here, or when you press Check my wallet. Positions checked together all count on
-                  that day.
-                </p>
-              </>
-            )}
-            <div className="mt-4 empty:hidden">
-              <Controls quest={quest} state={state} betaOnly={betaOnly} loading={loading} {...rest} />
-            </div>
+          )}
+          <div className="pts-controls">
+            <Controls quest={quest} state={state} betaOnly={betaOnly} loading={loading} {...rest} />
           </div>
+          {quest.id === "testnet" && <PositionPoints first={quest.points} ahead={tiersAhead} />}
         </div>
       )}
     </li>
   );
 }
 
-type ControlsProps = Omit<Props, "step" | "last" | "expanded" | "onToggle">;
+/** What every position after the first brings, and when it counts. */
+function PositionPoints({ first, ahead }: { first: number; ahead: boolean }) {
+  return (
+    <details className="pts-rule">
+      <summary>
+        How position points work
+        <Icon name="chevron" small />
+      </summary>
+      {ahead ? (
+        <p>
+          First position: {first} WP. Additional positions each day (UTC): {describeTradeTiers(BEFORE_TIERS)}, up to{" "}
+          {maxWpPerDay(BEFORE_TIERS)} WP a day. From {tiersStartLabel()} (00:00 UTC): {describeTradeTiers()}, up to{" "}
+          {MAX_EXTRA_WP_PER_DAY} WP a day.
+        </p>
+      ) : (
+        <p>
+          First position: {first} WP. Additional positions each day (UTC): {describeTradeTiers()}, up to{" "}
+          {MAX_EXTRA_WP_PER_DAY} WP a day.
+        </p>
+      )}
+      <p>
+        A position counts on the day it is checked, not the day it was opened: right after you open it on the desk while
+        signed in here, or when you press Check my wallet. Positions checked together all count on that day.
+      </p>
+    </details>
+  );
+}
+
+type ControlsProps = Omit<Props, "step" | "expanded" | "onToggle">;
 
 /** How to do the step, or what it is waiting for. */
 function Controls({
@@ -201,24 +167,15 @@ function Controls({
   settledPost,
   contest,
   onAccount,
-  auth,
 }: ControlsProps) {
   if (loading) return null;
   if (quest.id === "explain_option" && account?.contest) return <ContestEntry entry={account.contest} />;
-  if (quest.id === "explain_option" && state === "closed" && contest && !contest.open) {
-    return (
-      <p className="text-[13.5px] text-ink-400">
-        Entries closed{contest.closesAt ? ` on ${fmtContestClose(contest.closesAt)}` : ""}. The team is picking the
-        winners.
-      </p>
-    );
-  }
   if (state === "done") {
     // A pass shown by its total alone (Account.breakdown) says the step is done, not what it added.
     const totalOnly = account?.breakdown === false;
     return (
-      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13.5px] text-ink-500">
-        <CheckIcon className="h-4 w-4 text-good" />
+      <p className="pts-fine">
+        <Icon name="tick" small />
         {quest.id === "post_x" && account?.x
           ? `Post verified from @${account.x}`
           : quest.id === "testnet" && account && account.trades.counted > 0
@@ -227,8 +184,8 @@ function Controls({
               ? "Completed"
               : "Added to your pass"}
         {quest.id === "testnet" && (
-          <Link href="/earn#test-positions" className="link text-ink-500">
-            Open the desk
+          <Link href="/earn#test-positions" className="pf-link">
+            Open Earn
           </Link>
         )}
       </p>
@@ -236,7 +193,7 @@ function Controls({
   }
   if (state === "pending" && account?.pending) {
     return (
-      <p className="max-w-lg text-[13.5px] leading-snug text-ink-500">
+      <p className="pts-hint">
         {account.trades.counted} position{account.trades.counted === 1 ? "" : "s"} counted. The {account.pending.firstOption}{" "}
         WP for your first one are pending: they are not in your total or rank yet.{" "}
         {account.pending.after && Date.parse(account.pending.after) <= Date.now()
@@ -247,7 +204,7 @@ function Controls({
   }
   if (state === "closed") {
     return (
-      <p className="text-[13.5px] text-ink-400">
+      <p className="pts-hint">
         {betaOnly === "outside"
           ? "Open now to the beta group. This wallet is not in the group yet."
           : betaOnly === "signin"
@@ -258,20 +215,8 @@ function Controls({
       </p>
     );
   }
-  if (!account) {
-    return state === "current" ? (
-      <div>
-        <SignInButton
-          auth={auth}
-          className="btn-primary btn-sm"
-          connectLabel="Sign in to start"
-          // The board clips what passes its edge, and on a phone this button starts about 100px in.
-          panelClassName="w-72 max-w-[calc(100vw-128px)]"
-        />
-        {auth.error && <p className="mt-2 text-[13px] leading-snug text-bad">{auth.error}</p>}
-      </div>
-    ) : null;
-  }
+  // The way in is at the top of the page, beside the empty pass.
+  if (!account) return state === "current" ? <p className="pts-hint">Sign in with your wallet above to start.</p> : null;
   switch (quest.id) {
     case "follow_x":
       return <FollowStep account={account} connect={connect} onAccount={onAccount} />;
@@ -310,19 +255,19 @@ const fmtContestClose = (iso: string) =>
 function ContestEntry({ entry }: { entry: { url: string; submittedAt: string } }) {
   const href = safeHref(entry.url);
   return (
-    <div className="max-w-md">
-      <p className="flex items-center gap-2 text-[14px] font-medium text-ink">
-        <CheckIcon className="h-4 w-4 text-good" />
+    <div>
+      <p className="pts-fine">
+        <Icon name="tick" small />
         Entry submitted
       </p>
       {href ? (
-        <a href={href} target="_blank" rel="noopener noreferrer" className="link mt-1.5 block break-all text-[13.5px]">
+        <a href={href} target="_blank" rel="noopener noreferrer" className="pf-link pts-long">
           {entry.url}
         </a>
       ) : (
-        <p className="mt-1.5 whitespace-pre-wrap break-all text-[13.5px] text-ink-700">{entry.url}</p>
+        <p className="pts-long">{entry.url}</p>
       )}
-      <p className="mt-2 text-[13px] text-ink-400">
+      <p className="pts-hint">
         Sent {fmtContestClose(entry.submittedAt)}. Entries cannot be changed. The team checks them when it picks the
         winners.
       </p>
@@ -360,87 +305,58 @@ function ContestStep({
     }
   };
   return (
-    <div className="max-w-md">
-      <div className="flex flex-wrap items-center gap-2">
-        <a href={contest.post} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-          <XIcon className="h-3.5 w-3.5" />
-          View challenge on X ↗
+    <div>
+      <div className="pts-row">
+        <a href={contest.post} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
+          View challenge on X
+          <Icon name="right" small />
         </a>
-        <button type="button" className="btn-quiet btn-sm" onClick={copy} disabled={!inviteUrl}>
+        <button type="button" className="pf-button" onClick={copy} disabled={!inviteUrl}>
           {copied ? "Copied" : "Copy my invite link"}
         </button>
       </div>
-      {inviteUrl && <p className="num mt-2 break-all text-[12.5px] text-ink-400">{inviteUrl.replace("://www.", "://")}</p>}
-      <ul className="mt-3 space-y-1 text-[13px] leading-snug text-ink-500">
+      {inviteUrl && <p className="pts-hint">{inviteUrl.replace("://www.", "://")}</p>}
+      <ul className="pts-hint">
         <li>Follow @{X_HANDLE}, then quote the challenge post with your explanation and your invite link.</li>
         {contest.closesAt && <li>Entries close {fmtContestClose(contest.closesAt)}.</li>}
       </ul>
       <form
-        className="mt-4"
         onSubmit={(e) => {
           e.preventDefault();
           // Sent as typed: the entry is kept exactly as sent.
           step.run(() => submitContestEntry(url));
         }}
       >
-        <label htmlFor="contest-url" className="label">
-          Your quote post URL
-        </label>
+        <label htmlFor="contest-url">Your quote post URL</label>
         <input
           id="contest-url"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
           placeholder={`https://x.com/${account.x}/status/…`}
           inputMode="url"
-          className="mt-1.5 h-9 w-full min-w-0 rounded-md border border-paper-rule bg-paper-sunk px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400"
         />
-        <p className="mt-3 text-[13px] leading-snug text-ink-700">
+        <p className="pts-hint pts-strong">
           You can only submit once. Double-check your link before submitting.
         </p>
-        <button type="submit" className="btn-ink btn-sm mt-2" disabled={step.busy || !url.trim()}>
+        <button type="submit" className="pf-button" disabled={step.busy || !url.trim()}>
           {step.busy ? "Submitting…" : "Submit entry"}
         </button>
       </form>
-      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+      <Problem text={step.error} />
     </div>
   );
 }
 
-function Stop({ step, state }: { step: number; state: QuestState }) {
-  const base = "num relative flex h-9 w-9 items-center justify-center rounded-full text-[12px]";
-  if (state === "done") {
-    return (
-      <span className={`${base} bg-brand-600 text-brand-on`}>
-        <CheckIcon className="h-[18px] w-[18px]" />
-      </span>
-    );
-  }
-  if (state === "current") {
-    return (
-      <span className={`${base} border-2 border-brand bg-paper-sheet text-ink shadow-[0_0_0_4px_rgb(var(--brand)/0.14)]`}>
-        {pad(step)}
-      </span>
-    );
-  }
-  if (state === "closed") {
-    return <span className={`${base} border border-dashed border-paper-rule bg-paper-sheet text-ink-400`}>{pad(step)}</span>;
-  }
-  return <span className={`${base} border border-paper-rule bg-paper-sheet text-ink-700`}>{pad(step)}</span>;
+function Tag({ tone, children }: { tone?: "brand"; children: React.ReactNode }) {
+  return <span className={tone ? "pts-tag pts-brand" : "pts-tag"}>{children}</span>;
 }
 
-function Tag({ tone, children }: { tone: "good" | "brand" | "muted"; children: React.ReactNode }) {
-  const look =
-    tone === "good"
-      ? "bg-good/15 text-good"
-      : tone === "brand"
-        ? "bg-brand/15 text-brand"
-        : "border border-paper-rule text-ink-400";
-  return (
-    <span className={`inline-flex h-5 items-center rounded px-1.5 font-mono text-[10px] uppercase tracking-[0.08em] ${look}`}>
-      {children}
-    </span>
-  );
-}
+const Problem = ({ text }: { text: string | null }) =>
+  text ? (
+    <p className="earn-error" role="alert">
+      {text}
+    </p>
+  ) : null;
 
 function useStep(onAccount: (a: Account) => void) {
   const [busy, setBusy] = useState(false);
@@ -470,21 +386,21 @@ const xLocked = (account: Account) =>
 /** An X step that has to come from the linked account: link it first. */
 function ConnectFirst({ action }: { action: string }) {
   return (
-    <div className="space-y-2">
-      <a href={CONNECT_URL} className="btn-ink btn-sm">
-        <XIcon className="h-3.5 w-3.5" />
+    <div>
+      <a href={CONNECT_URL} className="pf-button pf-solid">
         Connect X
+        <Icon name="right" small />
       </a>
-      <p className="text-[13px] text-ink-400">Connect your X account first, then {action} from it.</p>
+      <p className="pts-hint">Connect your X account first, then {action} from it.</p>
     </div>
   );
 }
 
 function OpenPost() {
   return (
-    <a href={X_POST_URL} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-      <XIcon className="h-3.5 w-3.5" />
+    <a href={X_POST_URL} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
       Open the post
+      <Icon name="right" small />
     </a>
   );
 }
@@ -505,36 +421,36 @@ function FollowStep({
   const step = useStep(onAccount);
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="pts-row">
         <a
           href={`https://x.com/intent/follow?screen_name=${X_HANDLE}`}
           target="_blank"
           rel="noopener noreferrer"
-          className="btn-primary btn-sm"
+          className="pf-button pf-solid"
         >
-          <XIcon className="h-3.5 w-3.5" />
           Follow @{X_HANDLE}
+          <Icon name="right" small />
         </a>
         {account.x ? (
-          <button className="btn-ink btn-sm" disabled={step.busy} onClick={() => step.run(() => completeQuest("follow_x"))}>
+          <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("follow_x"))}>
             {step.busy ? "Checking on X…" : "Check my follow"}
           </button>
         ) : (
           connect && (
-            <a href={CONNECT_URL} className="btn-ink btn-sm">
+            <a href={CONNECT_URL} className="pf-button">
               Connect X
             </a>
           )
         )}
       </div>
-      <p className="mt-2 text-[13px] text-ink-400">
+      <p className="pts-hint">
         {account.x ? (
           <>
             We check that @{account.x} follows @{X_HANDLE}.
             {connect && !xLocked(account) && (
               <>
                 {" "}
-                <a href={CONNECT_URL} className="link text-ink-500">
+                <a href={CONNECT_URL} className="pf-link">
                   Use another account
                 </a>
               </>
@@ -544,7 +460,7 @@ function FollowStep({
           "Connect your X account so we can check the follow on it."
         )}
       </p>
-      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+      <Problem text={step.error} />
     </div>
   );
 }
@@ -563,13 +479,13 @@ function PostStep({
   const intent = inviteUrl ? `https://x.com/intent/tweet?text=${encodeURIComponent(postText(inviteUrl))}` : undefined;
   if (!account.x) return <ConnectFirst action="post" />;
   return (
-    <div className="max-w-md space-y-3">
-      <a href={intent} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-        <XIcon className="h-3.5 w-3.5" />
+    <div>
+      <a href={intent} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
         Write the post
+        <Icon name="right" small />
       </a>
       <form
-        className="flex gap-2"
+        className="pts-paste"
         onSubmit={(e) => {
           e.preventDefault();
           step.run(() => completeQuest("post_x", { url: url.trim() }));
@@ -581,14 +497,13 @@ function PostStep({
           placeholder="Link to your post"
           inputMode="url"
           aria-label="Link to your post on X"
-          className="h-9 min-w-0 flex-1 rounded-md border border-paper-rule bg-paper-sunk px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400"
         />
-        <button type="submit" className="btn-ink btn-sm" disabled={step.busy || !url.trim()}>
+        <button type="submit" className="pf-button" disabled={step.busy || !url.trim()}>
           {step.busy ? "Checking…" : "Confirm"}
         </button>
       </form>
-      {account.x && <p className="text-[13px] text-ink-400">Post from @{account.x}.</p>}
-      {step.error && <p className="text-[13px] leading-snug text-bad">{step.error}</p>}
+      {account.x && <p className="pts-hint">Post from @{account.x}.</p>}
+      <Problem text={step.error} />
     </div>
   );
 }
@@ -601,13 +516,13 @@ function LikeStep({ account }: { account: Account }) {
   if (!account.x) return <ConnectFirst action="like" />;
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="pts-row">
         <OpenPost />
-        <a href={`${CONNECT_URL}?check=like`} className="btn-ink btn-sm">
+        <a href={`${CONNECT_URL}?check=like`} className="pf-button">
           Check my like
         </a>
       </div>
-      <p className="mt-2 text-[13px] text-ink-400">
+      <p className="pts-hint">
         Likes are private on X, so X asks you to allow one read of your 5 latest likes on @{account.x}. Check right
         after you like.
       </p>
@@ -620,14 +535,14 @@ function RepostStep({ account, onAccount }: { account: Account; onAccount: (a: A
   if (!account.x) return <ConnectFirst action="repost" />;
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
+      <div className="pts-row">
         <OpenPost />
-        <button className="btn-ink btn-sm" disabled={step.busy} onClick={() => step.run(() => completeQuest("repost_x"))}>
+        <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("repost_x"))}>
           {step.busy ? "Checking on X…" : "Check my repost"}
         </button>
       </div>
-      <p className="mt-2 text-[13px] text-ink-400">We check that @{account.x} reposted it.</p>
-      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+      <p className="pts-hint">We check that @{account.x} reposted it.</p>
+      <Problem text={step.error} />
     </div>
   );
 }
@@ -655,43 +570,38 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
     });
 
   return (
-    <div className="max-w-md">
+    <div>
       <a
         href={ARTICLE_LINK}
         target="_blank"
         rel="noopener"
         onClick={() => setOpened(true)}
-        className={opened ? "btn-quiet btn-sm" : "btn-primary btn-sm"}
+        className={opened ? "pf-button" : "pf-button pf-solid"}
       >
-        <XIcon className="h-3.5 w-3.5" />
         {opened ? "Open the article again" : "Read article"}
+        <Icon name="right" small />
       </a>
 
       {!opened ? (
-        <p className="mt-2 text-[13px] text-ink-400">It opens on X in a new tab. The question shows here after.</p>
+        <p className="pts-hint">It opens on X in a new tab. The question shows here after.</p>
       ) : !account.x ? (
-        <div className="mt-4">
+        <div>
           <ConnectFirst action="like the article" />
         </div>
       ) : (
         <form
-          className="mt-4"
           onSubmit={(e) => {
             e.preventDefault();
             if (answer) verify(answer);
           }}
         >
           <fieldset>
-            <legend className="text-[14.5px] font-medium text-ink">{ARTICLE_QUESTION.text}</legend>
-            <div className="mt-2.5 space-y-1.5">
+            <legend>{ARTICLE_QUESTION.text}</legend>
+            <div>
               {ARTICLE_QUESTION.options.map((option) => (
                 <label
                   key={option.id}
-                  className={`flex cursor-pointer items-center gap-3 rounded-md border px-3 py-2 text-[14px] transition ${
-                    answer === option.id
-                      ? "border-ink-400 bg-paper-sunk text-ink"
-                      : "border-paper-rule text-ink-700 hover:border-ink-300"
-                  }`}
+                  className={answer === option.id ? "pts-choice pts-on" : "pts-choice"}
                 >
                   <input
                     type="radio"
@@ -699,23 +609,22 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
                     value={option.id}
                     checked={answer === option.id}
                     onChange={() => setAnswer(option.id)}
-                    className="accent-brand-600"
                   />
                   {option.text}
                 </label>
               ))}
             </div>
           </fieldset>
-          <button type="submit" className="btn-ink btn-sm mt-3" disabled={step.busy || !answer}>
+          <button type="submit" className="pf-button pf-solid" disabled={step.busy || !answer}>
             {step.busy ? "Checking…" : "Answer & verify"}
           </button>
-          <p className="mt-2 text-[13px] text-ink-400">
+          <p className="pts-hint">
             Like the article on X first. X asks you to allow one read of your 5 latest likes on @{account.x}, so verify
             right after you like.
           </p>
         </form>
       )}
-      {step.error && <p className="mt-2 text-[13px] leading-snug text-bad">{step.error}</p>}
+      <Problem text={step.error} />
     </div>
   );
 }
@@ -729,17 +638,17 @@ function ArticleStep({ account, onAccount }: { account: Account; onAccount: (a: 
 function AnnouncementStep({ account, step, postUrl }: { account: Account; step: AnnouncementId; postUrl: string }) {
   if (!account.x) return <ConnectFirst action="like, repost and reply" />;
   return (
-    <div className="max-w-md">
-      <div className="flex flex-wrap items-center gap-2">
-        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-          <XIcon className="h-3.5 w-3.5" />
-          View announcement on X ↗
+    <div>
+      <div className="pts-row">
+        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
+          View announcement on X
+          <Icon name="right" small />
         </a>
-        <a href={`${CONNECT_URL}?check=announce&step=${step}`} className="btn-ink btn-sm">
+        <a href={`${CONNECT_URL}?check=announce&step=${step}`} className="pf-button">
           Verify
         </a>
       </div>
-      <ul className="mt-3 space-y-1 text-[13px] leading-snug text-ink-400">
+      <ul className="pts-hint">
         <li>From @{account.x}: like the post, repost it, and reply to the post itself (a reply to a comment does not count).</li>
         <li>
           Likes are private on X, so verifying asks you to allow one read of your 5 latest likes: verify before you like
@@ -760,16 +669,14 @@ function FridayStep({ account, postUrl }: { account: Account; postUrl: string })
   const [reply, setReply] = useState("");
   if (!account.x) return <ConnectFirst action="like and reply" />;
   return (
-    <div className="max-w-md">
-      <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-        <XIcon className="h-3.5 w-3.5" />
-        Open post on X ↗
+    <div>
+      <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
+        Open post on X
+        <Icon name="right" small />
       </a>
-      <form action={CONNECT_URL} method="get" className="mt-4">
+      <form action={CONNECT_URL} method="get">
         <input type="hidden" name="check" value="reply" />
-        <label htmlFor="friday-reply" className="label">
-          Your reply link
-        </label>
+        <label htmlFor="friday-reply">Your reply link</label>
         <input
           id="friday-reply"
           name="reply"
@@ -778,13 +685,12 @@ function FridayStep({ account, postUrl }: { account: Account; postUrl: string })
           placeholder={`https://x.com/${account.x}/status/…`}
           inputMode="url"
           autoComplete="off"
-          className="mt-1.5 h-9 w-full min-w-0 rounded-md border border-paper-rule bg-paper-sunk px-3 text-[14px] text-ink outline-none transition placeholder:text-ink-300 focus:border-ink-400"
         />
-        <button type="submit" className="btn-ink btn-sm mt-3" disabled={!reply.trim()}>
+        <button type="submit" className="pf-button" disabled={!reply.trim()}>
           Claim WP
         </button>
       </form>
-      <p className="mt-3 text-[13px] leading-snug text-ink-400">
+      <p className="pts-hint">
         From @{account.x}, reply to the post itself. Claiming reads your 5 latest likes on X, so claim before you like
         anything else.
       </p>
@@ -800,17 +706,17 @@ function FridayStep({ account, postUrl }: { account: Account; postUrl: string })
 function SettledStep({ account, postUrl }: { account: Account; postUrl: string }) {
   if (!account.x) return <ConnectFirst action="like" />;
   return (
-    <div className="max-w-md">
-      <div className="flex flex-wrap items-center gap-2">
-        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="btn-primary btn-sm">
-          <XIcon className="h-3.5 w-3.5" />
-          Open post on X ↗
+    <div>
+      <div className="pts-row">
+        <a href={postUrl} target="_blank" rel="noopener noreferrer" className="pf-button pf-solid">
+          Open post on X
+          <Icon name="right" small />
         </a>
-        <a href={`${CONNECT_URL}?check=settled`} className="btn-ink btn-sm">
+        <a href={`${CONNECT_URL}?check=settled`} className="pf-button">
           Check my like
         </a>
       </div>
-      <p className="mt-3 text-[13px] leading-snug text-ink-400">
+      <p className="pts-hint">
         Likes are private on X, so X asks you to allow one read of your 5 latest likes on @{account.x}. Check right
         after you like.
       </p>
@@ -818,19 +724,22 @@ function SettledStep({ account, postUrl }: { account: Account; postUrl: string }
   );
 }
 
+/** Write the option on Earn, then have the wallet checked here. */
 function TestnetStep({ onAccount }: { onAccount: (a: Account) => void }) {
   const step = useStep(onAccount);
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-2">
-        <Link href="/earn" className="btn-primary btn-sm">
-          Open the desk
+      <div className="pts-row">
+        <Link href="/earn#test-positions" className="pf-button pf-solid">
+          Open Earn
+          <Icon name="right" small />
         </Link>
-        <button className="btn-quiet btn-sm" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
+        <button className="pf-button" disabled={step.busy} onClick={() => step.run(() => completeQuest("testnet"))}>
           {step.busy ? "Checking…" : "Check my wallet"}
         </button>
       </div>
-      {step.error && <p className="mt-2 text-[13px] text-bad">{step.error}</p>}
+      <p className="pts-hint">Write your option on Earn first. Then come back and check your wallet.</p>
+      <Problem text={step.error} />
     </div>
   );
 }

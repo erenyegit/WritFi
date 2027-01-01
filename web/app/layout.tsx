@@ -3,6 +3,10 @@ import localFont from "next/font/local";
 
 import "./globals.css";
 import "./earn.css";
+import "./desk.css";
+import "./portfolio.css";
+import "./points.css";
+import "./settlements.css";
 
 // The faces ship in app/fonts: the latin files Google Fonts serves, under the
 // SIL Open Font License. Fetching them at build time failed on the VPS, where
@@ -41,6 +45,26 @@ const geo = localFont({
   variable: "--font-geo",
 });
 
+// The desk (Earn, Portfolio, Settlements, Writ Points): Space Grotesk for headlines and
+// large figures, IBM Plex Sans for text, IBM Plex Mono for tables and charts.
+const deskDisplay = localFont({
+  src: "./fonts/space-grotesk.woff2",
+  weight: "300 700",
+  variable: "--font-desk-display",
+});
+
+const deskText = localFont({
+  src: "./fonts/ibm-plex-sans.woff2",
+  weight: "100 700",
+  variable: "--font-desk-text",
+});
+
+const deskMono = localFont({
+  src: "./fonts/ibm-plex-mono-500.woff2",
+  weight: "500",
+  variable: "--font-desk-mono",
+});
+
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.writ.fi"),
   title: {
@@ -62,7 +86,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html
       lang="en"
       data-theme="day"
-      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable}`}
+      className={`${sans.variable} ${serif.variable} ${mono.variable} ${geo.variable} ${deskDisplay.variable} ${deskText.variable} ${deskMono.variable}`}
       suppressHydrationWarning
     >
       <head>

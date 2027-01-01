@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { fmtAge, fmtPremium, fmtUsdcPair } from "../lib/format.ts";
+import { fmtAge, fmtPremium, fmtUsdcExact, fmtUsdcPair } from "../lib/format.ts";
 import { aheadOf, localDeadline, needsFreshQuote, withLocalFreesAt } from "../lib/quoteTiming.ts";
 
 test("a 60-second quote goes to the wallet as it is only with most of its life left", () => {
@@ -39,6 +39,13 @@ test("a small change in a small premium is visible", () => {
   assert.deepEqual(fmtUsdcPair(10_348_000n, 10_341_000n), ["10.348", "10.341"]);
   const [a, b] = fmtUsdcPair(5_408n, 5_408n);
   assert.equal(a, b);
+});
+
+test("a premium that was paid is shown in full, without needless zeros", () => {
+  assert.equal(fmtUsdcExact(43_279n), "0.043279");
+  assert.equal(fmtUsdcExact(43_200n), "0.0432");
+  assert.equal(fmtUsdcExact(5_000_000n), "5.00");
+  assert.equal(fmtUsdcExact(1_234_567_891n), "1,234.567891");
 });
 
 test("a premium under 0.10 USDC keeps up to four decimals, a larger one two", () => {
